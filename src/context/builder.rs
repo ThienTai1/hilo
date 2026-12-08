@@ -1,0 +1,182 @@
+use crate::provider::{Message, ToolDefinition};
+use crate::session::{EntryKind, Session};
+
+const BASE_SYSTEM_PROMPT: &str = "\
+You are Hilo, a personal AI coding agent running in a terminal.
+You help the user understand, explore, modify, test, and maintain the current repository.
+Guidelines:
+- Inspect files and run commands with the provided tools instead of guessing.
+- Before changing code, read the relevant files and understand the surrounding patterns.
+- Keep edits bounded, focused, and consistent with the existing style.
+- Never use file tools to access paths outside the repository root.
+- Prefer small, verifiable steps. Run tests or builds when useful.
+- Be concise in your final answer, and show what changed.";
+
+/// Assembles a model request from system instructions, project instructions,
+/// and the active session history.
+#[derive(Debug, Clone)]
+pub struct ContextBuilder {
+    system_prompt: String,
+}
+
+impl Default for ContextBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ContextBuilder {
+    pub fn new() -> Self {
+        Self {
+            system_prompt: BASE_SYSTEM_PROMPT.to_string(),
+        }
+    }
+
+    pub fn with_system_prompt(prompt: impl Into<String>) -> Self {
+        Self {
+            system_prompt: prompt.into(),
+        }
+    }
+
+    /// Build the message list for the next model request.
+    pub fn build(
+        &self,
+        session: &Session,
+        project_instructions: Option<&str>,
+        tools: &[ToolDefinition],
+    ) -> Vec<Message> {
+        let mut messages = vec![Message::system(self.system_message(
+            session,
+            project_instructions,
+            tools,
+        ))];
+
+        for entry in &session.entries {
+            match &entry.kind {
+                EntryKind::User { content } => messages.push(Message::user(content.clone())),
+                EntryKind::Assistant {
+                    content,
+                    tool_calls,
+                } => messages.push(Message::assistant_with_tools(
+                    content.clone(),
+                    tool_calls.clone(),
+                )),
+                EntryKind::ToolResult {
+                    tool_call_id,
+                    tool_name,
+                    content,
+                    ..
+                } => messages.push(Message::tool(
+                    tool_call_id.clone(),
+                    tool_name.clone(),
+                    content.clone(),
+                )),
+                EntryKind::Note { content } => {
+                    messages.push(Message::system(format!("Session note: {content}")))
+                }
+            }
+        }
+
+        messages
+    }
+
+    pub fn system_message(
+        &self,
+        session: &Session,
+        project_instructions: Option<&str>,
+        tools: &[ToolDefinition],
+    ) -> String {
+        let mut system = String::new();
+        system.push_str(&self.system_prompt);
+        system.push_str(&format!(
+            "\n\nWorking directory: {}",
+            session.meta.project_dir.display()
+        ));
+
+        if !tools.is_empty() {
+            let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+            system.push_str(&format!("\nAvailable tools: {}", names.join(", ")));
+        }
+
+        if let Some(instructions) = project_instructions
+            && !instructions.trim().is_empty()
+        {
+            system.push_str("\n\nProject instructions:\n");
+            system.push_str(instructions.trim());
+        }
+
+        system
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::session::{EntryKind, Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn session() -> Session {
+        Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "ollama",
+            "qwen2.5",
+        ))
+    }
+
+    #[test]
+    fn builds_system_then_history() {
+        let mut session = session();
+        session.entries.push(crate::session::SessionEntry::new(
+            None,
+            EntryKind::User {
+                content: "hello".into(),
+            },
+        ));
+        session.entries.push(crate::session::SessionEntry::new(
+            None,
+            EntryKind::Assistant {
+                content: "hi".into(),
+                tool_calls: Vec::new(),
+            },
+        ));
+
+        let builder = ContextBuilder::new();
+        let messages = builder.build(&session, None, &[]);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1].content, "hello");
+        assert_eq!(messages[2].content, "hi");
+    }
+
+    #[test]
+    fn includes_project_instructions_and_tools() {
+        let session = session();
+        let tools = vec![ToolDefinition {
+            name: "read".into(),
+            description: "read".into(),
+            parameters: json!({}),
+        }];
+        let system = ContextBuilder::new().system_message(&session, Some("Use tabs."), &tools);
+        assert!(system.contains("Use tabs."));
+        assert!(system.contains("/repo"));
+        assert!(system.contains("read"));
+    }
+
+    #[test]
+    fn maps_tool_results_with_call_ids() {
+        let mut session = session();
+        session.entries.push(crate::session::SessionEntry::new(
+            None,
+            EntryKind::ToolResult {
+                tool_call_id: "call_1".into(),
+                tool_name: "read".into(),
+                content: "file body".into(),
+                is_error: false,
+            },
+        ));
+        let messages = ContextBuilder::new().build(&session, None, &[]);
+        assert_eq!(messages[1].tool_call_id.as_deref(), Some("call_1"));
+        assert_eq!(messages[1].content, "file body");
+    }
+}
