@@ -1,0 +1,49 @@
+# Example Hilo configuration.
+# Copy to the platform config path, or pass with `hilo --config <file>`:
+#   Linux:  ~/.config/hilo/config.toml
+#   macOS:  ~/Library/Application Support/hilo/config.toml
+
+default_endpoint = "ollama"
+
+[runtime]
+# Maximum model/tool rounds per user turn.
+max_tool_iterations = 20
+# Wall-clock budget for one turn.
+max_turn_secs = 300
+# Per-tool execution timeout.
+tool_timeout_secs = 60
+# Maximum bytes returned by a single tool.
+max_tool_output_bytes = 100000
+# Default line cap for the read tool.
+read_limit_lines = 400
+
+[permissions]
+allow_repo_reads = true
+allow_repo_writes = true
+# Outside-repository file access is not enabled by the file tools in this MVP.
+allow_outside_repo = false
+# Shell commands ask for approval unless this is true.
+auto_approve_shell = false
+# Destructive commands ask separately.
+auto_approve_destructive = false
+
+[storage]
+# Optional override for session storage.
+# sessions_dir = "/absolute/path/to/sessions"
+
+[[endpoints]]
+name = "ollama"
+provider = "ollama"
+base_url = "http://localhost:11434"
+model = "qwen2.5"
+timeout_secs = 60
+max_tokens = 4096
+
+[[endpoints]]
+name = "openai"
+provider = "openai"
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+api_key_env = "OPENAI_API_KEY"
+timeout_secs = 60
+max_tokens = 4096
