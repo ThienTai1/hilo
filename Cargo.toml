@@ -11,10 +11,12 @@ async-stream = "0.3"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
+crossterm = "0.29.0"
 dirs = "6"
 dotenvy = "0.15"
 futures-util = "0.3"
 glob = "0.3"
+ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
 regex = "1"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 serde = { version = "1", features = ["derive"] }

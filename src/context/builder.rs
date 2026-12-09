@@ -17,6 +17,7 @@ Guidelines:
 #[derive(Debug, Clone)]
 pub struct ContextBuilder {
     system_prompt: String,
+    thinking: bool,
 }
 
 impl Default for ContextBuilder {
@@ -29,13 +30,23 @@ impl ContextBuilder {
     pub fn new() -> Self {
         Self {
             system_prompt: BASE_SYSTEM_PROMPT.to_string(),
+            thinking: false,
         }
     }
 
     pub fn with_system_prompt(prompt: impl Into<String>) -> Self {
         Self {
             system_prompt: prompt.into(),
+            thinking: false,
         }
+    }
+
+    /// Add step-by-step reasoning guidance to the system prompt. Provider-level
+    /// thinking (for example Ollama's `think: true`) is configured separately;
+    /// this is the prompt-level half of thinking mode.
+    pub fn with_thinking(mut self, thinking: bool) -> Self {
+        self.thinking = thinking;
+        self
     }
 
     /// Build the message list for the next model request.
@@ -71,6 +82,10 @@ impl ContextBuilder {
                     tool_name.clone(),
                     content.clone(),
                 )),
+                // Reasoning is presentation-only history: never replay it as
+                // assistant content, or the model may treat private thoughts as
+                // committed answers.
+                EntryKind::Reasoning { .. } => {}
                 EntryKind::Note { content } => {
                     messages.push(Message::system(format!("Session note: {content}")))
                 }
@@ -103,6 +118,14 @@ impl ContextBuilder {
         {
             system.push_str("\n\nProject instructions:\n");
             system.push_str(instructions.trim());
+        }
+
+        if self.thinking {
+            system.push_str(
+                "\n\nBefore answering, reason through the problem step by step. \
+                 Keep the final answer concise, and do not reveal private \
+                 chain-of-thought unless the user explicitly asks for it.",
+            );
         }
 
         system
@@ -161,6 +184,36 @@ mod tests {
         assert!(system.contains("Use tabs."));
         assert!(system.contains("/repo"));
         assert!(system.contains("read"));
+    }
+
+    #[test]
+    fn thinking_guidance_is_opt_in() {
+        let session = session();
+        let plain = ContextBuilder::new().system_message(&session, None, &[]);
+        assert!(!plain.contains("step by step"));
+
+        let guided = ContextBuilder::new()
+            .with_thinking(true)
+            .system_message(&session, None, &[]);
+        assert!(guided.contains("step by step"));
+    }
+
+    #[test]
+    fn reasoning_is_not_replayed_as_assistant_content() {
+        let mut session = session();
+        session.entries.push(crate::session::SessionEntry::new(
+            None,
+            EntryKind::Reasoning {
+                content: "private thoughts".into(),
+            },
+        ));
+        let messages = ContextBuilder::new().build(&session, None, &[]);
+        assert_eq!(messages.len(), 1, "only the system message is sent");
+        assert!(
+            !messages
+                .iter()
+                .any(|m| m.content.contains("private thoughts"))
+        );
     }
 
     #[test]

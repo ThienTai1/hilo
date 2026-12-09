@@ -8,6 +8,10 @@ use crate::tools::ToolOutcome;
 /// whether it is talking to a terminal, a test, or another client.
 #[async_trait]
 pub trait AgentUi: Send {
+    /// A streamed fragment of model reasoning/thinking, separate from the
+    /// final answer. Clients may display it dimmed or hide it entirely.
+    fn on_reasoning(&mut self, _text: &str) {}
+
     /// A streamed fragment of assistant text.
     fn on_text(&mut self, text: &str);
 
@@ -29,6 +33,11 @@ pub struct NonInteractiveUi {
 
 #[async_trait]
 impl AgentUi for NonInteractiveUi {
+    fn on_reasoning(&mut self, text: &str) {
+        // Keep stdout clean for the answer; reasoning goes to stderr, dimmed.
+        eprint!("\x1b[2m{text}\x1b[0m");
+    }
+
     fn on_text(&mut self, text: &str) {
         print!("{text}");
         use std::io::Write;

@@ -24,6 +24,7 @@ pub struct TurnOutcome {
 
 struct StreamedResponse {
     text: String,
+    reasoning: String,
     tool_calls: Vec<ToolCall>,
     usage: TokenUsage,
 }
@@ -66,11 +67,15 @@ impl Agent {
     ) -> Self {
         let runtime = config.runtime.clone();
         let tool_context = ToolContext::new(working_dir, &runtime);
+        let thinking = config
+            .endpoint(provider.name())
+            .map(|endpoint| endpoint.thinking)
+            .unwrap_or(false);
         Self::new(
             provider,
             Arc::new(default_registry()),
             PermissionLayer::new(config.permissions.clone()),
-            ContextBuilder::new(),
+            ContextBuilder::new().with_thinking(thinking),
             runtime,
             tool_context,
         )
@@ -120,6 +125,14 @@ impl Agent {
 
             let response = self.stream_response(request, ui).await?;
 
+            if !response.reasoning.trim().is_empty() {
+                store.append(
+                    session,
+                    EntryKind::Reasoning {
+                        content: response.reasoning.clone(),
+                    },
+                )?;
+            }
             store.append(
                 session,
                 EntryKind::Assistant {
@@ -161,11 +174,16 @@ impl Agent {
     ) -> Result<StreamedResponse> {
         let mut stream = self.provider.stream_chat(request).await?;
         let mut text = String::new();
+        let mut reasoning = String::new();
         let mut tool_calls = Vec::new();
         let mut usage = TokenUsage::default();
 
         while let Some(event) = stream.next().await {
             match event? {
+                StreamEvent::Reasoning(delta) => {
+                    reasoning.push_str(&delta);
+                    ui.on_reasoning(&delta);
+                }
                 StreamEvent::Text(delta) => {
                     text.push_str(&delta);
                     ui.on_text(&delta);
@@ -178,6 +196,7 @@ impl Agent {
 
         Ok(StreamedResponse {
             text,
+            reasoning,
             tool_calls,
             usage,
         })

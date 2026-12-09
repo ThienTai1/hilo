@@ -38,6 +38,9 @@ base_url = "http://localhost:11434"
 model = "qwen2.5"
 timeout_secs = 60
 max_tokens = 4096
+# Enable for reasoning models (for example deepseek-r1 or qwen3).
+# Sends Ollama's `think: true` and surfaces the streamed reasoning separately.
+# thinking = true
 
 [[endpoints]]
 name = "openai"
@@ -47,3 +50,6 @@ model = "gpt-4o-mini"
 api_key_env = "OPENAI_API_KEY"
 timeout_secs = 60
 max_tokens = 4096
+# Hilo reads `reasoning_content` when a compatible server emits it, and adds
+# step-by-step guidance to the system prompt. Turn on for reasoning models.
+# thinking = true

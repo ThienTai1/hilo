@@ -126,6 +126,8 @@ pub struct TokenUsage {
 #[derive(Debug, Clone, Default)]
 pub struct ChatResponse {
     pub content: String,
+    /// Optional model reasoning/thinking text, kept separate from the answer.
+    pub reasoning: String,
     pub tool_calls: Vec<ToolCall>,
     pub usage: TokenUsage,
     pub finish_reason: Option<String>,
@@ -134,6 +136,9 @@ pub struct ChatResponse {
 /// Incremental events produced while streaming a response.
 #[derive(Debug, Clone)]
 pub enum StreamEvent {
+    /// A fragment of model reasoning/thinking. Presentation-only: it is never
+    /// fed back to the model as assistant content.
+    Reasoning(String),
     Text(String),
     ToolCall(ToolCall),
     Usage(TokenUsage),

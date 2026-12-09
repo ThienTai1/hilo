@@ -62,6 +62,9 @@ impl Provider for MockProvider {
     async fn stream_chat(&self, _request: ChatRequest) -> hilo::Result<ProviderStream> {
         let response = self.next();
         let mut events = Vec::new();
+        if !response.reasoning.is_empty() {
+            events.push(StreamEvent::Reasoning(response.reasoning.clone()));
+        }
         if !response.content.is_empty() {
             events.push(StreamEvent::Text(response.content.clone()));
         }
@@ -79,12 +82,17 @@ impl Provider for MockProvider {
 #[derive(Default)]
 struct TestUi {
     text: String,
+    reasoning: String,
     approvals: Vec<String>,
     deny: bool,
 }
 
 #[async_trait]
 impl AgentUi for TestUi {
+    fn on_reasoning(&mut self, text: &str) {
+        self.reasoning.push_str(text);
+    }
+
     fn on_text(&mut self, text: &str) {
         self.text.push_str(text);
     }
@@ -125,6 +133,7 @@ fn setup() -> (tempfile::TempDir, SessionStore, Session) {
 fn response_with_tool(call: ToolCall) -> ChatResponse {
     ChatResponse {
         content: String::new(),
+        reasoning: String::new(),
         tool_calls: vec![call],
         usage: TokenUsage::default(),
         finish_reason: Some("tool_calls".to_string()),
@@ -154,6 +163,40 @@ async fn finishes_when_model_sends_no_tools() {
     assert_eq!(outcome.tool_calls, 0);
     assert_eq!(session.entries.len(), 2, "user + assistant");
     assert_eq!(ui.text, "hello there");
+}
+
+#[tokio::test]
+async fn keeps_reasoning_separate_from_the_answer() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(MockProvider::new(vec![ChatResponse {
+        content: "the answer".to_string(),
+        reasoning: "private reasoning".to_string(),
+        ..ChatResponse::default()
+    }]));
+    let agent = build_agent(provider, dir.path(), RuntimeConfig::default());
+    let mut ui = TestUi::default();
+
+    let outcome = agent
+        .run_turn(&store, &mut session, "think", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.text, "the answer");
+    assert_eq!(ui.text, "the answer");
+    assert_eq!(ui.reasoning, "private reasoning");
+
+    assert_eq!(session.entries.len(), 3, "user, reasoning, assistant");
+    assert!(matches!(
+        &session.entries[1].kind,
+        hilo::session::EntryKind::Reasoning { .. }
+    ));
+    match &session.entries[2].kind {
+        hilo::session::EntryKind::Assistant { content, .. } => {
+            assert_eq!(content, "the answer");
+            assert!(!content.contains("private reasoning"));
+        }
+        other => panic!("expected assistant entry, got {other:?}"),
+    }
 }
 
 #[tokio::test]

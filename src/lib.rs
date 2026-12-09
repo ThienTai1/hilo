@@ -15,5 +15,6 @@ pub mod resources;
 pub mod session;
 pub mod telemetry;
 pub mod tools;
+pub mod tui;
 
 pub use error::{HiloError, Result};
