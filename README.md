@@ -18,7 +18,10 @@ The project was rebuilt from the v0.2 PRD. The foundation and a working
 single-agent tool loop are in place:
 
 - ✅ CLI chat loop with streamed output, tool activity, and approvals
+- ✅ Full-screen **Ratatui TUI** (`--tui`) with streaming transcript and approval modal
 - ✅ Provider trait with **Ollama** and **OpenAI-compatible** adapters (streaming)
+- ✅ **Thinking/reasoning mode**: provider reasoning stream, Ollama `think`,
+  prompt guidance, and a separate display channel
 - ✅ Agent loop with tool calling, iteration/time limits, and structured results
 - ✅ Built-in tools: `read`, `write`, `edit`, `ls`, `grep`, `find`, `bash`,
   `git_status`, `git_diff`
@@ -28,7 +31,7 @@ single-agent tool loop are in place:
 - ✅ Unit + integration tests with a mocked provider (no live API required)
 
 Not yet implemented (by design, see the roadmap): context compaction, session
-branching/forking, skills, executable extensions, TUI, sandboxing, subagents.
+branching/forking, skills, executable extensions, sandboxing, subagents.
 
 ---
 
@@ -64,11 +67,33 @@ model = "qwen2.5"
 If you prefer environment variables, copy [`.env.example`](./.env.example) to
 `.env`; Hilo will add an Ollama endpoint automatically when none is configured.
 
-### 3. Run
+### 3. Enable thinking (optional)
+
+Set `thinking = true` on an endpoint to turn on reasoning support:
+
+```toml
+[[endpoints]]
+name = "ollama"
+provider = "ollama"
+base_url = "http://localhost:11434"
+model = "deepseek-r1:8b"
+thinking = true
+```
+
+For Ollama this sends `think: true`; the model's `thinking` stream is shown
+separately from the answer. For OpenAI-compatible servers, Hilo reads
+`reasoning_content` when the server emits it (DeepSeek-style), and also adds
+step-by-step guidance to the system prompt. Reasoning is stored as display-only
+history and is never replayed to the model as an assistant answer.
+
+### 4. Run
 
 ```bash
-# Interactive session in the current repository
+# Interactive session in the current repository (line-based CLI)
 cargo run
+
+# Full-screen Ratatui interface
+cargo run -- --tui
 
 # Choose a project and endpoint
 cargo run -- --project ~/code/my-app --endpoint openai
@@ -95,11 +120,40 @@ and `/exit`.
 | `--session <ID>` | Resume a specific session |
 | `--continue` | Continue the latest session for this project |
 | `-p, --print <PROMPT>` | Run one prompt non-interactively, then exit |
+| `-t, --tui` | Launch the full-screen Ratatui interface |
 | `--list-sessions` | List sessions for this project, then exit |
 | `-v, --verbose` | Enable debug logging |
 
 Non-interactive runs cannot answer approval prompts, so risky operations are
 denied automatically and reported to the model.
+
+### TUI keys
+
+| Key | Action |
+|-----|--------|
+| `Enter` | Send the message |
+| `PageUp` / `PageDown` | Scroll the transcript |
+| `Esc` | Clear the input |
+| `y` / `Enter` / `n` / `Esc` | Approve / deny an approval modal |
+| `Ctrl+C` | Quit |
+
+The TUI is a client of the same runtime as the CLI: streaming text, tool
+activity, approvals, and session persistence behave identically.
+
+### Thinking / reasoning
+
+Thinking mode has three cooperating parts:
+
+1. **Provider stream** — adapters emit `StreamEvent::Reasoning` for Ollama
+   `message.thinking` and OpenAI-compatible `reasoning_content`.
+2. **Request opt-in** — `thinking = true` sends Ollama's `think: true`; some
+   OpenAI-compatible servers decide this server-side.
+3. **Prompt guidance** — the system prompt asks the model to reason step by step
+   and keep private chain-of-thought out of the final answer.
+
+The CLI prints reasoning dimmed, and the TUI renders it with a `think:` label
+in dim italic. It is persisted as a `reasoning` session entry for replay but is
+excluded from the model context, so thoughts never masquerade as answers.
 
 ---
 
@@ -131,9 +185,10 @@ Approval policy lives in one place (`src/permission/`):
 ## Architecture
 
 ```text
-CLI (src/cli.rs)
-      │
-      ▼
+CLI (src/cli.rs)          TUI (src/tui)
+      │                       │
+      └───────────┬───────────┘
+                  ▼
 Application / Session runtime (src/app.rs)
       │
       ├──────────────┐
@@ -160,6 +215,8 @@ Permission layer (src/permission)
 Key boundaries:
 
 - `agent` never renders to the terminal; it talks to an `AgentUi` trait.
+- CLI and TUI are interchangeable clients; the TUI receives agent events over a
+  channel and answers approvals with a oneshot.
 - Provider adapters never orchestrate the loop.
 - Tools never call the model.
 - Every tool call passes through the permission layer before execution.
@@ -175,7 +232,7 @@ hilo/
 ├── src/
 │   ├── main.rs            # entry point
 │   ├── lib.rs             # crate surface
-│   ├── cli.rs             # terminal presentation + approvals
+│   ├── cli.rs             # line-based terminal client
 │   ├── app.rs             # application/session runtime wiring
 │   ├── config.rs          # configuration loading/validation
 │   ├── error.rs           # shared error type
@@ -186,7 +243,8 @@ hilo/
 │   ├── tools/             # tool trait, registry, built-ins
 │   ├── permission/        # risk-based approval policy
 │   ├── session/           # session model + JSONL store
-│   └── resources/         # project instructions discovery
+│   ├── resources/         # project instructions discovery
+│   └── tui/               # Ratatui client (state, channel UI, render)
 ├── tests/                 # integration tests (mock provider, temp dirs)
 └── docs/
     ├── architecture/overview.md
@@ -223,7 +281,7 @@ Following the PRD phases:
 3. **Tool calling** — done (built-ins + permissions)
 4. **Persistent sessions and project context** — core done; branching later
 5. **Extensibility** — skills, prompt templates, custom tool registration
-6. **Polish** — compaction, cancellation UX, TUI evaluation, optional sandbox
+6. **Polish** — compaction, cancellation UX, richer TUI, optional sandbox
 
 See [`docs/architecture/overview.md`](./docs/architecture/overview.md) for the
 design and boundary rules.

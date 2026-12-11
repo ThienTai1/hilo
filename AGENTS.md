@@ -13,12 +13,16 @@ truth is `hilo-product-requirements-v0.2-pi-inspired.md`.
 - Rust only. Do not introduce an agent framework or a TypeScript/runtime bridge.
 - Keep the agent core independent from the CLI. New presentation features belong
   behind the `AgentUi` trait, not inside `src/agent/`.
+- TUI code (`src/tui/`) is presentation only. It must not change agent, provider,
+  session, or tool behaviour; extend `AgentUi` instead.
 - Keep provider-specific logic inside `src/provider/`. The agent loop must not
   branch on provider kind.
 - Every tool call must go through `src/permission/` before execution.
 - File tools must stay inside the repository root, including symlink checks.
 - Sessions are append-only. Do not destructively rewrite history to shorten
   context; compaction (when added) should append a summary entry.
+- Model reasoning is presentation-only. Keep it on its own stream/session
+  channel; never replay it as assistant content in the model context.
 - Never log API keys, authorization headers, or full source files by default.
 - Prefer small, focused changes that match the existing module style.
 
@@ -54,5 +58,6 @@ cargo test
 - `src/context/` — request assembly
 - `src/resources/` — project instruction discovery
 - `src/app.rs` — dependency wiring
-- `src/cli.rs` — terminal client
+- `src/cli.rs` — line-based terminal client
+- `src/tui/` — Ratatui client (state, channel UI, render)
 - `docs/` — architecture, guides, development notes

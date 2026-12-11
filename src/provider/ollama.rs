@@ -15,6 +15,7 @@ pub struct OllamaProvider {
     name: String,
     model: String,
     base_url: String,
+    thinking: bool,
     client: reqwest::Client,
 }
 
@@ -27,6 +28,7 @@ impl OllamaProvider {
             name: endpoint.name.clone(),
             model: endpoint.model.clone(),
             base_url: endpoint.base_url.trim_end_matches('/').to_string(),
+            thinking: endpoint.thinking,
             client,
         })
     }
@@ -39,6 +41,9 @@ impl OllamaProvider {
             "stream": stream,
         });
 
+        if self.thinking {
+            body["think"] = json!(true);
+        }
         if !request.tools.is_empty() {
             body["tools"] = Value::Array(request.tools.iter().map(tool_to_ollama).collect());
         }
@@ -88,16 +93,12 @@ impl Provider for OllamaProvider {
         let value: Value = response.json().await?;
 
         let message = value.get("message").cloned().unwrap_or(Value::Null);
-        let content = message
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let tool_calls = parse_tool_calls(message.get("tool_calls"));
+        let chunk = parse_message(&message);
 
         Ok(ChatResponse {
-            content,
-            tool_calls,
+            content: chunk.content,
+            reasoning: chunk.reasoning,
+            tool_calls: chunk.tool_calls,
             usage: usage_from(&value),
             finish_reason: value
                 .get("done_reason")
@@ -128,14 +129,14 @@ impl Provider for OllamaProvider {
 
                             let value: Value = serde_json::from_str(&line)?;
                             if let Some(message) = value.get("message") {
-                                let content = message
-                                    .get("content")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default();
-                                if !content.is_empty() {
-                                    yield StreamEvent::Text(content.to_string());
+                                let chunk = parse_message(message);
+                                if !chunk.reasoning.is_empty() {
+                                    yield StreamEvent::Reasoning(chunk.reasoning);
                                 }
-                                for call in parse_tool_calls(message.get("tool_calls")) {
+                                if !chunk.content.is_empty() {
+                                    yield StreamEvent::Text(chunk.content);
+                                }
+                                for call in chunk.tool_calls {
                                     yield StreamEvent::ToolCall(call);
                                 }
                             }
@@ -157,6 +158,34 @@ impl Provider for OllamaProvider {
 
         Ok(stream)
     }
+}
+
+struct MessageChunk {
+    reasoning: String,
+    content: String,
+    tool_calls: Vec<ToolCall>,
+}
+
+fn parse_message(message: &Value) -> MessageChunk {
+    MessageChunk {
+        reasoning: reasoning_from(message),
+        content: message
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        tool_calls: parse_tool_calls(message.get("tool_calls")),
+    }
+}
+
+/// Ollama uses `thinking`; some compatible servers reuse the OpenAI-style
+/// `reasoning_content`/`reasoning` keys.
+fn reasoning_from(message: &Value) -> String {
+    ["thinking", "reasoning_content", "reasoning"]
+        .iter()
+        .find_map(|key| message.get(*key).and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn usage_from(value: &Value) -> TokenUsage {
@@ -247,5 +276,22 @@ mod tests {
         let value = json!([{ "function": { "name": "read", "arguments": "{\"path\":\"src\"}" } }]);
         let calls = parse_tool_calls(Some(&value));
         assert_eq!(calls[0].arguments["path"], "src");
+    }
+
+    #[test]
+    fn separates_thinking_from_content() {
+        let message = json!({
+            "content": "the answer",
+            "thinking": "let me reason",
+        });
+        let chunk = parse_message(&message);
+        assert_eq!(chunk.reasoning, "let me reason");
+        assert_eq!(chunk.content, "the answer");
+    }
+
+    #[test]
+    fn accepts_openai_style_reasoning_keys() {
+        let message = json!({ "content": "", "reasoning_content": "step one" });
+        assert_eq!(reasoning_from(&message), "step one");
     }
 }

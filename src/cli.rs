@@ -42,6 +42,10 @@ pub struct Cli {
     #[arg(long, short = 'p', value_name = "PROMPT")]
     pub print: Option<String>,
 
+    /// Use the full-screen Ratatui interface
+    #[arg(long, short = 't')]
+    pub tui: bool,
+
     /// List sessions for this project, then exit
     #[arg(long)]
     pub list_sessions: bool,
@@ -77,6 +81,10 @@ pub async fn run(cli: Cli) -> Result<()> {
             );
         }
         return Ok(());
+    }
+
+    if cli.tui {
+        return crate::tui::run(app, session).await;
     }
 
     interactive(&app, &mut session).await
@@ -195,6 +203,11 @@ struct CliUi;
 
 #[async_trait]
 impl AgentUi for CliUi {
+    fn on_reasoning(&mut self, text: &str) {
+        print!("\x1b[2m{text}\x1b[0m");
+        let _ = io::stdout().flush();
+    }
+
     fn on_text(&mut self, text: &str) {
         print!("{text}");
         let _ = io::stdout().flush();

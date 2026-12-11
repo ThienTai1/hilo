@@ -77,6 +77,10 @@ pub enum EntryKind {
         #[serde(default)]
         is_error: bool,
     },
+    /// Display-only model reasoning. Never replayed into the model context.
+    Reasoning {
+        content: String,
+    },
     /// Reserved for future compaction summaries.
     Note {
         content: String,

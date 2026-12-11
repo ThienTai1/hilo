@@ -104,11 +104,13 @@ impl Provider for OpenAiProvider {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        let reasoning = reasoning_from(&message);
         let tool_calls = parse_tool_calls(message.get("tool_calls"));
         let usage = value.get("usage").map(usage_from).unwrap_or_default();
 
         Ok(ChatResponse {
             content,
+            reasoning,
             tool_calls,
             usage,
             finish_reason: choice
@@ -159,6 +161,10 @@ impl Provider for OpenAiProvider {
                         continue;
                     };
                     if let Some(delta) = choice.get("delta") {
+                        let reasoning = reasoning_from(delta);
+                        if !reasoning.is_empty() {
+                            yield StreamEvent::Reasoning(reasoning);
+                        }
                         if let Some(content) = delta.get("content").and_then(Value::as_str)
                             && !content.is_empty()
                         {
@@ -226,6 +232,17 @@ fn build_tool_calls(builders: Vec<ToolCallBuilder>) -> Vec<ToolCall> {
             }
         })
         .collect()
+}
+
+/// DeepSeek-style servers stream reasoning in `reasoning_content`; some emit
+/// `reasoning` or `thinking` instead.
+fn reasoning_from(value: &Value) -> String {
+    ["reasoning_content", "reasoning", "thinking"]
+        .iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_str))
+        .filter(|reasoning| !reasoning.is_empty())
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn usage_from(value: &Value) -> TokenUsage {
@@ -317,6 +334,18 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].id, "call_1");
         assert_eq!(calls[0].arguments["path"], "Cargo.toml");
+    }
+
+    #[test]
+    fn reads_reasoning_content() {
+        let delta = json!({ "reasoning_content": "step one", "content": "" });
+        assert_eq!(reasoning_from(&delta), "step one");
+        let response = json!({ "message": { "content": "ok", "reasoning_content": "why" } });
+        assert_eq!(
+            reasoning_from(&response["message"]),
+            "why",
+            "non-streamed responses use the same key"
+        );
     }
 
     #[test]

@@ -39,6 +39,11 @@ pub struct EndpointConfig {
     pub timeout_secs: u64,
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
+    /// Request and surface model reasoning where the provider supports it.
+    /// For Ollama this sends `think: true`; reasoning-capable OpenAI-compatible
+    /// servers stream `reasoning_content` on their own.
+    #[serde(default)]
+    pub thinking: bool,
     /// Optional context-window hint, used by future compaction work.
     #[serde(default)]
     pub context_window: Option<usize>,
@@ -144,8 +149,14 @@ impl Config {
         let ollama_timeout = env::var("OLLAMA_TIMEOUT_SECS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok());
+        let ollama_thinking = env::var("OLLAMA_THINK").ok().map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        });
 
-        if ollama_base.is_some() || ollama_model.is_some() {
+        if ollama_base.is_some() || ollama_model.is_some() || ollama_thinking.is_some() {
             match self
                 .endpoints
                 .iter_mut()
@@ -161,6 +172,9 @@ impl Config {
                     if let Some(timeout) = ollama_timeout {
                         endpoint.timeout_secs = timeout;
                     }
+                    if let Some(thinking) = ollama_thinking {
+                        endpoint.thinking = thinking;
+                    }
                 }
                 None => {
                     self.endpoints.push(EndpointConfig {
@@ -172,6 +186,7 @@ impl Config {
                         api_key_env: None,
                         timeout_secs: ollama_timeout.unwrap_or_else(default_timeout_secs),
                         max_tokens: default_max_tokens(),
+                        thinking: ollama_thinking.unwrap_or(false),
                         context_window: None,
                     });
                 }
@@ -193,6 +208,7 @@ impl Config {
                 api_key_env: None,
                 timeout_secs: default_timeout_secs(),
                 max_tokens: default_max_tokens(),
+                thinking: false,
                 context_window: None,
             });
         }
@@ -342,6 +358,7 @@ name = "local"
 provider = "ollama"
 base_url = "http://localhost:11434"
 model = "qwen2.5"
+thinking = true
 
 [[endpoints]]
 name = "cloud"
@@ -360,6 +377,8 @@ api_key_env = "OPENAI_API_KEY"
             config.runtime.max_tool_iterations,
             default_max_tool_iterations()
         );
+        assert!(config.endpoint("local").unwrap().thinking);
+        assert!(!config.endpoint("cloud").unwrap().thinking);
     }
 
     #[test]
