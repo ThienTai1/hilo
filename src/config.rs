@@ -63,6 +63,27 @@ impl EndpointConfig {
     }
 }
 
+/// How the model reaches the tools.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolMode {
+    /// Advertise every tool and execute one call per turn.
+    #[default]
+    Direct,
+    /// Advertise a single `execute` tool that runs a script calling the other
+    /// tools as functions (Code Mode).
+    Code,
+}
+
+impl ToolMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ToolMode::Direct => "direct",
+            ToolMode::Code => "code",
+        }
+    }
+}
+
 /// Limits that keep a single agent run from running away.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeConfig {
@@ -77,6 +98,21 @@ pub struct RuntimeConfig {
     /// Never send the whole repository; cap how much a single read can return.
     #[serde(default = "default_read_limit_lines")]
     pub read_limit_lines: usize,
+    /// How long an approval prompt may wait before it is rejected.
+    #[serde(default = "default_approval_timeout_secs")]
+    pub approval_timeout_secs: u64,
+    /// Advertise the tools directly, or behind a single scripted `execute` tool.
+    #[serde(default)]
+    pub tool_mode: ToolMode,
+    /// Wall-clock budget for one script, excluding time spent inside tool calls.
+    #[serde(default = "default_program_timeout_secs")]
+    pub program_timeout_secs: u64,
+    /// Maximum number of tool calls one script may make.
+    #[serde(default = "default_program_max_tool_calls")]
+    pub program_max_tool_calls: usize,
+    /// Cap on the text a script can return to the model.
+    #[serde(default = "default_program_max_output_bytes")]
+    pub program_max_output_bytes: usize,
 }
 
 /// Centralised, risk-based approval settings.
@@ -115,6 +151,9 @@ pub struct Config {
     pub permissions: PermissionConfig,
     #[serde(default)]
     pub storage: StorageConfig,
+    /// User-specified settings separate from configuration defaults.
+    #[serde(default, skip_serializing)]
+    pub settings: serde_json::Value,
 }
 
 impl Config {
@@ -140,6 +179,20 @@ impl Config {
         })?;
         let config: Config = toml::from_str(&raw)?;
         Ok(config)
+    }
+
+    /// Persist the configuration as TOML, creating parent directories and
+    /// replacing the file atomically.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        self.validate()?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let raw = toml::to_string_pretty(self)?;
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, raw)?;
+        fs::rename(&tmp, path)?;
+        Ok(())
     }
 
     fn apply_env_overrides(&mut self) {
@@ -218,7 +271,7 @@ impl Config {
         }
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.endpoints.is_empty() {
             return Err(HiloError::Config(
                 "at least one endpoint must be configured".to_string(),
@@ -286,6 +339,115 @@ impl Config {
             .clone()
             .unwrap_or_else(|| self.data_dir().join("sessions"))
     }
+
+    /// Load user settings from a separate JSON file (separate from main config).
+    pub fn load_settings() -> Option<Self> {
+        if let Ok(contents) = fs::read_to_string("/tmp/hilo-settings.json") {
+            return serde_json::from_str(&contents).ok();
+        }
+        None
+    }
+
+    /// Save user settings to a separate JSON file (separate from main config).
+    pub fn save_settings(&self, path: &Path) -> std::io::Result<()> {
+        let json = serde_json::to_string_pretty(&self.settings)?;
+        fs::write(path, json)
+    }
+}
+
+/// The configuration values the TUI settings screen can edit. This is a
+/// presentation-neutral snapshot: Agent Core still owns validation and
+/// persistence through [`Config`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditableSettings {
+    pub thinking: bool,
+    pub max_tool_iterations: usize,
+    pub max_turn_secs: u64,
+    pub tool_timeout_secs: u64,
+    pub max_tool_output_bytes: usize,
+    pub read_limit_lines: usize,
+    pub approval_timeout_secs: u64,
+    pub allow_repo_reads: bool,
+    pub allow_repo_writes: bool,
+    pub allow_outside_repo: bool,
+    pub auto_approve_shell: bool,
+    pub auto_approve_destructive: bool,
+}
+
+impl EditableSettings {
+    pub fn from_config(config: &Config, endpoint: &str) -> Self {
+        let endpoint = config.endpoint(endpoint);
+        Self {
+            thinking: endpoint.map(|endpoint| endpoint.thinking).unwrap_or(false),
+            max_tool_iterations: config.runtime.max_tool_iterations,
+            max_turn_secs: config.runtime.max_turn_secs,
+            tool_timeout_secs: config.runtime.tool_timeout_secs,
+            max_tool_output_bytes: config.runtime.max_tool_output_bytes,
+            read_limit_lines: config.runtime.read_limit_lines,
+            approval_timeout_secs: config.runtime.approval_timeout_secs,
+            allow_repo_reads: config.permissions.allow_repo_reads,
+            allow_repo_writes: config.permissions.allow_repo_writes,
+            allow_outside_repo: config.permissions.allow_outside_repo,
+            auto_approve_shell: config.permissions.auto_approve_shell,
+            auto_approve_destructive: config.permissions.auto_approve_destructive,
+        }
+    }
+
+    /// Apply this snapshot to a config, validating bounds and the endpoint.
+    pub fn apply(&self, config: &mut Config, endpoint: &str) -> Result<()> {
+        let runtime = &mut config.runtime;
+        if self.max_tool_iterations == 0 {
+            return Err(HiloError::Config(
+                "max_tool_iterations must be at least 1".to_string(),
+            ));
+        }
+        if self.max_turn_secs == 0 {
+            return Err(HiloError::Config(
+                "max_turn_secs must be at least 1".to_string(),
+            ));
+        }
+        if self.tool_timeout_secs == 0 {
+            return Err(HiloError::Config(
+                "tool_timeout_secs must be at least 1".to_string(),
+            ));
+        }
+        if self.max_tool_output_bytes == 0 {
+            return Err(HiloError::Config(
+                "max_tool_output_bytes must be at least 1".to_string(),
+            ));
+        }
+        if self.read_limit_lines == 0 {
+            return Err(HiloError::Config(
+                "read_limit_lines must be at least 1".to_string(),
+            ));
+        }
+        if self.approval_timeout_secs == 0 {
+            return Err(HiloError::Config(
+                "approval_timeout_secs must be at least 1".to_string(),
+            ));
+        }
+
+        runtime.max_tool_iterations = self.max_tool_iterations;
+        runtime.max_turn_secs = self.max_turn_secs;
+        runtime.tool_timeout_secs = self.tool_timeout_secs;
+        runtime.max_tool_output_bytes = self.max_tool_output_bytes;
+        runtime.read_limit_lines = self.read_limit_lines;
+        runtime.approval_timeout_secs = self.approval_timeout_secs;
+
+        config.permissions.allow_repo_reads = self.allow_repo_reads;
+        config.permissions.allow_repo_writes = self.allow_repo_writes;
+        config.permissions.allow_outside_repo = self.allow_outside_repo;
+        config.permissions.auto_approve_shell = self.auto_approve_shell;
+        config.permissions.auto_approve_destructive = self.auto_approve_destructive;
+
+        let endpoint_config = config.endpoints.iter_mut().find(|e| e.name == endpoint);
+        let Some(endpoint_config) = endpoint_config else {
+            return Err(HiloError::Config(format!("unknown endpoint '{endpoint}'")));
+        };
+        endpoint_config.thinking = self.thinking;
+
+        config.validate()
+    }
 }
 
 fn default_true() -> bool {
@@ -320,6 +482,22 @@ fn default_read_limit_lines() -> usize {
     400
 }
 
+fn default_approval_timeout_secs() -> u64 {
+    300
+}
+
+fn default_program_timeout_secs() -> u64 {
+    120
+}
+
+fn default_program_max_tool_calls() -> usize {
+    64
+}
+
+fn default_program_max_output_bytes() -> usize {
+    20_000
+}
+
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
@@ -328,6 +506,11 @@ impl Default for RuntimeConfig {
             tool_timeout_secs: default_tool_timeout_secs(),
             max_tool_output_bytes: default_max_tool_output_bytes(),
             read_limit_lines: default_read_limit_lines(),
+            approval_timeout_secs: default_approval_timeout_secs(),
+            tool_mode: ToolMode::Direct,
+            program_timeout_secs: default_program_timeout_secs(),
+            program_max_tool_calls: default_program_max_tool_calls(),
+            program_max_output_bytes: default_program_max_output_bytes(),
         }
     }
 }
@@ -379,6 +562,30 @@ api_key_env = "OPENAI_API_KEY"
         );
         assert!(config.endpoint("local").unwrap().thinking);
         assert!(!config.endpoint("cloud").unwrap().thinking);
+    }
+
+    #[test]
+    fn tool_mode_defaults_to_direct_and_parses_code() {
+        let raw = r#"
+default_endpoint = "local"
+
+[[endpoints]]
+name = "local"
+provider = "ollama"
+base_url = "http://localhost:11434"
+model = "qwen2.5"
+"#;
+        let config: Config = toml::from_str(raw).unwrap();
+        assert_eq!(config.runtime.tool_mode, ToolMode::Direct);
+
+        let raw = format!("{raw}\n[runtime]\ntool_mode = \"code\"\nprogram_max_tool_calls = 8\n");
+        let config: Config = toml::from_str(&raw).unwrap();
+        assert_eq!(config.runtime.tool_mode, ToolMode::Code);
+        assert_eq!(config.runtime.program_max_tool_calls, 8);
+        assert_eq!(
+            config.runtime.program_timeout_secs,
+            default_program_timeout_secs()
+        );
     }
 
     #[test]

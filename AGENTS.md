@@ -18,6 +18,8 @@ truth is `hilo-product-requirements-v0.2-pi-inspired.md`.
 - Keep provider-specific logic inside `src/provider/`. The agent loop must not
   branch on provider kind.
 - Every tool call must go through `src/permission/` before execution.
+- Code Mode scripts (`src/program/`) must never receive filesystem, network, or
+  clock access directly. Every effect is a permission-checked tool call.
 - File tools must stay inside the repository root, including symlink checks.
 - Sessions are append-only. Do not destructively rewrite history to shorten
   context; compaction (when added) should append a summary entry.
@@ -53,6 +55,7 @@ cargo test
 - `src/agent/` — loop and UI boundary
 - `src/provider/` — request/streaming contract + adapters
 - `src/tools/` — tool trait, registry, built-ins
+- `src/program/` — Code Mode interpreter and its host bridge
 - `src/permission/` — central approval policy
 - `src/session/` — session model and JSONL persistence
 - `src/context/` — request assembly

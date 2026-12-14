@@ -34,8 +34,8 @@ impl SessionStore {
         model: impl Into<String>,
     ) -> Result<Session> {
         let meta = SessionMeta::new(project_dir, endpoint, model);
-        let session = Session::new(meta);
-        self.save_meta(&session.meta)?;
+        let mut session = Session::new(meta);
+        self.save_meta(&mut session.meta)?;
         let log = self.log_path(&session.meta.id);
         File::create(&log)?;
         Ok(session)
@@ -47,8 +47,7 @@ impl SessionStore {
         let entry = SessionEntry::new(parent_id, kind);
         self.write_entry(&session.meta.id, &entry)?;
         session.entries.push(entry.clone());
-        session.meta.updated_at = Utc::now();
-        self.save_meta(&session.meta)?;
+        self.save_meta(&mut session.meta)?;
         Ok(entry)
     }
 
@@ -105,7 +104,10 @@ impl SessionStore {
         }
     }
 
-    fn save_meta(&self, meta: &SessionMeta) -> Result<()> {
+    /// Persist session metadata, refreshing `updated_at`. Entry history stays
+    /// append-only; metadata is the only mutable part of a session.
+    pub fn save_meta(&self, meta: &mut SessionMeta) -> Result<()> {
+        meta.updated_at = Utc::now();
         fs::create_dir_all(&self.root)?;
         let path = self.meta_path(&meta.id);
         let tmp = path.with_extension("json.tmp");

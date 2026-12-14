@@ -48,6 +48,7 @@ impl Tool for GitStatusTool {
             Ok(result) => ToolOutcome {
                 content: result.output,
                 is_error: true,
+                ui_detail: None,
             },
             Err(error) => ToolOutcome::error(error),
         }
@@ -112,6 +113,7 @@ impl Tool for GitDiffTool {
             Ok(result) => ToolOutcome {
                 content: result.output,
                 is_error: true,
+                ui_detail: None,
             },
             Err(error) => ToolOutcome::error(error),
         }

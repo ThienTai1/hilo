@@ -103,6 +103,7 @@ impl Tool for BashTool {
                     ToolOutcome {
                         content: output,
                         is_error: true,
+                        ui_detail: None,
                     }
                 }
             }

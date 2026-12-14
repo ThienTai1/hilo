@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 
-use crate::permission::ApprovalRequest;
+use crate::permission::{ApprovalDecision, ApprovalRequest};
 use crate::provider::ToolCall;
 use crate::tools::ToolOutcome;
 
@@ -15,14 +15,27 @@ pub trait AgentUi: Send {
     /// A streamed fragment of assistant text.
     fn on_text(&mut self, text: &str);
 
+    /// A tool call has been proposed and is waiting for a policy decision or
+    /// user approval. Clients can show it as Pending.
+    fn on_tool_pending(&mut self, _call: &ToolCall) {}
+
     /// A tool call is about to be executed.
     fn on_tool_start(&mut self, call: &ToolCall);
 
     /// A tool call finished.
     fn on_tool_result(&mut self, call: &ToolCall, outcome: &ToolOutcome);
 
+    /// A tool call was cancelled before or during execution.
+    fn on_tool_cancelled(&mut self, call: &ToolCall) {
+        let outcome = ToolOutcome::error("tool call cancelled by user");
+        self.on_tool_result(call, &outcome);
+    }
+
+    /// An approval prompt is no longer active (timed out or was cancelled).
+    fn on_approval_closed(&mut self, _request_id: &str) {}
+
     /// Ask the user to approve a risky operation.
-    async fn approve(&mut self, request: &ApprovalRequest) -> bool;
+    async fn approve(&mut self, request: &ApprovalRequest) -> ApprovalDecision;
 }
 
 /// A UI for non-interactive runs: streams text, auto-denies approvals.
@@ -53,12 +66,12 @@ impl AgentUi for NonInteractiveUi {
         eprintln!("[tool] {} -> {}", call.name, status);
     }
 
-    async fn approve(&mut self, request: &ApprovalRequest) -> bool {
+    async fn approve(&mut self, request: &ApprovalRequest) -> ApprovalDecision {
         self.denied += 1;
         eprintln!(
             "[denied] non-interactive run cannot approve: {}",
             request.summary
         );
-        false
+        ApprovalDecision::Reject
     }
 }

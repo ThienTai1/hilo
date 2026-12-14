@@ -1,3 +1,3 @@
 pub mod policy;
 
-pub use policy::{ApprovalRequest, Decision, PermissionLayer};
+pub use policy::{ApprovalDecision, ApprovalRequest, Decision, PermissionGrants, PermissionLayer};

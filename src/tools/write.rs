@@ -57,6 +57,7 @@ impl Tool for WriteTool {
             ));
         }
 
+        let before = std::fs::read_to_string(&path).ok();
         match std::fs::write(&path, content) {
             Ok(()) => ToolOutcome::ok(format!(
                 "Wrote {} bytes to {}",
@@ -64,7 +65,8 @@ impl Tool for WriteTool {
                 path.strip_prefix(&ctx.working_dir)
                     .unwrap_or(&path)
                     .display()
-            )),
+            ))
+            .with_ui_detail(super::file_diff(raw_path, before.as_deref(), content)),
             Err(error) => ToolOutcome::error(format!("cannot write '{}': {error}", path.display())),
         }
     }

@@ -82,6 +82,9 @@ impl ToolContext {
 pub struct ToolOutcome {
     pub content: String,
     pub is_error: bool,
+    /// Optional presentation-only details, such as a file diff. Never added
+    /// to the model's tool-result context or persisted in the session.
+    pub ui_detail: Option<String>,
 }
 
 impl ToolOutcome {
@@ -89,6 +92,7 @@ impl ToolOutcome {
         Self {
             content: content.into(),
             is_error: false,
+            ui_detail: None,
         }
     }
 
@@ -96,12 +100,18 @@ impl ToolOutcome {
         Self {
             content: message.into(),
             is_error: true,
+            ui_detail: None,
         }
+    }
+
+    pub fn with_ui_detail(mut self, detail: impl Into<String>) -> Self {
+        self.ui_detail = Some(detail.into());
+        self
     }
 }
 
 /// Coarse risk categories used by the central permission layer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Risk {
     /// Reads/searches inside the repository.
     ReadOnly,

@@ -16,6 +16,17 @@ tool_timeout_secs = 60
 max_tool_output_bytes = 100000
 # Default line cap for the read tool.
 read_limit_lines = 400
+# How long an approval prompt may wait before it is rejected.
+approval_timeout_secs = 300
+# "direct" advertises every tool; "code" advertises one `execute` tool that
+# runs a script calling the other tools as functions.
+# tool_mode = "direct"
+# Wall-clock budget for one script, excluding time spent inside tool calls.
+# program_timeout_secs = 120
+# Maximum tool calls one script may make.
+# program_max_tool_calls = 64
+# Cap on the text a script can return to the model.
+# program_max_output_bytes = 20000
 
 [permissions]
 allow_repo_reads = true

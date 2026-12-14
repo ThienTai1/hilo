@@ -80,10 +80,11 @@ impl Tool for EditTool {
             content.replacen(old_string, new_string, 1)
         };
 
-        match std::fs::write(&path, updated) {
+        match std::fs::write(&path, &updated) {
             Ok(()) => ToolOutcome::ok(format!(
                 "Replaced {occurrences} occurrence(s) in {raw_path}"
-            )),
+            ))
+            .with_ui_detail(super::file_diff(raw_path, Some(&content), &updated)),
             Err(error) => ToolOutcome::error(format!("cannot write '{}': {error}", path.display())),
         }
     }

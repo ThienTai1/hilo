@@ -10,6 +10,8 @@ pub mod config;
 pub mod context;
 pub mod error;
 pub mod permission;
+pub mod program;
+pub mod project;
 pub mod provider;
 pub mod resources;
 pub mod session;

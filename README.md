@@ -18,7 +18,9 @@ The project was rebuilt from the v0.2 PRD. The foundation and a working
 single-agent tool loop are in place:
 
 - ✅ CLI chat loop with streamed output, tool activity, and approvals
-- ✅ Full-screen **Ratatui TUI** (`--tui`) with streaming transcript and approval modal
+- ✅ Full-screen **Ratatui TUI** (`--tui`) with streaming transcript, Markdown,
+  multiline input, activity panel, approval modal, project/status bars, slash
+  commands (`/model`, `/settings`, …), and editable settings that persist to TOML
 - ✅ Provider trait with **Ollama** and **OpenAI-compatible** adapters (streaming)
 - ✅ **Thinking/reasoning mode**: provider reasoning stream, Ollama `think`,
   prompt guidance, and a separate display channel
@@ -26,6 +28,9 @@ single-agent tool loop are in place:
 - ✅ Built-in tools: `read`, `write`, `edit`, `ls`, `grep`, `find`, `bash`,
   `git_status`, `git_diff`
 - ✅ Central risk-based permission policy with interactive approval
+- ✅ **Code Mode** (`--code-mode` or `runtime.tool_mode = "code"`): one
+  `execute` tool runs a Rhai script that calls the other tools as functions, so
+  loops and filtering stay out of the model context
 - ✅ Persistent local sessions (JSON metadata + append-only JSONL entries)
 - ✅ Project instruction loading (`AGENTS.md`, `.hilo/AGENTS.md`)
 - ✅ Unit + integration tests with a mocked provider (no live API required)
@@ -121,6 +126,7 @@ and `/exit`.
 | `--continue` | Continue the latest session for this project |
 | `-p, --print <PROMPT>` | Run one prompt non-interactively, then exit |
 | `-t, --tui` | Launch the full-screen Ratatui interface |
+| `--code-mode` | Advertise one `execute` tool that runs scripts (see below) |
 | `--list-sessions` | List sessions for this project, then exit |
 | `-v, --verbose` | Enable debug logging |
 
@@ -132,13 +138,49 @@ denied automatically and reported to the model.
 | Key | Action |
 |-----|--------|
 | `Enter` | Send the message |
+| `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | Insert a newline |
+| `Up` / `Down` | Move between lines, then browse input history |
 | `PageUp` / `PageDown` | Scroll the transcript |
-| `Esc` | Clear the input |
-| `y` / `Enter` / `n` / `Esc` | Approve / deny an approval modal |
-| `Ctrl+C` | Quit |
+| `Esc` | Cancel the edit, or interrupt the running turn |
+| `Ctrl+C` | Interrupt the running turn; quit when idle |
+| `Ctrl+L` | Refresh the screen |
+| `Ctrl+T` | Toggle the separate reasoning view |
+| `Ctrl+D` | Quit when the input is empty; otherwise delete forward |
+| `y` / `Enter` | Allow an approval |
+| `a` | Always allow this tool and risk for the session |
+| `n` / `Esc` | Reject an approval |
+| `q` | Shortcut for `/quit` |
+
+### TUI slash commands
+
+Commands are handled by the TUI and never sent to the model.
+
+| Command | Action |
+|---------|--------|
+| `/help` | Show the command list |
+| `/model` | List configured endpoints and mark the active one |
+| `/model <name>` | Switch this session to another configured endpoint |
+| `/settings` | Open the editable settings screen |
+| `/clear` | Clear the transcript and activity panel (history on disk is kept) |
+| `/reasoning` | Toggle the reasoning view (same as `Ctrl+T`) |
+| `/quit` | Exit Hilo |
+
+Typing `/` opens an inline palette that filters command names; `/model ` filters
+endpoint names. Use `Up`/`Down` to choose, `Tab` to complete, `Enter` to complete
+a partial command (or run an exact one), and `Esc` to dismiss.
+
+`/settings` edits runtime limits, permission flags, and the active endpoint's
+`thinking` flag. `Up`/`Down` selects, `Enter` toggles a boolean or edits a
+number, `s` (or `Ctrl+S`) saves, and `Esc` discards unsaved edits and closes.
+Saving validates first, writes the TOML config atomically to the file shown in
+the pane, and applies the new values to subsequent turns. `/model` changes only
+the current session; the default endpoint for new sessions is unchanged.
 
 The TUI is a client of the same runtime as the CLI: streaming text, tool
-activity, approvals, and session persistence behave identically.
+activity, approvals, and session persistence behave identically. Tool calls are
+tracked as Pending, Running, Completed, Failed, or Cancelled activities. The
+header shows the project, Git branch/worktree, provider/model, context usage,
+and session id; unavailable values are shown as `N/A`.
 
 ### Thinking / reasoning
 
@@ -151,9 +193,13 @@ Thinking mode has three cooperating parts:
 3. **Prompt guidance** — the system prompt asks the model to reason step by step
    and keep private chain-of-thought out of the final answer.
 
-The CLI prints reasoning dimmed, and the TUI renders it with a `think:` label
-in dim italic. It is persisted as a `reasoning` session entry for replay but is
-excluded from the model context, so thoughts never masquerade as answers.
+The CLI prints reasoning dimmed. The TUI keeps reasoning hidden behind a
+separate view toggled with `Ctrl+T`, so private chain-of-thought never appears as
+ordinary assistant text. The TUI status bar shows `think:on` when the active
+endpoint has thinking enabled and `think:off` otherwise, plus `reason:on/off`
+for the reasoning view. Reasoning is persisted as a `reasoning` session entry
+for replay but is excluded from the model context, so thoughts never masquerade
+as answers.
 
 ---
 
@@ -179,6 +225,35 @@ Approval policy lives in one place (`src/permission/`):
 - Reads, searches, Git inspection, and repo-scoped writes: allowed
 - `bash`: asks, unless `permissions.auto_approve_shell = true`
 - Destructive shell patterns: asks separately
+
+## Code Mode
+
+`--code-mode` (or `runtime.tool_mode = "code"`) replaces the tool list with a
+single `execute` tool. The model writes a short [Rhai](https://rhai.rs) script
+and calls the tools as functions:
+
+```rhai
+// How many TODO lines live under src/?
+let hits = grep("TODO", "src");
+let lines = hits.split("\n");
+print(`${lines.len()} result lines`);
+lines
+```
+
+The script loops, filters, and joins inside the interpreter, so intermediate
+tool output never enters the model context. Only what it prints and returns
+comes back.
+
+- Every nested call goes through the same permission layer and appears as its
+  own tool call in the CLI and TUI. `bash` still asks.
+- `execute` itself is read-only: the script has no filesystem, network, or
+  clock of its own, so its only effects are the calls it makes.
+- Budgets come from `program_timeout_secs` (wall clock, excluding time inside
+  tool calls), `program_max_tool_calls`, and `program_max_output_bytes`.
+  Cancelling the turn stops the interpreter at its next step.
+- Tool failures throw. Use `try`/`catch` in the script to continue past them.
+- Direct mode stays the default: Code Mode changes what the model sees, not
+  what it is allowed to do.
 
 ---
 
@@ -242,9 +317,10 @@ hilo/
 │   ├── provider/          # provider trait + Ollama/OpenAI adapters
 │   ├── tools/             # tool trait, registry, built-ins
 │   ├── permission/        # risk-based approval policy
+│   ├── project/           # read-only project + Git snapshot
 │   ├── session/           # session model + JSONL store
 │   ├── resources/         # project instructions discovery
-│   └── tui/               # Ratatui client (state, channel UI, render)
+│   └── tui/               # Ratatui client (state, commands, Markdown, render)
 ├── tests/                 # integration tests (mock provider, temp dirs)
 └── docs/
     ├── architecture/overview.md

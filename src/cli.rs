@@ -46,6 +46,10 @@ pub struct Cli {
     #[arg(long, short = 't')]
     pub tui: bool,
 
+    /// Advertise one `execute` tool that runs scripts calling the other tools
+    #[arg(long = "code-mode")]
+    pub code_mode: bool,
+
     /// List sessions for this project, then exit
     #[arg(long)]
     pub list_sessions: bool,
@@ -61,6 +65,10 @@ pub async fn run(cli: Cli) -> Result<()> {
         cli.config.clone(),
         cli.endpoint.clone(),
     )?;
+
+    if cli.code_mode {
+        app.set_tool_mode(crate::config::ToolMode::Code);
+    }
 
     if cli.list_sessions {
         list_sessions(&app)?;
@@ -130,7 +138,7 @@ async fn interactive(app: &App, session: &mut Session) -> Result<()> {
         app.project_dir.display(),
         session.meta.id
     );
-    println!("Type /help for commands, /exit to quit.\n");
+    println!("Type /help for commands, /quit to exit.\n");
 
     loop {
         print!("› ");
@@ -147,7 +155,7 @@ async fn interactive(app: &App, session: &mut Session) -> Result<()> {
         }
 
         match line {
-            "/exit" | "/quit" => break,
+            "/quit" => break,
             "/help" => print_help(),
             "/session" => println!("session: {}", session.meta.id),
             "/sessions" => list_sessions(app)?,
@@ -231,15 +239,19 @@ impl AgentUi for CliUi {
         }
     }
 
-    async fn approve(&mut self, request: &ApprovalRequest) -> bool {
+    async fn approve(&mut self, request: &ApprovalRequest) -> crate::permission::ApprovalDecision {
         eprintln!("\n⚠ approval required: {}", request.summary);
-        print!("Approve? [y/N] ");
+        print!("Approve? [y/N/a=always] ");
         let _ = io::stdout().flush();
         let mut answer = String::new();
         if io::stdin().read_line(&mut answer).is_err() {
-            return false;
+            return crate::permission::ApprovalDecision::Reject;
         }
-        matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => crate::permission::ApprovalDecision::Allow,
+            "a" | "always" => crate::permission::ApprovalDecision::AlwaysAllow,
+            _ => crate::permission::ApprovalDecision::Reject,
+        }
     }
 }
 

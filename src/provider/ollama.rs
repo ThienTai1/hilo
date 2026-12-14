@@ -20,6 +20,35 @@ pub struct OllamaProvider {
 }
 
 impl OllamaProvider {
+    pub async fn installed_models(endpoint: &EndpointConfig) -> Result<Vec<String>> {
+        let client = reqwest::Client::builder()
+            .timeout(endpoint.timeout())
+            .build()?;
+        let response = client
+            .get(format!(
+                "{}/api/tags",
+                endpoint.base_url.trim_end_matches('/')
+            ))
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(HiloError::Provider(format!(
+                "ollama endpoint '{}' returned HTTP {} while listing models",
+                endpoint.name,
+                response.status().as_u16()
+            )));
+        }
+        let value: Value = response.json().await?;
+        Ok(value
+            .get("models")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|model| model.get("name").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect())
+    }
+
     pub fn new(endpoint: &EndpointConfig) -> Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(endpoint.timeout())
