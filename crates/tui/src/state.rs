@@ -1088,6 +1088,7 @@ impl TuiState {
         p: &str,
         ui_detail: Option<String>,
     ) {
+        let has_detail = ui_detail.is_some();
         if let Some(e) = self
             .entries
             .iter_mut()
@@ -1097,6 +1098,9 @@ impl TuiState {
             e.tool_running = false;
             e.tool_error = err;
             e.ui_detail = ui_detail;
+            if has_detail {
+                e.expanded = true;
+            }
             if !p.is_empty() {
                 e.text.push('\n');
                 e.text.push_str(p);
@@ -1105,6 +1109,7 @@ impl TuiState {
             let mut e = TranscriptEntry::new(Speaker::Tool, format!("{n}\n{p}"));
             e.tool_error = err;
             e.ui_detail = ui_detail;
+            e.expanded = has_detail;
             e.tool_call_id = Some(id.to_string());
             self.entries.push(e);
         }
@@ -2116,5 +2121,36 @@ mod model_picker_tests {
         state.endpoint = "cloud".into();
         state.sync_context_window();
         assert_eq!(state.context_window, Some(128_000));
+    }
+
+    #[test]
+    fn tool_results_with_diffs_auto_expand_their_card() {
+        let mut state = state();
+        state.start_tool("call_1", "edit", r#"{"path":"a.rs"}"#);
+        state.start_tool("call_2", "bash", r#"{"command":"echo hi"}"#);
+
+        state.finish_tool(
+            "call_1",
+            "edit",
+            false,
+            "Replaced 1 occurrence(s) in a.rs",
+            Some("--- a/a.rs\n+++ b/a.rs\n-old\n+new".into()),
+        );
+        state.finish_tool("call_2", "bash", false, "$ echo hi\n[exit 0]\nhi", None);
+
+        let edit = state
+            .entries
+            .iter()
+            .find(|entry| entry.tool_call_id.as_deref() == Some("call_1"))
+            .unwrap();
+        assert!(edit.expanded, "an edit with a diff opens automatically");
+        assert!(edit.ui_detail.as_deref().unwrap().contains("+new"));
+
+        let bash = state
+            .entries
+            .iter()
+            .find(|entry| entry.tool_call_id.as_deref() == Some("call_2"))
+            .unwrap();
+        assert!(!bash.expanded, "tools without a diff stay collapsed");
     }
 }

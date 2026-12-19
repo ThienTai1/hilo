@@ -63,7 +63,17 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Tips",
-        &[("/", "command palette: Up/Down, Tab, Enter to run")],
+        &[
+            ("/", "command palette: Up/Down, Tab, Enter to run"),
+            (
+                "Tool cards",
+                "click, or press Up/Down then Enter/Space, to expand or collapse",
+            ),
+            (
+                "Diffs",
+                "edit/write cards auto-expand; approval shows the preview diff",
+            ),
+        ],
     ),
 ];
 

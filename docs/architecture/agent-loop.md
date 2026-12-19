@@ -243,7 +243,10 @@ Important details:
   `bash` can be `Shell` or `Destructive` depending on the command. See
   [tools and permissions](../guides/tools-and-permissions.md).
 - **Approval decisions belong to core, not the UI.** The TUI only displays the
-  request and returns an `ApprovalDecision`. `AlwaysAllow` calls
+  request and returns an `ApprovalDecision`. Tools may provide a
+  presentation-only `approval_preview` (for example a unified diff from `edit`
+  or `write`) that is included in the `ApprovalRequest` and rendered in the TUI
+  approval modal. `AlwaysAllow` calls
   `PermissionLayer::grant(name, risk)`. Grants are shared across turns in the
   same running app session through `App`'s `Arc<Mutex<PermissionGrants>>` and
   are not persisted across restarts.

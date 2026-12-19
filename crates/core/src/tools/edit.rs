@@ -33,6 +33,31 @@ impl Tool for EditTool {
         Risk::RepositoryWrite
     }
 
+    fn approval_preview(&self, ctx: &ToolContext, args: &Value) -> Option<String> {
+        let raw_path = args.get("path")?.as_str()?;
+        let old_string = args.get("old_string")?.as_str()?;
+        let new_string = args.get("new_string")?.as_str()?;
+        if old_string.is_empty() {
+            return None;
+        }
+        let replace_all = args
+            .get("replace_all")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let path = ctx.resolve_existing(raw_path).ok()?;
+        let content = std::fs::read_to_string(&path).ok()?;
+        let occurrences = content.matches(old_string).count();
+        if occurrences == 0 || (occurrences > 1 && !replace_all) {
+            return None;
+        }
+        let updated = if replace_all {
+            content.replace(old_string, new_string)
+        } else {
+            content.replacen(old_string, new_string, 1)
+        };
+        Some(super::file_diff(raw_path, Some(&content), &updated))
+    }
+
     async fn execute(&self, ctx: &ToolContext, args: Value) -> ToolOutcome {
         let Some(raw_path) = args.get("path").and_then(Value::as_str) else {
             return ToolOutcome::error("edit: missing required 'path' argument");

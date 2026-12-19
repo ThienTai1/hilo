@@ -88,6 +88,48 @@ async fn write_read_edit_round_trip() {
 }
 
 #[tokio::test]
+async fn edit_and_write_expose_unified_diff_previews_before_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "hello\nworld\n").unwrap();
+    let ctx = context(dir.path());
+    let tools = default_registry();
+
+    let edit = tools.get("edit").unwrap();
+    let edit_preview = edit
+        .approval_preview(
+            &ctx,
+            &json!({ "path": "notes.txt", "old_string": "world", "new_string": "rust" }),
+        )
+        .expect("edit preview");
+    assert!(edit_preview.contains("--- a/notes.txt"), "{edit_preview}");
+    assert!(edit_preview.contains("-world"), "{edit_preview}");
+    assert!(edit_preview.contains("+rust"), "{edit_preview}");
+
+    let write = tools.get("write").unwrap();
+    let create_preview = write
+        .approval_preview(&ctx, &json!({ "path": "new.txt", "content": "fresh\n" }))
+        .expect("write preview");
+    assert!(create_preview.contains("--- /dev/null"), "{create_preview}");
+    assert!(create_preview.contains("+++ b/new.txt"), "{create_preview}");
+    assert!(create_preview.contains("+fresh"), "{create_preview}");
+
+    let overwrite_preview = write
+        .approval_preview(
+            &ctx,
+            &json!({ "path": "notes.txt", "content": "hello\nrust\n" }),
+        )
+        .expect("overwrite preview");
+    assert!(overwrite_preview.contains("-world"), "{overwrite_preview}");
+    assert!(overwrite_preview.contains("+rust"), "{overwrite_preview}");
+
+    assert!(
+        std::fs::read_to_string(dir.path().join("notes.txt")).unwrap() == "hello\nworld\n",
+        "previews must not modify files"
+    );
+    assert!(!dir.path().join("new.txt").exists());
+}
+
+#[tokio::test]
 async fn edit_requires_unique_match_by_default() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = context(dir.path());

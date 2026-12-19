@@ -464,8 +464,13 @@ impl Agent {
         match self.permissions.decide_for(&call.name, risk) {
             Decision::Allow => {}
             Decision::Ask => {
-                let request = ApprovalRequest::new(call.name.clone(), risk, &call.arguments)
+                let mut request = ApprovalRequest::new(call.name.clone(), risk, &call.arguments)
                     .with_working_dir(self.tool_context.working_dir.clone());
+                if let Some(tool) = &tool
+                    && let Some(detail) = tool.approval_preview(&self.tool_context, &call.arguments)
+                {
+                    request = request.with_ui_detail(detail);
+                }
                 let decision = tokio::select! {
                     _ = cancellation.cancelled() => {
                         ui.on_approval_closed(&request.id);

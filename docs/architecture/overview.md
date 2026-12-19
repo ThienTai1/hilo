@@ -76,6 +76,8 @@ Both interfaces are clients of `App` and `AgentUi`:
   inline palette completes commands, endpoint names, and provider IDs.
 - Tool activity has an explicit lifecycle: Pending, Running, Completed, Failed,
   and Cancelled. The TUI renders both a transcript row and an activity panel.
+  `edit`/`write` results include a bounded unified diff: the approval prompt
+  previews it, and the tool card expands automatically once the call finishes.
 - `Ctrl+C`/`Esc` request cooperative cancellation while a turn runs. The agent
   observes cancellation during streaming, approval, and tool execution, persists
   cancelled tool results so history stays valid, and returns

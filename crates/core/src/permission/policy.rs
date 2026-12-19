@@ -75,6 +75,9 @@ pub struct ApprovalRequest {
     pub summary: String,
     /// Structured arguments, so clients can show the full call safely.
     pub arguments: Value,
+    /// Optional presentation-only detail, such as a unified diff preview.
+    /// Never used to make the permission decision.
+    pub ui_detail: Option<String>,
     /// Repository root the call will run in.
     pub working_dir: PathBuf,
 }
@@ -89,12 +92,18 @@ impl ApprovalRequest {
             risk,
             summary,
             arguments: args.clone(),
+            ui_detail: None,
             working_dir: PathBuf::new(),
         }
     }
 
     pub fn with_working_dir(mut self, working_dir: impl Into<PathBuf>) -> Self {
         self.working_dir = working_dir.into();
+        self
+    }
+
+    pub fn with_ui_detail(mut self, detail: impl Into<String>) -> Self {
+        self.ui_detail = Some(detail.into());
         self
     }
 }
