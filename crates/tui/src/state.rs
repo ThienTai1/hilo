@@ -1,0 +1,2120 @@
+use std::time::{Duration, Instant};
+
+use super::channel::{ApprovalInfo, UiEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use hilo_core::{
+    agent::{CompactionOutcome, TurnOutcome},
+    auth::{AuthEvent, AuthPrompt, LoginOutcome, PROVIDERS},
+    config::EditableSettings,
+    error::HiloError,
+    permission::ApprovalDecision,
+    provider::TokenUsage,
+    session::{EntryKind, Session, SessionMeta},
+};
+use tokio::sync::oneshot;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speaker {
+    User,
+    Assistant,
+    Reasoning,
+    Tool,
+    System,
+    Error,
+}
+#[derive(Debug, Clone)]
+pub struct TranscriptEntry {
+    pub speaker: Speaker,
+    pub text: String,
+    pub tool_running: bool,
+    pub tool_error: bool,
+    pub expanded: bool,
+    pub ui_detail: Option<String>,
+    pub tool_call_id: Option<String>,
+}
+impl TranscriptEntry {
+    pub(crate) fn new(s: Speaker, t: impl Into<String>) -> Self {
+        Self {
+            speaker: s,
+            text: t.into(),
+            tool_running: false,
+            tool_error: false,
+            expanded: false,
+            ui_detail: None,
+            tool_call_id: None,
+        }
+    }
+}
+/// One forkable point in the persisted session, shown in the message picker.
+#[derive(Debug, Clone)]
+pub struct ForkEntry {
+    /// Zero-based index into the persisted session entries.
+    pub entry_index: usize,
+    pub role: &'static str,
+    pub preview: String,
+}
+
+impl ForkEntry {
+    pub fn from_session(session: &Session) -> Vec<Self> {
+        session
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(entry_index, entry)| {
+                let (role, preview) = match &entry.kind {
+                    EntryKind::User { content } => ("user", fork_preview(content)),
+                    EntryKind::Assistant {
+                        content,
+                        tool_calls,
+                    } => {
+                        let text = if content.trim().is_empty() && !tool_calls.is_empty() {
+                            let names = tool_calls
+                                .iter()
+                                .map(|call| call.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!("tool call: {names}")
+                        } else {
+                            content.clone()
+                        };
+                        ("assistant", fork_preview(&text))
+                    }
+                    EntryKind::ToolResult {
+                        tool_name, content, ..
+                    } => ("tool", fork_preview(&format!("{tool_name}: {content}"))),
+                    EntryKind::Reasoning { content } => ("reasoning", fork_preview(content)),
+                    EntryKind::Note { content } => ("note", fork_preview(content)),
+                };
+                Self {
+                    entry_index,
+                    role,
+                    preview,
+                }
+            })
+            .collect()
+    }
+}
+
+pub struct PendingApproval {
+    pub info: ApprovalInfo,
+    pub respond: oneshot::Sender<ApprovalDecision>,
+}
+pub struct PendingAuthPrompt {
+    pub prompt: AuthPrompt,
+    pub input: String,
+    pub selected: usize,
+    pub respond: oneshot::Sender<hilo_core::Result<String>>,
+}
+pub enum Action {
+    None,
+    Quit,
+    Submit(String),
+    Approval {
+        request_id: String,
+        decision: ApprovalDecision,
+    },
+    Refresh,
+    Interrupt,
+    SwitchModel(String),
+    SaveSettings(EditableSettings),
+    LoadModels(String),
+    SelectModel(String),
+    Login(Option<String>),
+    Logout(Option<String>),
+    NewSession,
+    OpenSessions,
+    ResumeSession(String),
+    RenameSession(String),
+    ExportSession(String),
+    ImportSession(String),
+    DeleteSession(String),
+    OpenForkPicker,
+    ForkSession(Option<String>),
+    ForkSessionAt {
+        entry_index: usize,
+        title: Option<String>,
+    },
+    Compact(Option<String>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Suggestion {
+    pub label: String,
+    pub completion: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingKind {
+    Bool,
+    Number,
+    Choice,
+}
+
+#[derive(Debug, Clone)]
+pub struct SettingRow {
+    pub section: &'static str,
+    pub label: &'static str,
+    pub value: String,
+    pub kind: SettingKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Thinking,
+    ToolMode,
+    Theme,
+    ShowReasoning,
+    ShowContextUsage,
+    AutoScroll,
+    AllowRepoReads,
+    AllowRepoWrites,
+    AutoApproveShell,
+    AutoApproveDestructive,
+    MaxToolIterations,
+    MaxTurnSecs,
+    ToolTimeoutSecs,
+    ApprovalTimeoutSecs,
+    MaxToolOutputBytes,
+    ReadLimitLines,
+    ProgramTimeoutSecs,
+    ProgramMaxToolCalls,
+    ProgramMaxOutputBytes,
+}
+
+impl Field {
+    const ALL: [Field; 19] = [
+        Field::Thinking,
+        Field::ToolMode,
+        Field::Theme,
+        Field::ShowReasoning,
+        Field::ShowContextUsage,
+        Field::AutoScroll,
+        Field::AllowRepoReads,
+        Field::AllowRepoWrites,
+        Field::AutoApproveShell,
+        Field::AutoApproveDestructive,
+        Field::MaxToolIterations,
+        Field::MaxTurnSecs,
+        Field::ToolTimeoutSecs,
+        Field::ApprovalTimeoutSecs,
+        Field::MaxToolOutputBytes,
+        Field::ReadLimitLines,
+        Field::ProgramTimeoutSecs,
+        Field::ProgramMaxToolCalls,
+        Field::ProgramMaxOutputBytes,
+    ];
+
+    fn section(self) -> &'static str {
+        match self {
+            Field::Thinking => "Active endpoint",
+            Field::ToolMode => "Tools",
+            Field::Theme | Field::ShowReasoning | Field::ShowContextUsage | Field::AutoScroll => {
+                "Display"
+            }
+            Field::AllowRepoReads
+            | Field::AllowRepoWrites
+            | Field::AutoApproveShell
+            | Field::AutoApproveDestructive => "Permissions",
+            Field::MaxToolIterations
+            | Field::MaxTurnSecs
+            | Field::ToolTimeoutSecs
+            | Field::ApprovalTimeoutSecs
+            | Field::MaxToolOutputBytes
+            | Field::ReadLimitLines => "Runtime limits",
+            Field::ProgramTimeoutSecs
+            | Field::ProgramMaxToolCalls
+            | Field::ProgramMaxOutputBytes => "Code mode",
+        }
+    }
+
+    fn kind(self) -> SettingKind {
+        match self {
+            Field::Thinking
+            | Field::ShowReasoning
+            | Field::ShowContextUsage
+            | Field::AutoScroll
+            | Field::AllowRepoReads
+            | Field::AllowRepoWrites
+            | Field::AutoApproveShell
+            | Field::AutoApproveDestructive => SettingKind::Bool,
+            Field::Theme | Field::ToolMode => SettingKind::Choice,
+            _ => SettingKind::Number,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Field::Thinking => "thinking mode (endpoint)",
+            Field::ToolMode => "tool mode",
+            Field::Theme => "theme",
+            Field::ShowReasoning => "show reasoning by default",
+            Field::ShowContextUsage => "show context usage",
+            Field::AutoScroll => "auto-scroll transcript",
+            Field::AllowRepoReads => "allow repository reads",
+            Field::AllowRepoWrites => "allow repository writes",
+            Field::AutoApproveShell => "auto-approve shell commands",
+            Field::AutoApproveDestructive => "auto-approve destructive commands",
+            Field::MaxToolIterations => "max tool iterations per turn",
+            Field::MaxTurnSecs => "max turn time (seconds)",
+            Field::ToolTimeoutSecs => "tool timeout (seconds)",
+            Field::ApprovalTimeoutSecs => "approval timeout (seconds)",
+            Field::MaxToolOutputBytes => "max tool output (bytes)",
+            Field::ReadLimitLines => "read limit (lines)",
+            Field::ProgramTimeoutSecs => "program timeout (seconds)",
+            Field::ProgramMaxToolCalls => "max tool calls per script",
+            Field::ProgramMaxOutputBytes => "max script output (bytes)",
+        }
+    }
+
+    fn value(self, values: &EditableSettings) -> String {
+        fn toggle(value: bool) -> String {
+            if value { "on" } else { "off" }.to_string()
+        }
+        match self {
+            Field::Thinking => toggle(values.thinking),
+            Field::ToolMode => values.tool_mode.as_str().to_string(),
+            Field::Theme => values.theme.label().to_string(),
+            Field::ShowReasoning => toggle(values.show_reasoning),
+            Field::ShowContextUsage => toggle(values.show_context_usage),
+            Field::AutoScroll => toggle(values.auto_scroll),
+            Field::AllowRepoReads => toggle(values.allow_repo_reads),
+            Field::AllowRepoWrites => toggle(values.allow_repo_writes),
+            Field::AutoApproveShell => toggle(values.auto_approve_shell),
+            Field::AutoApproveDestructive => toggle(values.auto_approve_destructive),
+            Field::MaxToolIterations => values.max_tool_iterations.to_string(),
+            Field::MaxTurnSecs => values.max_turn_secs.to_string(),
+            Field::ToolTimeoutSecs => values.tool_timeout_secs.to_string(),
+            Field::ApprovalTimeoutSecs => values.approval_timeout_secs.to_string(),
+            Field::MaxToolOutputBytes => values.max_tool_output_bytes.to_string(),
+            Field::ReadLimitLines => values.read_limit_lines.to_string(),
+            Field::ProgramTimeoutSecs => values.program_timeout_secs.to_string(),
+            Field::ProgramMaxToolCalls => values.program_max_tool_calls.to_string(),
+            Field::ProgramMaxOutputBytes => values.program_max_output_bytes.to_string(),
+        }
+    }
+
+    fn toggle(self, values: &mut EditableSettings) {
+        match self {
+            Field::Thinking => values.thinking = !values.thinking,
+            Field::ShowReasoning => values.show_reasoning = !values.show_reasoning,
+            Field::ShowContextUsage => values.show_context_usage = !values.show_context_usage,
+            Field::AutoScroll => values.auto_scroll = !values.auto_scroll,
+            Field::AllowRepoReads => values.allow_repo_reads = !values.allow_repo_reads,
+            Field::AllowRepoWrites => values.allow_repo_writes = !values.allow_repo_writes,
+            Field::AutoApproveShell => values.auto_approve_shell = !values.auto_approve_shell,
+            Field::AutoApproveDestructive => {
+                values.auto_approve_destructive = !values.auto_approve_destructive
+            }
+            _ => {}
+        }
+    }
+
+    fn cycle_choice(self, values: &mut EditableSettings, backward: bool) {
+        match self {
+            Field::Theme => {
+                values.theme = if backward {
+                    values.theme.previous()
+                } else {
+                    values.theme.next()
+                };
+            }
+            Field::ToolMode => {
+                values.tool_mode = if backward {
+                    values.tool_mode.previous()
+                } else {
+                    values.tool_mode.next()
+                };
+            }
+            _ => {}
+        }
+    }
+
+    fn set_number(self, values: &mut EditableSettings, value: u64) {
+        match self {
+            Field::MaxToolIterations => values.max_tool_iterations = value as usize,
+            Field::MaxTurnSecs => values.max_turn_secs = value,
+            Field::ToolTimeoutSecs => values.tool_timeout_secs = value,
+            Field::ApprovalTimeoutSecs => values.approval_timeout_secs = value,
+            Field::MaxToolOutputBytes => values.max_tool_output_bytes = value as usize,
+            Field::ReadLimitLines => values.read_limit_lines = value as usize,
+            Field::ProgramTimeoutSecs => values.program_timeout_secs = value,
+            Field::ProgramMaxToolCalls => values.program_max_tool_calls = value as usize,
+            Field::ProgramMaxOutputBytes => values.program_max_output_bytes = value as usize,
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SettingsState {
+    pub open: bool,
+    pub values: EditableSettings,
+    pub saved: EditableSettings,
+    pub selected: usize,
+    pub editing: Option<String>,
+    pub status: Option<String>,
+}
+
+impl SettingsState {
+    fn new(values: EditableSettings) -> Self {
+        Self {
+            open: false,
+            values,
+            saved: values,
+            selected: 0,
+            editing: None,
+            status: None,
+        }
+    }
+
+    pub fn rows(&self) -> Vec<SettingRow> {
+        Field::ALL
+            .iter()
+            .map(|field| SettingRow {
+                section: field.section(),
+                label: field.label(),
+                value: field.value(&self.values),
+                kind: field.kind(),
+            })
+            .collect()
+    }
+
+    fn field(&self) -> Field {
+        Field::ALL[self.selected.min(Field::ALL.len() - 1)]
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        let max = Field::ALL.len() - 1;
+        let next = (self.selected as isize + delta).clamp(0, max as isize) as usize;
+        self.selected = next;
+        self.status = None;
+    }
+
+    fn activate(&mut self) {
+        let field = self.field();
+        match field.kind() {
+            SettingKind::Bool => {
+                field.toggle(&mut self.values);
+                self.status = None;
+            }
+            SettingKind::Choice => {
+                field.cycle_choice(&mut self.values, false);
+                self.status = None;
+            }
+            SettingKind::Number => {
+                self.editing = Some(field.value(&self.values));
+                self.status = None;
+            }
+        }
+    }
+
+    fn cycle_selected(&mut self, backward: bool) {
+        let field = self.field();
+        if field.kind() == SettingKind::Choice {
+            field.cycle_choice(&mut self.values, backward);
+            self.status = None;
+        }
+    }
+
+    /// Commit the in-progress numeric edit. Returns false and keeps editing
+    /// active when the buffer is not a whole number.
+    fn commit(&mut self) -> bool {
+        let Some(raw) = self.editing.as_ref() else {
+            return true;
+        };
+        match raw.trim().parse::<u64>() {
+            Ok(value) => {
+                self.field().set_number(&mut self.values, value);
+                self.editing = None;
+                self.status = None;
+                true
+            }
+            Err(_) => {
+                self.status = Some("enter a whole number".into());
+                false
+            }
+        }
+    }
+}
+
+pub struct TuiState {
+    pub entries: Vec<TranscriptEntry>,
+    pub streaming: String,
+    pub reasoning: String,
+    pub input: String,
+    pub cursor: usize,
+    pub running: bool,
+    pub pending: Option<PendingApproval>,
+    pub scroll_from_bottom: usize,
+    pub tick: usize,
+    pub status: String,
+    pub project: String,
+    pub endpoint: String,
+    pub model: String,
+    pub session_id: String,
+    pub session_title: Option<String>,
+    pub sessions: Vec<SessionMeta>,
+    pub session_picker_open: bool,
+    pub session_picker_selected: usize,
+    pub session_delete_confirm: Option<String>,
+    pub fork_picker_open: bool,
+    pub fork_picker_selected: usize,
+    pub fork_picker_entries: Vec<ForkEntry>,
+    pub help_open: bool,
+    pub help_scroll: usize,
+    pub settings: SettingsState,
+    pub endpoints: Vec<hilo_core::app::EndpointSummary>,
+    pub palette_selected: usize,
+    pub palette_dismissed: bool,
+    pub show_reasoning: bool,
+    pub model_picker_open: bool,
+    pub model_picker_selected: usize,
+    pub project_branch: Option<String>,
+    pub context_files: Vec<String>,
+    pub models: Vec<String>,
+    pub models_loading: bool,
+    pub models_error: Option<String>,
+    pub auth_prompt: Option<PendingAuthPrompt>,
+    pub auth_busy: bool,
+    pub focused_entry: usize,
+    pub transcript_focus: bool,
+    /// Input tokens of the most recent model request (assembled context size).
+    pub context_tokens: Option<u64>,
+    /// Maximum context window for the active endpoint/model, from config or
+    /// provider metadata.
+    pub context_window: Option<usize>,
+    /// Token usage accumulated across model requests in the current/last turn.
+    pub turn_usage: TokenUsage,
+    pub turn_started: Option<Instant>,
+    pub turn_elapsed: Option<Duration>,
+}
+/// Compact wall-clock label for turn runtimes.
+pub(crate) fn format_duration(duration: Duration) -> String {
+    if duration.as_secs_f64() < 1.0 {
+        return format!("{}ms", duration.as_millis());
+    }
+    let secs = duration.as_secs_f64();
+    if secs < 60.0 {
+        format!("{secs:.1}s")
+    } else {
+        let minutes = duration.as_secs() / 60;
+        let seconds = duration.as_secs() % 60;
+        format!("{minutes}m {seconds:02}s")
+    }
+}
+
+impl TuiState {
+    pub fn from_session(s: &Session) -> Self {
+        let mut x = Self {
+            entries: vec![],
+            streaming: String::new(),
+            reasoning: String::new(),
+            input: String::new(),
+            cursor: 0,
+            running: false,
+            pending: None,
+            scroll_from_bottom: 0,
+            tick: 0,
+            status: "ready".into(),
+            project: s.meta.project_dir.display().to_string(),
+            endpoint: s.meta.endpoint.clone(),
+            model: s.meta.model.clone(),
+            session_id: s.meta.id.chars().take(8).collect(),
+            session_title: s.meta.title.clone(),
+            sessions: Vec::new(),
+            session_picker_open: false,
+            session_picker_selected: 0,
+            session_delete_confirm: None,
+            fork_picker_open: false,
+            fork_picker_selected: 0,
+            fork_picker_entries: Vec::new(),
+            help_open: false,
+            help_scroll: 0,
+            settings: SettingsState::new(EditableSettings::default()),
+            endpoints: Vec::new(),
+            palette_selected: 0,
+            palette_dismissed: false,
+            show_reasoning: false,
+            model_picker_open: false,
+            model_picker_selected: 0,
+            project_branch: None,
+            context_files: Vec::new(),
+            models: Vec::new(),
+            models_loading: false,
+            models_error: None,
+            auth_prompt: None,
+            auth_busy: false,
+            focused_entry: 0,
+            transcript_focus: false,
+            context_tokens: None,
+            context_window: None,
+            turn_usage: TokenUsage::default(),
+            turn_started: None,
+            turn_elapsed: None,
+        };
+        for e in &s.entries {
+            match &e.kind {
+                EntryKind::User { content } => {
+                    x.entries.push(TranscriptEntry::new(Speaker::User, content))
+                }
+                EntryKind::Assistant { content, .. } if !content.trim().is_empty() => x
+                    .entries
+                    .push(TranscriptEntry::new(Speaker::Assistant, content)),
+                EntryKind::Reasoning { content } if !content.trim().is_empty() => x
+                    .entries
+                    .push(TranscriptEntry::new(Speaker::Reasoning, content)),
+                EntryKind::ToolResult {
+                    tool_call_id,
+                    tool_name,
+                    content,
+                    is_error,
+                    ..
+                } => {
+                    let mut t = TranscriptEntry::new(
+                        Speaker::Tool,
+                        format!("{tool_name}\n{}", preview(content)),
+                    );
+                    t.tool_error = *is_error;
+                    t.tool_call_id = Some(tool_call_id.clone());
+                    x.entries.push(t)
+                }
+                EntryKind::Note { content } => x
+                    .entries
+                    .push(TranscriptEntry::new(Speaker::System, content)),
+                _ => {}
+            }
+        }
+        x
+    }
+    pub fn configure(
+        &mut self,
+        endpoints: Vec<hilo_core::app::EndpointSummary>,
+        settings: EditableSettings,
+    ) {
+        self.endpoints = endpoints;
+        self.settings = SettingsState::new(settings);
+        self.show_reasoning = settings.show_reasoning;
+        self.sync_context_window();
+    }
+
+    /// Refresh the context-window hint from the active endpoint. Model or
+    /// endpoint switches call this; sessions started before endpoints are
+    /// configured simply show token counts without a percentage.
+    pub fn sync_context_window(&mut self) {
+        self.context_window = self
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.name == self.endpoint)
+            .and_then(|endpoint| endpoint.context_window);
+    }
+    pub fn configure_context(&mut self, branch: Option<String>, files: Vec<String>) {
+        self.project_branch = branch;
+        self.context_files = files;
+    }
+    /// Populate and open the session picker from a fresh session listing.
+    pub fn open_session_picker(&mut self, sessions: Vec<SessionMeta>) {
+        self.session_picker_selected = sessions
+            .iter()
+            .position(|meta| meta.id.starts_with(&self.session_id))
+            .unwrap_or(0);
+        self.sessions = sessions;
+        self.session_picker_open = true;
+        self.session_delete_confirm = None;
+        self.palette_dismissed = true;
+    }
+
+    /// Open the fork-point picker with the latest message preselected.
+    pub fn open_fork_picker(&mut self, entries: Vec<ForkEntry>) {
+        self.fork_picker_selected = entries.len().saturating_sub(1);
+        self.fork_picker_entries = entries;
+        self.fork_picker_open = true;
+        self.palette_dismissed = true;
+    }
+
+    /// Refresh an open session picker after deleting an entry.
+    pub fn reload_session_picker(&mut self, sessions: Vec<SessionMeta>) {
+        self.sessions = sessions;
+        self.session_delete_confirm = None;
+        if self.sessions.is_empty() {
+            self.session_picker_selected = 0;
+            self.session_picker_open = false;
+        } else {
+            self.session_picker_selected = self
+                .session_picker_selected
+                .min(self.sessions.len().saturating_sub(1));
+        }
+    }
+
+    pub fn models_loaded(&mut self, result: hilo_core::Result<Vec<String>>) {
+        self.models_loading = false;
+        match result {
+            Ok(models) => {
+                self.models = models;
+                self.models_error = None;
+            }
+            Err(error) => self.models_error = Some(error.to_string()),
+        }
+        self.model_picker_selected = self
+            .models
+            .iter()
+            .position(|model| model == &self.model)
+            .unwrap_or(0);
+    }
+
+    pub fn endpoint_provider(&self) -> Option<&str> {
+        self.endpoints
+            .iter()
+            .find(|endpoint| endpoint.name == self.endpoint)
+            .map(|endpoint| endpoint.provider.as_str())
+    }
+
+    pub fn open_auth_prompt(
+        &mut self,
+        prompt: AuthPrompt,
+        respond: oneshot::Sender<hilo_core::Result<String>>,
+    ) {
+        let selected = match &prompt {
+            AuthPrompt::Select {
+                options, default, ..
+            } => default
+                .as_deref()
+                .and_then(|default| options.iter().position(|option| option.id == default))
+                .unwrap_or(0),
+            _ => 0,
+        };
+        self.auth_prompt = Some(PendingAuthPrompt {
+            prompt,
+            input: String::new(),
+            selected,
+            respond,
+        });
+    }
+
+    pub fn auth_finished(&mut self, result: hilo_core::Result<LoginOutcome>) {
+        self.auth_busy = false;
+        match result {
+            Ok(outcome) => {
+                self.status = format!("logged in to {}", outcome.name);
+            }
+            Err(error) => {
+                self.status = format!("login failed: {error}");
+                self.entries.push(TranscriptEntry::new(
+                    Speaker::Error,
+                    format!("login failed: {error}"),
+                ));
+            }
+        }
+    }
+
+    pub fn logout_finished(&mut self, result: hilo_core::Result<(String, bool)>) {
+        match result {
+            Ok((provider, true)) => {
+                self.status = format!("logged out of {provider}");
+                self.entries.push(TranscriptEntry::new(
+                    Speaker::System,
+                    format!("Logged out of {provider}"),
+                ));
+            }
+            Ok((provider, false)) => {
+                self.status = format!("{provider} had no stored credential");
+            }
+            Err(error) => {
+                self.status = format!("logout failed: {error}");
+                self.entries
+                    .push(TranscriptEntry::new(Speaker::Error, error.to_string()));
+            }
+        }
+    }
+
+    pub fn auth_event(&mut self, event: AuthEvent) {
+        match event {
+            AuthEvent::Url { url, instructions } => {
+                let mut text = String::new();
+                if let Some(instructions) = instructions {
+                    text.push_str(&instructions);
+                    text.push('\n');
+                }
+                text.push_str(&url);
+                self.entries
+                    .push(TranscriptEntry::new(Speaker::System, text));
+                self.status = "complete sign-in in your browser".to_string();
+            }
+            AuthEvent::DeviceCode {
+                user_code,
+                verification_uri,
+                expires_in_seconds,
+                ..
+            } => {
+                let mut text = format!("Open {verification_uri} and enter code: {user_code}");
+                if let Some(seconds) = expires_in_seconds {
+                    text.push_str(&format!("\nCode expires in {seconds} seconds."));
+                }
+                self.entries
+                    .push(TranscriptEntry::new(Speaker::System, text));
+                self.status = "waiting for device authorization".to_string();
+            }
+            AuthEvent::Progress(message) => self.status = message,
+            AuthEvent::Info(message) => {
+                self.status = message.clone();
+                self.entries
+                    .push(TranscriptEntry::new(Speaker::System, message));
+            }
+        }
+    }
+    pub fn palette_visible(&self) -> bool {
+        !self.palette_dismissed && !self.suggestions().is_empty()
+    }
+    pub fn suggestions(&self) -> Vec<Suggestion> {
+        if self.settings.open
+            || self.pending.is_some()
+            || self.auth_prompt.is_some()
+            || self.session_picker_open
+            || self.fork_picker_open
+            || self.help_open
+        {
+            return Vec::new();
+        }
+        let text = self.input.trim_start();
+        let Some(rest) = text.strip_prefix('/') else {
+            return Vec::new();
+        };
+        if let Some(prefix) = rest.strip_prefix("model ") {
+            return self
+                .endpoints
+                .iter()
+                .filter(|e| e.name.starts_with(prefix.trim()))
+                .map(|e| Suggestion {
+                    label: e.name.clone(),
+                    completion: format!("/model {} ", e.name),
+                    detail: format!("{}/{}", e.provider, e.model),
+                })
+                .collect();
+        }
+        if let Some(prefix) = rest.strip_prefix("login ") {
+            let typed = prefix.trim();
+            let exact_argument = hilo_core::auth::canonical_provider(typed).is_some();
+            return PROVIDERS
+                .iter()
+                .filter(|spec| {
+                    spec.id.starts_with(typed)
+                        || spec.aliases.iter().any(|alias| alias.starts_with(typed))
+                })
+                .map(|spec| Suggestion {
+                    label: spec.id.to_string(),
+                    completion: if exact_argument {
+                        format!("/login {typed} ")
+                    } else {
+                        format!("/login {} ", spec.id)
+                    },
+                    detail: spec.name.to_string(),
+                })
+                .collect();
+        }
+        if let Some(prefix) = rest.strip_prefix("logout ") {
+            let typed = prefix.trim();
+            let exact_argument = hilo_core::auth::canonical_provider(typed).is_some();
+            return PROVIDERS
+                .iter()
+                .filter(|spec| {
+                    spec.id.starts_with(typed)
+                        || spec.aliases.iter().any(|alias| alias.starts_with(typed))
+                })
+                .map(|spec| Suggestion {
+                    label: spec.id.to_string(),
+                    completion: if exact_argument {
+                        format!("/logout {typed} ")
+                    } else {
+                        format!("/logout {} ", spec.id)
+                    },
+                    detail: spec.name.to_string(),
+                })
+                .collect();
+        }
+        if rest.contains(char::is_whitespace) {
+            return Vec::new();
+        }
+        [
+            ("/help", "show commands"),
+            ("/model", "switch endpoint or model"),
+            ("/login", "log in to a provider"),
+            ("/logout", "remove a stored credential"),
+            ("/settings", "edit settings"),
+            ("/new", "start a new session"),
+            ("/sessions", "restore a saved session"),
+            ("/resume", "restore a saved session"),
+            ("/rename", "set the session title"),
+            ("/export", "export the session as JSON"),
+            ("/import", "import a session archive"),
+            ("/fork", "fork the current session"),
+            ("/compact", "summarize active context"),
+            ("/clear", "clear transcript"),
+            ("/reasoning", "toggle reasoning"),
+            ("/quit", "exit Hilo"),
+        ]
+        .into_iter()
+        .filter(|(name, _)| name.strip_prefix('/').unwrap_or(name).starts_with(rest))
+        .map(|(label, detail)| Suggestion {
+            label: label.into(),
+            completion: format!("{label} "),
+            detail: detail.into(),
+        })
+        .collect()
+    }
+    fn submit_or_command(&mut self) -> Action {
+        let prompt = self.input.trim().to_string();
+        if prompt.is_empty() {
+            return Action::None;
+        }
+        self.input.clear();
+        self.cursor = 0;
+        if let Some(rest) = prompt.strip_prefix('/') {
+            let rest = rest.trim();
+            let (name, argument) = match rest.split_once(char::is_whitespace) {
+                Some((name, argument)) => (name, argument.trim()),
+                None => (rest, ""),
+            };
+            let argument = (!argument.is_empty()).then(|| argument.to_string());
+            match name {
+                "help" | "h" | "?" => {
+                    self.help_open = true;
+                    self.help_scroll = 0;
+                    self.palette_dismissed = true;
+                    return Action::None;
+                }
+                "settings" | "config" => {
+                    self.settings.open = true;
+                    return Action::None;
+                }
+                "clear" => {
+                    self.entries.clear();
+                    return Action::None;
+                }
+                "reasoning" | "think" => {
+                    self.show_reasoning = !self.show_reasoning;
+                    self.status = format!(
+                        "reasoning {}",
+                        if self.show_reasoning { "on" } else { "off" }
+                    );
+                    return Action::None;
+                }
+                "login" => return Action::Login(argument),
+                "logout" => return Action::Logout(argument),
+                "quit" => return Action::Quit,
+                "new" => return Action::NewSession,
+                "sessions" => return Action::OpenSessions,
+                "resume" => {
+                    return match argument {
+                        Some(id) => Action::ResumeSession(id),
+                        None => Action::OpenSessions,
+                    };
+                }
+                "rename" => {
+                    let Some(title) = argument else {
+                        self.status = format!(
+                            "session title: {}",
+                            self.session_title.as_deref().unwrap_or("(untitled)")
+                        );
+                        return Action::None;
+                    };
+                    return Action::RenameSession(title);
+                }
+                "export" => return Action::ExportSession(argument.unwrap_or_default()),
+                "compact" => return Action::Compact(argument),
+                "fork" => {
+                    let Some(raw) = argument else {
+                        return Action::OpenForkPicker;
+                    };
+                    let raw = raw.trim();
+                    if raw == "--at" {
+                        self.status = "usage: /fork [--at <message>] [title]".into();
+                        return Action::None;
+                    }
+                    if let Some(rest) = raw.strip_prefix("--at ") {
+                        let rest = rest.trim();
+                        let (number, title) = match rest.split_once(char::is_whitespace) {
+                            Some((number, title)) => (
+                                number,
+                                Some(title.trim().to_string()).filter(|title| !title.is_empty()),
+                            ),
+                            None => (rest, None),
+                        };
+                        match number.parse::<usize>() {
+                            Ok(number) if number > 0 => {
+                                return Action::ForkSessionAt {
+                                    entry_index: number - 1,
+                                    title,
+                                };
+                            }
+                            _ => {
+                                self.status = "usage: /fork [--at <message>] [title]".into();
+                                return Action::None;
+                            }
+                        }
+                    }
+                    return Action::ForkSession(Some(raw.to_string()));
+                }
+                "import" => {
+                    let Some(path) = argument else {
+                        self.status = "usage: /import <path>".to_string();
+                        return Action::None;
+                    };
+                    return Action::ImportSession(path);
+                }
+                "model" | "m" => {
+                    if let Some(name) = argument {
+                        return Action::SwitchModel(name);
+                    }
+                    self.model_picker_selected = self
+                        .endpoints
+                        .iter()
+                        .position(|endpoint| endpoint.name == self.endpoint)
+                        .unwrap_or(0);
+                    self.model_picker_open = true;
+                    self.models_loading = true;
+                    self.models_error = None;
+                    return Action::LoadModels(self.endpoint.clone());
+                }
+                _ => {}
+            }
+        }
+        self.push_user(prompt.clone());
+        self.running = true;
+        self.status = "working…".into();
+        self.turn_usage = TokenUsage::default();
+        self.turn_started = Some(Instant::now());
+        self.turn_elapsed = None;
+        Action::Submit(prompt)
+    }
+    pub fn apply_event(&mut self, e: UiEvent) {
+        match e {
+            UiEvent::Reasoning(t) => self.push_reasoning(&t),
+            UiEvent::Text(t) => self.push_stream(&t),
+            UiEvent::Usage(usage) => {
+                if let Some(input) = usage.input_tokens {
+                    self.context_tokens = Some(input);
+                }
+                self.turn_usage.accumulate(&usage);
+            }
+            UiEvent::ToolPending { id, name, args } => self.start_tool(&id, &name, &args),
+            UiEvent::ToolStart { id, name, args } => self.start_tool(&id, &name, &args),
+            UiEvent::ToolResult {
+                id,
+                name,
+                is_error,
+                preview,
+                ui_detail,
+                ..
+            } => self.finish_tool(&id, &name, is_error, &preview, ui_detail),
+            UiEvent::ToolCancelled { id, name } => {
+                self.finish_tool(&id, &name, true, "cancelled", None)
+            }
+            UiEvent::Approval { info, respond } => {
+                self.pending = Some(PendingApproval { info, respond })
+            }
+            UiEvent::Models(result) => self.models_loaded(result),
+            UiEvent::ContextWindow {
+                endpoint,
+                model,
+                window,
+            } => {
+                if self.endpoint == endpoint && self.model == model {
+                    self.context_window = window;
+                }
+            }
+            UiEvent::AuthPrompt { prompt, respond } => self.open_auth_prompt(prompt, respond),
+            UiEvent::AuthEvent(event) => self.auth_event(event),
+            UiEvent::AuthFinished(result) => self.auth_finished(result),
+            UiEvent::LogoutFinished(result) => self.logout_finished(result),
+            UiEvent::CompactionFinished { result, .. } => self.finish_compaction(result),
+            UiEvent::ApprovalClosed { .. } | UiEvent::Finished { .. } => {}
+        }
+    }
+    fn follow_output(&mut self) {
+        if self.settings.values.auto_scroll {
+            self.scroll_from_bottom = 0;
+        }
+    }
+    pub fn push_user(&mut self, t: impl Into<String>) {
+        self.entries.push(TranscriptEntry::new(Speaker::User, t));
+        self.follow_output();
+    }
+    pub fn push_reasoning(&mut self, t: &str) {
+        self.reasoning.push_str(t);
+        self.follow_output();
+    }
+    pub fn push_stream(&mut self, t: &str) {
+        self.flush_reasoning();
+        self.streaming.push_str(t);
+        self.follow_output();
+    }
+    pub fn flush_reasoning(&mut self) {
+        let t = std::mem::take(&mut self.reasoning);
+        if !t.trim().is_empty() {
+            self.entries
+                .push(TranscriptEntry::new(Speaker::Reasoning, t));
+        }
+    }
+    pub fn flush_stream(&mut self) {
+        self.flush_reasoning();
+        let t = std::mem::take(&mut self.streaming);
+        if !t.trim().is_empty() {
+            self.entries
+                .push(TranscriptEntry::new(Speaker::Assistant, t));
+        }
+    }
+    pub fn start_tool(&mut self, id: &str, n: &str, a: &str) {
+        self.flush_stream();
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.tool_call_id.as_deref() == Some(id))
+        {
+            entry.tool_running = true;
+            return;
+        }
+        let mut e = TranscriptEntry::new(Speaker::Tool, format!("{n}  {a}"));
+        e.tool_running = true;
+        e.tool_call_id = Some(id.to_string());
+        self.entries.push(e);
+        self.follow_output();
+    }
+    pub fn finish_tool(
+        &mut self,
+        id: &str,
+        n: &str,
+        err: bool,
+        p: &str,
+        ui_detail: Option<String>,
+    ) {
+        if let Some(e) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|e| e.tool_call_id.as_deref() == Some(id))
+        {
+            e.tool_running = false;
+            e.tool_error = err;
+            e.ui_detail = ui_detail;
+            if !p.is_empty() {
+                e.text.push('\n');
+                e.text.push_str(p);
+            }
+        } else {
+            let mut e = TranscriptEntry::new(Speaker::Tool, format!("{n}\n{p}"));
+            e.tool_error = err;
+            e.ui_detail = ui_detail;
+            e.tool_call_id = Some(id.to_string());
+            self.entries.push(e);
+        }
+        self.follow_output();
+    }
+    /// Mark the input as busy while a `/compact` summary request is running.
+    pub fn start_compaction(&mut self) {
+        self.running = true;
+        self.turn_started = Some(Instant::now());
+        self.turn_elapsed = None;
+        self.status = "compacting…".into();
+    }
+
+    /// Apply a compaction result: append the summary as visible context and
+    /// release the input. Failures stay in the transcript so the session is
+    /// unchanged and can be retried.
+    pub fn finish_compaction(&mut self, result: hilo_core::Result<CompactionOutcome>) {
+        self.running = false;
+        self.turn_elapsed = self.turn_started.take().map(|started| started.elapsed());
+        self.status = match result {
+            Ok(outcome) => {
+                self.context_tokens = None;
+                self.entries.push(TranscriptEntry::new(
+                    Speaker::System,
+                    format!(
+                        "Compacted context ({} entries summarized):\n{}",
+                        outcome.entries_summarized, outcome.summary
+                    ),
+                ));
+                self.follow_output();
+                "context compacted".into()
+            }
+            Err(HiloError::Cancelled) => "compaction cancelled".into(),
+            Err(error) => {
+                self.entries.push(TranscriptEntry::new(
+                    Speaker::Error,
+                    format!("compact failed: {error}"),
+                ));
+                self.follow_output();
+                "compact failed".into()
+            }
+        };
+    }
+
+    pub fn finish(&mut self, r: hilo_core::Result<TurnOutcome>) {
+        self.flush_stream();
+        self.running = false;
+        self.pending = None;
+        self.turn_elapsed = self.turn_started.take().map(|started| started.elapsed());
+        self.status = match r {
+            Ok(o) => {
+                self.turn_usage = o.total_usage;
+                if let Some(input) = o.context_tokens {
+                    self.context_tokens = Some(input);
+                }
+                self.turn_elapsed = Some(o.elapsed);
+                let seconds = format_duration(o.elapsed);
+                if o.tool_calls == 0 {
+                    format!("done · {seconds}")
+                } else {
+                    format!("done · {} tool call(s) · {seconds}", o.tool_calls)
+                }
+            }
+            Err(HiloError::Cancelled) => "interrupted".into(),
+            Err(e) => {
+                self.entries
+                    .push(TranscriptEntry::new(Speaker::Error, e.to_string()));
+                "error".into()
+            }
+        };
+    }
+
+    pub fn scroll_transcript(&mut self, toward_top: bool, amount: usize) {
+        if toward_top {
+            self.scroll_from_bottom = self.scroll_from_bottom.saturating_add(amount);
+        } else {
+            self.scroll_from_bottom = self.scroll_from_bottom.saturating_sub(amount);
+        }
+    }
+
+    pub fn take_approval(&mut self, id: &str) -> Option<PendingApproval> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.info.request_id == id)
+        {
+            self.pending.take()
+        } else {
+            None
+        }
+    }
+    pub fn handle_key(&mut self, k: KeyEvent) -> Action {
+        if let Some(p) = &self.pending {
+            let id = p.info.request_id.clone();
+            let d = match k.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => ApprovalDecision::Allow,
+                KeyCode::Char('a') | KeyCode::Char('A') => ApprovalDecision::AlwaysAllow,
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => ApprovalDecision::Reject,
+                KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Action::Interrupt;
+                }
+                _ => return Action::None,
+            };
+            return Action::Approval {
+                request_id: id,
+                decision: d,
+            };
+        }
+        if self.auth_prompt.is_some() {
+            return self.auth_prompt_key(k);
+        }
+        if self.help_open {
+            return match k.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('?') => {
+                    self.help_open = false;
+                    Action::None
+                }
+                KeyCode::Up => {
+                    self.help_scroll = self.help_scroll.saturating_sub(1);
+                    Action::None
+                }
+                KeyCode::Down => {
+                    self.help_scroll = self.help_scroll.saturating_add(1);
+                    Action::None
+                }
+                KeyCode::PageUp => {
+                    self.help_scroll = self.help_scroll.saturating_sub(7);
+                    Action::None
+                }
+                KeyCode::PageDown => {
+                    self.help_scroll = self.help_scroll.saturating_add(7);
+                    Action::None
+                }
+                _ => Action::None,
+            };
+        }
+        if self.session_picker_open {
+            if let Some(id) = self.session_delete_confirm.clone() {
+                return match k.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                        self.session_delete_confirm = None;
+                        Action::DeleteSession(id)
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                        self.session_delete_confirm = None;
+                        Action::None
+                    }
+                    _ => Action::None,
+                };
+            }
+            return match k.code {
+                KeyCode::Esc => {
+                    self.session_picker_open = false;
+                    self.session_delete_confirm = None;
+                    Action::None
+                }
+                KeyCode::Up => {
+                    self.session_picker_selected = self.session_picker_selected.saturating_sub(1);
+                    Action::None
+                }
+                KeyCode::Down => {
+                    self.session_picker_selected = (self.session_picker_selected + 1)
+                        .min(self.sessions.len().saturating_sub(1));
+                    Action::None
+                }
+                KeyCode::Char('d') | KeyCode::Delete => {
+                    if let Some(meta) = self.sessions.get(self.session_picker_selected) {
+                        if meta.id.starts_with(&self.session_id) {
+                            self.status =
+                                "cannot delete the active session; switch sessions first".into();
+                        } else {
+                            self.session_delete_confirm = Some(meta.id.clone());
+                        }
+                    }
+                    Action::None
+                }
+                KeyCode::Enter => {
+                    self.session_picker_open = false;
+                    self.session_delete_confirm = None;
+                    self.sessions
+                        .get(self.session_picker_selected)
+                        .map(|meta| Action::ResumeSession(meta.id.clone()))
+                        .unwrap_or(Action::None)
+                }
+                _ => Action::None,
+            };
+        }
+        if self.model_picker_open {
+            return match k.code {
+                KeyCode::Esc => {
+                    self.model_picker_open = false;
+                    Action::None
+                }
+                KeyCode::Up => {
+                    self.model_picker_selected = self.model_picker_selected.saturating_sub(1);
+                    Action::None
+                }
+                KeyCode::Down => {
+                    self.model_picker_selected =
+                        (self.model_picker_selected + 1).min(self.models.len().saturating_sub(1));
+                    Action::None
+                }
+                KeyCode::Enter => {
+                    self.model_picker_open = false;
+                    self.models
+                        .get(self.model_picker_selected)
+                        .map(|model| Action::SelectModel(model.clone()))
+                        .unwrap_or(Action::None)
+                }
+                _ => Action::None,
+            };
+        }
+        if self.fork_picker_open {
+            return match k.code {
+                KeyCode::Esc => {
+                    self.fork_picker_open = false;
+                    Action::None
+                }
+                KeyCode::Up => {
+                    self.fork_picker_selected = self.fork_picker_selected.saturating_sub(1);
+                    Action::None
+                }
+                KeyCode::Down => {
+                    self.fork_picker_selected = (self.fork_picker_selected + 1)
+                        .min(self.fork_picker_entries.len().saturating_sub(1));
+                    Action::None
+                }
+                KeyCode::PageUp => {
+                    self.fork_picker_selected = self.fork_picker_selected.saturating_sub(7);
+                    Action::None
+                }
+                KeyCode::PageDown => {
+                    self.fork_picker_selected = (self.fork_picker_selected + 7)
+                        .min(self.fork_picker_entries.len().saturating_sub(1));
+                    Action::None
+                }
+                KeyCode::Enter => {
+                    self.fork_picker_open = false;
+                    self.fork_picker_entries
+                        .get(self.fork_picker_selected)
+                        .map(|entry| Action::ForkSessionAt {
+                            entry_index: entry.entry_index,
+                            title: None,
+                        })
+                        .unwrap_or(Action::None)
+                }
+                _ => Action::None,
+            };
+        }
+        if self.transcript_focus {
+            let rows: Vec<usize> = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| {
+                    let focusable = matches!(e.speaker, Speaker::Tool)
+                        || (self.show_reasoning && matches!(e.speaker, Speaker::Reasoning));
+                    focusable.then_some(i)
+                })
+                .collect();
+            if !rows.is_empty() {
+                let current = rows
+                    .iter()
+                    .position(|i| *i == self.focused_entry)
+                    .unwrap_or(0);
+                match k.code {
+                    KeyCode::Up => self.focused_entry = rows[current.saturating_sub(1)],
+                    KeyCode::Down => self.focused_entry = rows[(current + 1).min(rows.len() - 1)],
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        self.entries[self.focused_entry].expanded =
+                            !self.entries[self.focused_entry].expanded
+                    }
+                    KeyCode::Esc => self.transcript_focus = false,
+                    _ => self.transcript_focus = false,
+                }
+                if self.transcript_focus || matches!(k.code, KeyCode::Esc) {
+                    return Action::None;
+                }
+            }
+        }
+        if self.input.is_empty()
+            && matches!(k.code, KeyCode::Up | KeyCode::Down)
+            && self.entries.iter().any(|entry| {
+                matches!(entry.speaker, Speaker::Tool)
+                    || (self.show_reasoning && matches!(entry.speaker, Speaker::Reasoning))
+            })
+        {
+            self.transcript_focus = true;
+            self.focused_entry = self
+                .entries
+                .iter()
+                .position(|entry| {
+                    matches!(entry.speaker, Speaker::Tool)
+                        || (self.show_reasoning && matches!(entry.speaker, Speaker::Reasoning))
+                })
+                .unwrap_or(0);
+            return Action::None;
+        }
+        if k.modifiers.contains(KeyModifiers::CONTROL) {
+            if let Some(action) = crate::tui::keymap::global_action(k, self.running) {
+                return action;
+            }
+            if self.settings.open && k.code == KeyCode::Char('s') {
+                if self.settings.editing.is_some() && !self.settings.commit() {
+                    return Action::None;
+                }
+                return Action::SaveSettings(self.settings.values);
+            }
+            return match k.code {
+                KeyCode::Char('j') => {
+                    self.input.insert(self.byte_index(), '\n');
+                    self.cursor += 1;
+                    Action::None
+                }
+                _ => Action::None,
+            };
+        }
+        if self.settings.open {
+            return self.settings_key(k);
+        }
+        if self.palette_visible() {
+            let suggestions = self.suggestions();
+            match k.code {
+                KeyCode::Up => {
+                    self.palette_selected = self.palette_selected.saturating_sub(1);
+                    return Action::None;
+                }
+                KeyCode::Down => {
+                    self.palette_selected =
+                        (self.palette_selected + 1).min(suggestions.len().saturating_sub(1));
+                    return Action::None;
+                }
+                KeyCode::Tab => {
+                    if let Some(s) = suggestions.get(self.palette_selected) {
+                        self.input = s.completion.clone();
+                        self.cursor = self.input.chars().count();
+                    }
+                    return Action::None;
+                }
+                KeyCode::Esc => {
+                    self.palette_dismissed = true;
+                    return Action::None;
+                }
+                KeyCode::Enter
+                    if !k
+                        .modifiers
+                        .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+                {
+                    if let Some(suggestion) = suggestions.get(self.palette_selected) {
+                        self.input = suggestion.completion.trim_end().to_string();
+                        self.cursor = self.input.chars().count();
+                    }
+                    self.palette_dismissed = true;
+                    return self.submit_or_command();
+                }
+                _ => {}
+            }
+        }
+        match k.code {
+            KeyCode::Enter
+                if k.modifiers
+                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+            {
+                self.input.insert(self.byte_index(), '\n');
+                self.cursor += 1;
+                Action::None
+            }
+            KeyCode::Enter if !self.running => self.submit_or_command(),
+            KeyCode::Char('s') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                Action::SaveSettings(self.settings.values)
+            }
+            KeyCode::Char(c) => {
+                let i = self
+                    .input
+                    .char_indices()
+                    .nth(self.cursor)
+                    .map(|(i, _)| i)
+                    .unwrap_or(self.input.len());
+                self.input.insert(i, c);
+                self.cursor += 1;
+                self.palette_selected = 0;
+                self.palette_dismissed = false;
+                Action::None
+            }
+            KeyCode::Backspace => {
+                if self.cursor > 0 {
+                    let i = self
+                        .input
+                        .char_indices()
+                        .nth(self.cursor - 1)
+                        .map(|(i, _)| i)
+                        .unwrap_or(0);
+                    let n = self.input[i..].chars().next().unwrap().len_utf8();
+                    self.input.replace_range(i..i + n, "");
+                    self.cursor -= 1
+                }
+                Action::None
+            }
+            KeyCode::Left => {
+                self.cursor = self.cursor.saturating_sub(1);
+                Action::None
+            }
+            KeyCode::Right => {
+                self.cursor = (self.cursor + 1).min(self.input.chars().count());
+                Action::None
+            }
+            KeyCode::Home => {
+                self.cursor = 0;
+                Action::None
+            }
+            KeyCode::End => {
+                self.cursor = self.input.chars().count();
+                Action::None
+            }
+            KeyCode::PageUp => {
+                self.scroll_transcript(true, 8);
+                Action::None
+            }
+            KeyCode::PageDown => {
+                self.scroll_transcript(false, 8);
+                Action::None
+            }
+            KeyCode::Esc => {
+                self.input.clear();
+                self.cursor = 0;
+                Action::None
+            }
+            _ => Action::None,
+        }
+    }
+    fn auth_prompt_key(&mut self, k: KeyEvent) -> Action {
+        let is_select = matches!(
+            self.auth_prompt.as_ref().map(|pending| &pending.prompt),
+            Some(AuthPrompt::Select { .. })
+        );
+        if is_select {
+            match k.code {
+                KeyCode::Esc => {
+                    if let Some(pending) = self.auth_prompt.take() {
+                        let _ = pending
+                            .respond
+                            .send(Err(HiloError::Auth("cancelled".to_string())));
+                    }
+                }
+                KeyCode::Up => {
+                    if let Some(pending) = self.auth_prompt.as_mut() {
+                        pending.selected = pending.selected.saturating_sub(1);
+                    }
+                }
+                KeyCode::Down => {
+                    if let Some(pending) = self.auth_prompt.as_mut()
+                        && let AuthPrompt::Select { options, .. } = &pending.prompt
+                    {
+                        pending.selected =
+                            (pending.selected + 1).min(options.len().saturating_sub(1));
+                    }
+                }
+                KeyCode::Enter => {
+                    let answer = self.auth_prompt.as_ref().map(|pending| {
+                        if let AuthPrompt::Select {
+                            options, default, ..
+                        } = &pending.prompt
+                        {
+                            options
+                                .get(pending.selected)
+                                .map(|option| option.id.clone())
+                                .or_else(|| default.clone())
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        }
+                    });
+                    if let Some(pending) = self.auth_prompt.take()
+                        && let Some(answer) = answer
+                    {
+                        let _ = pending.respond.send(Ok(answer));
+                    }
+                }
+                _ => {}
+            }
+            return Action::None;
+        }
+
+        match k.code {
+            KeyCode::Esc => {
+                if let Some(pending) = self.auth_prompt.take() {
+                    let _ = pending
+                        .respond
+                        .send(Err(HiloError::Auth("cancelled".to_string())));
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(pending) = self.auth_prompt.take() {
+                    let value = pending.input.trim().to_string();
+                    let _ = pending.respond.send(Ok(value));
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(pending) = self.auth_prompt.as_mut() {
+                    pending.input.pop();
+                }
+            }
+            KeyCode::Char(c) => {
+                if let Some(pending) = self.auth_prompt.as_mut() {
+                    pending.input.push(c);
+                }
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn byte_index(&self) -> usize {
+        self.input
+            .char_indices()
+            .nth(self.cursor)
+            .map(|(i, _)| i)
+            .unwrap_or(self.input.len())
+    }
+    fn settings_key(&mut self, k: KeyEvent) -> Action {
+        if self.settings.editing.is_some() {
+            match k.code {
+                KeyCode::Esc => {
+                    self.settings.editing = None;
+                    self.settings.status = None;
+                }
+                KeyCode::Enter => {
+                    self.settings.commit();
+                }
+                KeyCode::Backspace => {
+                    if let Some(v) = &mut self.settings.editing {
+                        v.pop();
+                    }
+                }
+                KeyCode::Char(c) if c.is_ascii_digit() => {
+                    if let Some(v) = &mut self.settings.editing {
+                        v.push(c);
+                    }
+                }
+                _ => {}
+            }
+            return Action::None;
+        }
+        if k.code == KeyCode::Char('s') {
+            return Action::SaveSettings(self.settings.values);
+        }
+        match k.code {
+            KeyCode::Esc => {
+                self.settings.values = self.settings.saved;
+                self.settings.open = false;
+                self.settings.editing = None;
+                self.settings.status = None;
+            }
+            KeyCode::Up => self.settings.move_selection(-1),
+            KeyCode::Down | KeyCode::Tab => self.settings.move_selection(1),
+            KeyCode::PageUp => self.settings.move_selection(-5),
+            KeyCode::PageDown => self.settings.move_selection(5),
+            KeyCode::Left => self.settings.cycle_selected(true),
+            KeyCode::Right => self.settings.cycle_selected(false),
+            KeyCode::Enter | KeyCode::Char(' ') => self.settings.activate(),
+            _ => {}
+        }
+        Action::None
+    }
+}
+fn fork_preview(text: &str) -> String {
+    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars = compact.chars().count();
+    if chars > 72 {
+        let truncated: String = compact.chars().take(72).collect();
+        format!("{truncated}…")
+    } else {
+        compact
+    }
+}
+
+fn preview(t: &str) -> String {
+    t.lines()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .take(180)
+        .collect()
+}
+
+#[cfg(test)]
+mod model_picker_tests {
+    use super::*;
+    use hilo_core::{app::EndpointSummary, session::SessionMeta};
+    use std::path::PathBuf;
+
+    fn state() -> TuiState {
+        let session = Session::new(SessionMeta::new(PathBuf::from("/repo"), "local", "qwen"));
+        let mut state = TuiState::from_session(&session);
+        state.configure(
+            vec![
+                EndpointSummary {
+                    name: "local".into(),
+                    provider: "ollama".into(),
+                    model: "qwen2.5".into(),
+                    thinking: false,
+                    context_window: None,
+                },
+                EndpointSummary {
+                    name: "cloud".into(),
+                    provider: "openai".into(),
+                    model: "gpt-4o-mini".into(),
+                    thinking: false,
+                    context_window: None,
+                },
+            ],
+            state.settings.values,
+        );
+        state.models = vec!["qwen2.5".into(), "llama3".into()];
+        state
+    }
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn model_command_opens_picker_with_active_endpoint_selected() {
+        let mut state = state();
+        state.input = "/model".into();
+        assert!(
+            matches!(press(&mut state, KeyCode::Enter), Action::LoadModels(name) if name == "local")
+        );
+        assert!(state.model_picker_open);
+        assert_eq!(state.model_picker_selected, 0);
+    }
+
+    #[test]
+    fn picker_navigation_selects_endpoint_without_submitting_to_model() {
+        let mut state = state();
+        state.model_picker_open = true;
+        press(&mut state, KeyCode::Down);
+        assert!(
+            matches!(press(&mut state, KeyCode::Enter), Action::SelectModel(name) if name == "llama3")
+        );
+        assert!(!state.model_picker_open);
+    }
+
+    #[test]
+    fn picker_navigation_uses_model_count() {
+        let mut state = state();
+        state.models = vec!["one".into(), "two".into(), "three".into(), "four".into()];
+        state.model_picker_open = true;
+        for _ in 0..5 {
+            press(&mut state, KeyCode::Down);
+        }
+        assert_eq!(state.model_picker_selected, 3);
+        press(&mut state, KeyCode::Up);
+        assert_eq!(state.model_picker_selected, 2);
+    }
+
+    #[test]
+    fn login_command_leaves_busy_flag_to_the_handler() {
+        let mut state = state();
+        state.input = "/login claude".into();
+        assert!(
+            matches!(press(&mut state, KeyCode::Enter), Action::Login(Some(provider)) if provider == "claude")
+        );
+        assert!(!state.auth_busy);
+    }
+
+    #[test]
+    fn escape_closes_picker_and_named_model_still_switches_directly() {
+        let mut state = state();
+        state.model_picker_open = true;
+        press(&mut state, KeyCode::Esc);
+        assert!(!state.model_picker_open);
+        state.input = "/model cloud".into();
+        assert!(
+            matches!(press(&mut state, KeyCode::Enter), Action::SwitchModel(name) if name == "cloud")
+        );
+    }
+
+    #[test]
+    fn usage_events_track_context_and_turn_totals() {
+        let mut state = state();
+        state.apply_event(UiEvent::Usage(TokenUsage {
+            input_tokens: Some(1_200),
+            output_tokens: Some(80),
+        }));
+        state.apply_event(UiEvent::Usage(TokenUsage {
+            input_tokens: Some(2_000),
+            output_tokens: Some(120),
+        }));
+        assert_eq!(state.context_tokens, Some(2_000));
+        assert_eq!(state.turn_usage.input_tokens, Some(3_200));
+        assert_eq!(state.turn_usage.output_tokens, Some(200));
+    }
+
+    #[test]
+    fn finish_uses_outcome_totals_for_status_and_runtime() {
+        let mut state = state();
+        state.running = true;
+        state.turn_started = Some(Instant::now());
+        state.finish(Ok(TurnOutcome {
+            text: "done".into(),
+            tool_calls: 2,
+            usage: TokenUsage {
+                input_tokens: Some(500),
+                output_tokens: Some(40),
+            },
+            total_usage: TokenUsage {
+                input_tokens: Some(900),
+                output_tokens: Some(60),
+            },
+            context_tokens: Some(500),
+            elapsed: Duration::from_millis(2_400),
+        }));
+        assert!(!state.running);
+        assert_eq!(state.context_tokens, Some(500));
+        assert_eq!(state.turn_usage.output_tokens, Some(60));
+        assert_eq!(state.turn_elapsed, Some(Duration::from_millis(2_400)));
+        assert!(state.status.contains("2 tool call(s)"));
+        assert!(state.status.contains("2.4s"));
+    }
+
+    #[test]
+    fn restores_saved_history_into_the_transcript() {
+        let mut session = Session::new(SessionMeta::new(PathBuf::from("/repo"), "local", "qwen"));
+        let first = hilo_core::session::SessionEntry::new(
+            None,
+            EntryKind::User {
+                content: "question".into(),
+            },
+        );
+        let second = hilo_core::session::SessionEntry::new(
+            Some(first.id.clone()),
+            EntryKind::Assistant {
+                content: "answer".into(),
+                tool_calls: Vec::new(),
+            },
+        );
+        session.entries = vec![first, second];
+        let state = TuiState::from_session(&session);
+        assert_eq!(state.entries.len(), 2);
+        assert_eq!(state.entries[0].speaker, Speaker::User);
+        assert_eq!(state.entries[0].text, "question");
+        assert_eq!(state.entries[1].speaker, Speaker::Assistant);
+        assert_eq!(state.entries[1].text, "answer");
+    }
+
+    #[test]
+    fn session_picker_moves_selection_and_resumes() {
+        let mut state = state();
+        let mut older = SessionMeta::new(PathBuf::from("/repo"), "local", "qwen");
+        older.id = "aaaa1111".into();
+        let mut newer = SessionMeta::new(PathBuf::from("/repo"), "local", "qwen");
+        newer.id = "bbbb2222".into();
+        state.open_session_picker(vec![newer, older]);
+        assert!(state.session_picker_open);
+        press(&mut state, KeyCode::Down);
+        assert!(
+            matches!(press(&mut state, KeyCode::Enter), Action::ResumeSession(id) if id == "aaaa1111")
+        );
+        assert!(!state.session_picker_open);
+    }
+
+    #[test]
+    fn fork_command_opens_picker_or_targets_a_message() {
+        let mut state = state();
+        state.input = "/fork".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::OpenForkPicker
+        ));
+        state.input = "/fork try again".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::ForkSession(Some(title)) if title == "try again"
+        ));
+        state.input = "/fork --at 3 retry".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::ForkSessionAt { entry_index: 2, title: Some(title) } if title == "retry"
+        ));
+        state.input = "/fork --at nope".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert!(state.status.contains("usage"));
+    }
+
+    #[test]
+    fn fork_picker_selects_a_specific_persisted_entry() {
+        let mut session = Session::new(SessionMeta::new(PathBuf::from("/repo"), "local", "qwen"));
+        let mut entries = Vec::new();
+        let first = hilo_core::session::SessionEntry::new(
+            None,
+            EntryKind::User {
+                content: "first question".into(),
+            },
+        );
+        let second = hilo_core::session::SessionEntry::new(
+            Some(first.id.clone()),
+            EntryKind::Assistant {
+                content: "second answer".into(),
+                tool_calls: Vec::new(),
+            },
+        );
+        entries.push(first);
+        entries.push(second);
+        session.entries = entries;
+
+        let fork_entries = ForkEntry::from_session(&session);
+        assert_eq!(fork_entries.len(), 2);
+        assert_eq!(fork_entries[0].role, "user");
+        assert_eq!(fork_entries[1].role, "assistant");
+
+        let mut state = TuiState::from_session(&session);
+        state.open_fork_picker(fork_entries);
+        assert_eq!(state.fork_picker_selected, 1);
+        press(&mut state, KeyCode::Up);
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::ForkSessionAt {
+                entry_index: 0,
+                title: None
+            }
+        ));
+        assert!(!state.fork_picker_open);
+
+        state.open_fork_picker(ForkEntry::from_session(&session));
+        press(&mut state, KeyCode::Esc);
+        assert!(!state.fork_picker_open);
+    }
+
+    #[test]
+    fn session_picker_delete_requires_confirmation_and_protects_active() {
+        let mut state = state();
+        let mut active = SessionMeta::new(PathBuf::from("/repo"), "local", "qwen");
+        active.id = format!("{}full", state.session_id);
+        let mut older = SessionMeta::new(PathBuf::from("/repo"), "local", "qwen");
+        older.id = "aaaa1111".into();
+        state.open_session_picker(vec![active, older]);
+
+        press(&mut state, KeyCode::Char('d'));
+        assert!(state.session_delete_confirm.is_none());
+        assert!(state.status.contains("active session"));
+
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Char('d'));
+        assert_eq!(state.session_delete_confirm.as_deref(), Some("aaaa1111"));
+        press(&mut state, KeyCode::Esc);
+        assert!(state.session_delete_confirm.is_none());
+
+        press(&mut state, KeyCode::Char('d'));
+        assert!(
+            matches!(press(&mut state, KeyCode::Char('y')), Action::DeleteSession(id) if id == "aaaa1111")
+        );
+        assert!(state.session_delete_confirm.is_none());
+    }
+
+    #[test]
+    fn settings_modal_toggles_and_cycles_display_options() {
+        let mut state = state();
+        state.input = "/settings".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert!(state.settings.open);
+        assert_eq!(state.settings.rows().len(), 19);
+
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert!(state.settings.values.thinking);
+        press(&mut state, KeyCode::Down);
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert_eq!(
+            state.settings.values.tool_mode,
+            hilo_core::config::ToolMode::Code
+        );
+        press(&mut state, KeyCode::Down);
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert_eq!(state.settings.values.theme, hilo_core::config::Theme::Light);
+        press(&mut state, KeyCode::Left);
+        assert_eq!(state.settings.values.theme, hilo_core::config::Theme::Dark);
+    }
+
+    #[test]
+    fn numeric_setting_edit_validates_before_committing() {
+        let mut state = state();
+        state.settings.open = true;
+        state.settings.selected = 10;
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.settings.editing.as_deref(), Some("20"));
+        state.settings.editing = Some("nope".into());
+        press(&mut state, KeyCode::Enter);
+        assert!(state.settings.editing.is_some());
+        assert!(state.settings.status.is_some());
+        state.settings.editing = Some("7".into());
+        press(&mut state, KeyCode::Enter);
+        assert!(state.settings.editing.is_none());
+        assert_eq!(state.settings.values.max_tool_iterations, 7);
+    }
+
+    #[test]
+    fn settings_save_shortcuts_return_the_edited_snapshot() {
+        let mut state = state();
+        state.settings.open = true;
+        state.settings.values.max_turn_secs = 99;
+        let ctrl_s = state.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert!(matches!(
+            ctrl_s,
+            Action::SaveSettings(values) if values.max_turn_secs == 99
+        ));
+        let plain_s = state.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert!(matches!(
+            plain_s,
+            Action::SaveSettings(values) if values.max_turn_secs == 99
+        ));
+    }
+
+    #[test]
+    fn escape_discards_unsaved_settings_edits() {
+        let mut state = state();
+        let original = state.settings.values.max_turn_secs;
+        state.settings.open = true;
+        state.settings.values.max_turn_secs = 999;
+        press(&mut state, KeyCode::Esc);
+        assert!(!state.settings.open);
+        assert_eq!(state.settings.values.max_turn_secs, original);
+    }
+
+    #[test]
+    fn help_command_opens_the_reference_overlay_and_escape_closes_it() {
+        let mut state = state();
+        state.input = "/help".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert!(state.help_open);
+        press(&mut state, KeyCode::Down);
+        assert_eq!(state.help_scroll, 1);
+        press(&mut state, KeyCode::Esc);
+        assert!(!state.help_open);
+    }
+
+    #[test]
+    fn compact_command_runs_and_renders_the_summary() {
+        let mut state = state();
+        state.input = "/compact keep auth notes".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::Compact(Some(instructions)) if instructions == "keep auth notes"
+        ));
+        assert!(
+            !state.running,
+            "the async app loop starts the compaction task"
+        );
+        state.start_compaction();
+        assert!(state.running);
+        state.finish_compaction(Ok(CompactionOutcome {
+            summary: "auth refactor is staged".into(),
+            entries_summarized: 4,
+        }));
+        assert!(!state.running);
+        assert_eq!(state.status, "context compacted");
+        assert!(state.entries.iter().any(|entry| {
+            entry.text.contains("4 entries summarized")
+                && entry.text.contains("auth refactor is staged")
+        }));
+    }
+
+    #[test]
+    fn compaction_failure_is_reported_without_a_summary() {
+        let mut state = state();
+        state.start_compaction();
+        state.finish_compaction(Err(HiloError::Session("nothing new".into())));
+        assert!(!state.running);
+        assert!(state.status.contains("failed"));
+        assert!(
+            state
+                .entries
+                .iter()
+                .any(|entry| entry.text.contains("nothing new"))
+        );
+    }
+
+    #[test]
+    fn context_window_event_only_applies_to_the_active_model() {
+        let mut state = state();
+        state.apply_event(UiEvent::ContextWindow {
+            endpoint: "local".into(),
+            model: "qwen".into(),
+            window: Some(131_072),
+        });
+        assert_eq!(state.context_window, Some(131_072));
+        state.apply_event(UiEvent::ContextWindow {
+            endpoint: "other".into(),
+            model: "qwen".into(),
+            window: Some(8_192),
+        });
+        assert_eq!(state.context_window, Some(131_072));
+    }
+
+    #[test]
+    fn context_window_follows_the_active_endpoint() {
+        let mut state = state();
+        state.configure(
+            vec![EndpointSummary {
+                name: "cloud".into(),
+                provider: "openai".into(),
+                model: "gpt-4o-mini".into(),
+                thinking: false,
+                context_window: Some(128_000),
+            }],
+            state.settings.values,
+        );
+        assert_eq!(state.context_window, None);
+        state.endpoint = "cloud".into();
+        state.sync_context_window();
+        assert_eq!(state.context_window, Some(128_000));
+    }
+}

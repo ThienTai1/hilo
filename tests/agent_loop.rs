@@ -677,3 +677,93 @@ async fn code_mode_script_observes_cancellation() {
     });
     assert!(cancelled, "the execute call is recorded as cancelled");
 }
+
+#[tokio::test]
+async fn compact_appends_a_summary_note_and_skips_redundant_runs() {
+    let (dir, store, mut session) = setup();
+    store
+        .append(
+            &mut session,
+            hilo::session::EntryKind::User {
+                content: "old question".into(),
+            },
+        )
+        .unwrap();
+    store
+        .append(
+            &mut session,
+            hilo::session::EntryKind::Assistant {
+                content: "old answer".into(),
+                tool_calls: Vec::new(),
+            },
+        )
+        .unwrap();
+
+    let provider = Arc::new(RecordingProvider::new(final_response("concise summary")));
+    let agent = build_agent(provider.clone(), dir.path(), RuntimeConfig::default());
+
+    let outcome = agent
+        .compact(&store, &mut session, Some("focus on tests"))
+        .await
+        .unwrap();
+    assert_eq!(outcome.summary, "concise summary");
+    assert_eq!(outcome.entries_summarized, 2);
+    assert_eq!(session.entries.len(), 3);
+    assert!(matches!(
+        &session.entries[2].kind,
+        hilo::session::EntryKind::Note { content } if content == "concise summary"
+    ));
+
+    {
+        let requests = provider.requests.lock().unwrap();
+        let request = &requests[0];
+        assert!(request.messages[0].content.contains("focus on tests"));
+        assert!(request.tools.is_empty());
+        assert!(
+            request
+                .messages
+                .iter()
+                .any(|message| message.content == "old question")
+        );
+        assert!(
+            request
+                .messages
+                .iter()
+                .any(|message| message.content == "old answer")
+        );
+    }
+
+    let error = agent.compact(&store, &mut session, None).await.unwrap_err();
+    assert!(matches!(error, HiloError::Session(message) if message.contains("nothing new")));
+    assert_eq!(
+        session.entries.len(),
+        3,
+        "a no-op compaction appends nothing"
+    );
+
+    let persisted = store.load(&session.meta.id).unwrap();
+    assert_eq!(persisted.entries.len(), 3);
+    assert!(matches!(
+        &persisted.entries[2].kind,
+        hilo::session::EntryKind::Note { content } if content == "concise summary"
+    ));
+}
+
+#[tokio::test]
+async fn compact_rejects_an_empty_summary_without_appending() {
+    let (dir, store, mut session) = setup();
+    store
+        .append(
+            &mut session,
+            hilo::session::EntryKind::User {
+                content: "question".into(),
+            },
+        )
+        .unwrap();
+    let provider = Arc::new(RecordingProvider::new(final_response("   ")));
+    let agent = build_agent(provider, dir.path(), RuntimeConfig::default());
+
+    let error = agent.compact(&store, &mut session, None).await.unwrap_err();
+    assert!(matches!(error, HiloError::Provider(message) if message.contains("empty summary")));
+    assert_eq!(session.entries.len(), 1);
+}

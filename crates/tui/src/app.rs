@@ -1,0 +1,686 @@
+use super::state;
+use super::{
+    channel::{ChannelAuthInteraction, ChannelUi, UiEvent},
+    command::TuiCommand,
+    state::TuiState,
+};
+use crate::tui::{event, keymap};
+use hilo_core::{
+    agent::Cancellation,
+    app::App,
+    auth::{AuthOption, AuthPrompt, LoginOptions},
+    error::{HiloError, Result},
+    project::ProjectInfo,
+    session::Session,
+};
+#[path = "render.rs"]
+mod render;
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use crossterm::{
+    event::{
+        Event as CrosstermEvent, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+        PushKeyboardEnhancementFlags,
+    },
+    execute,
+    terminal::supports_keyboard_enhancement,
+};
+use tokio::sync::{mpsc, oneshot};
+
+/// Tracks the terminal's keyboard-enhancement push so restoration is exactly
+/// once and safe to call from `Drop`.
+struct KeyboardEnhancement {
+    active: bool,
+}
+
+impl KeyboardEnhancement {
+    fn enable() -> Self {
+        let supported = supports_keyboard_enhancement().unwrap_or(false);
+        if !supported {
+            return Self { active: false };
+        }
+        let mut stdout = io::stdout();
+        let active = execute!(
+            stdout,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )
+        .is_ok();
+        Self { active }
+    }
+
+    fn disable_with(&mut self, restore: impl FnOnce()) {
+        if self.active {
+            restore();
+            self.active = false;
+        }
+    }
+
+    fn disable(&mut self) {
+        self.disable_with(|| {
+            let mut stdout = io::stdout();
+            let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+        });
+    }
+}
+
+/// Owns the terminal and guarantees restoration, even when the loop exits
+/// through an error.
+struct TerminalSession {
+    terminal: ratatui::DefaultTerminal,
+    keyboard: KeyboardEnhancement,
+    mouse_capture: bool,
+}
+
+impl TerminalSession {
+    fn new() -> Result<Self> {
+        let terminal = ratatui::try_init()?;
+        let mouse_capture = execute!(io::stdout(), crossterm::event::EnableMouseCapture).is_ok();
+        Ok(Self {
+            terminal,
+            keyboard: KeyboardEnhancement::enable(),
+            mouse_capture,
+        })
+    }
+
+    fn restore(&mut self) {
+        self.keyboard.disable();
+        if self.mouse_capture {
+            let _ = execute!(io::stdout(), crossterm::event::DisableMouseCapture);
+            self.mouse_capture = false;
+        }
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        self.restore();
+        ratatui::restore();
+    }
+}
+
+/// Run the full-screen TUI as another client of the application runtime.
+pub async fn run(app: App, session: Session) -> Result<()> {
+    let mut terminal = TerminalSession::new()?;
+    run_loop(&mut terminal.terminal, app, session).await
+}
+
+/// Build fresh presentation state for a session, including restored history,
+/// endpoint metadata, settings, and project context.
+fn build_state(app: &App, session: &Session) -> TuiState {
+    let mut state = TuiState::from_session(session);
+    state.configure(app.endpoints(), app.settings(&session.meta.endpoint));
+    let project = ProjectInfo::detect(&app.project_dir);
+    state.project = project.root.display().to_string();
+    state.configure_context(
+        project.git_branch,
+        app.resources
+            .sources
+            .iter()
+            .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
+            .collect(),
+    );
+    state
+}
+
+/// Ask the active provider for the model's native context window when the
+/// endpoint does not configure one explicitly. The reply arrives as a
+/// `UiEvent::ContextWindow` so the header updates without blocking input.
+fn spawn_context_lookup(app: &Arc<App>, tx: &mpsc::UnboundedSender<UiEvent>, state: &TuiState) {
+    if state.context_window.is_some() {
+        return;
+    }
+    let app = Arc::clone(app);
+    let tx = tx.clone();
+    let endpoint = state.endpoint.clone();
+    let model = state.model.clone();
+    tokio::spawn(async move {
+        let window = app.context_window(&endpoint, &model).await;
+        let _ = tx.send(UiEvent::ContextWindow {
+            endpoint,
+            model,
+            window,
+        });
+    });
+}
+
+async fn run_loop(
+    terminal: &mut ratatui::DefaultTerminal,
+    app: App,
+    session: Session,
+) -> Result<()> {
+    let mut current_session = session;
+
+    let app = Arc::new(app);
+    let mut state = build_state(&app, &current_session);
+
+    let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiEvent>();
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<CrosstermEvent>();
+    let stop = Arc::new(AtomicBool::new(false));
+    event::spawn_terminal_reader(event_tx, Arc::clone(&stop));
+    spawn_context_lookup(&app, &ui_tx, &state);
+
+    let mut ticker = tokio::time::interval(Duration::from_millis(120));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    let mut task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut cancellation: Option<Cancellation> = None;
+
+    loop {
+        terminal.draw(|frame| render::draw(frame, &state))?;
+
+        tokio::select! {
+            _ = ticker.tick() => {
+                state.tick = state.tick.wrapping_add(1);
+            }
+            Some(event) = ui_rx.recv() => {
+                match event {
+                    UiEvent::Finished { session, result } => {
+                        current_session = *session;
+                        state.finish(result);
+                        task = None;
+                        cancellation = None;
+                    }
+                    UiEvent::CompactionFinished { session, result } => {
+                        current_session = *session;
+                        state.finish_compaction(result);
+                        task = None;
+                        cancellation = None;
+                    }
+                    UiEvent::AuthFinished(result) => {
+                        let refresh_endpoint = result
+                            .as_ref()
+                            .ok()
+                            .filter(|outcome| {
+                                state.endpoint_provider() == Some(outcome.provider.as_str())
+                            })
+                            .map(|_| state.endpoint.clone());
+                        state.apply_event(UiEvent::AuthFinished(result));
+                        if refresh_endpoint.is_some() {
+                            spawn_context_lookup(&app, &ui_tx, &state);
+                        }
+                        if let Some(endpoint) = refresh_endpoint {
+                            let app_task = Arc::clone(&app);
+                            let tx = ui_tx.clone();
+                            tokio::spawn(async move {
+                                let result = app_task.list_models(&endpoint).await;
+                                let _ = tx.send(UiEvent::Models(result));
+                            });
+                        }
+                    }
+                    other => state.apply_event(other),
+                }
+            }
+            Some(event) = event_rx.recv() => {
+                if let CrosstermEvent::Mouse(mouse) = event {
+                    match mouse.kind {
+                        crossterm::event::MouseEventKind::ScrollUp => state.scroll_transcript(true, 3),
+                        crossterm::event::MouseEventKind::ScrollDown => state.scroll_transcript(false, 3),
+                        _ => {}
+                    }
+                    if mouse.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) {
+                        let index = mouse.row.saturating_sub(2) as usize;
+                        if let Some(entry) = state.entries.get_mut(index)
+                            && matches!(entry.speaker, state::Speaker::Reasoning | state::Speaker::Tool)
+                        { entry.expanded = !entry.expanded; }
+                    }
+                }
+                if let CrosstermEvent::Key(key) = event
+                {
+                    match keymap::handle_key(&mut state, key).into_command() {
+                        Some(TuiCommand::Quit) => {
+                            if let Some(cancellation) = &cancellation {
+                                cancellation.cancel();
+                            }
+                            break;
+                        }
+                        Some(TuiCommand::Refresh) => {
+                            terminal.clear()?;
+                        }
+                        Some(TuiCommand::Submit(prompt)) => {
+                            if task.is_some() {
+                                continue;
+                            }
+                            let cancel = Cancellation::new();
+                            cancellation = Some(cancel.clone());
+                            let app_task = Arc::clone(&app);
+                            let tx = ui_tx.clone();
+                            let mut turn_session = current_session.clone();
+                            task = Some(tokio::spawn(async move {
+                                let mut ui =
+                                    ChannelUi::new(tx.clone(), app_task.approval_timeout());
+                                let result = app_task
+                                    .run_turn_with_cancel(
+                                        &mut turn_session,
+                                        &prompt,
+                                        &mut ui,
+                                        &cancel,
+                                    )
+                                    .await;
+                                let _ = tx.send(UiEvent::Finished {
+                                    session: Box::new(turn_session),
+                                    result,
+                                });
+                            }));
+                        }
+                        Some(TuiCommand::Interrupt) => {
+                            if let Some(cancellation) = &cancellation {
+                                cancellation.cancel();
+                            }
+                        }
+                        Some(TuiCommand::SwitchModel(name)) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            match app.switch_endpoint(&mut current_session, &name) {
+                                Ok(endpoint) => {
+                                    state.endpoint = endpoint.name;
+                                    state.model = endpoint.model;
+                                    state.context_tokens = None;
+                                    state.sync_context_window();
+                                    spawn_context_lookup(&app, &ui_tx, &state);
+                                    state.status = "model switched".to_string();
+                                }
+                                Err(error) => {
+                                    state.status = error.to_string();
+                                }
+                            }
+                        }
+                        Some(TuiCommand::SaveSettings(settings)) => {
+                            match app.save_settings(&current_session.meta.endpoint, &settings) {
+                                Ok(path) => {
+                                    state.settings.saved = settings;
+                                    state.settings.values = settings;
+                                    state.show_reasoning = settings.show_reasoning;
+                                    state.status = format!("settings saved to {}", path.display());
+                                }
+                                Err(error) => {
+                                    state.status = format!("settings save failed: {error}");
+                                }
+                            }
+                        }
+                        Some(TuiCommand::LoadModels(endpoint)) => {
+                            let app_task = Arc::clone(&app);
+                            let tx = ui_tx.clone();
+                            tokio::spawn(async move {
+                                let result = app_task.list_models(&endpoint).await;
+                                let _ = tx.send(UiEvent::Models(result));
+                            });
+                        }
+                        Some(TuiCommand::SelectModel(model)) => {
+                            match app.select_model(&mut current_session, &model) {
+                                Ok(()) => {
+                                    state.model = model;
+                                    state.context_tokens = None;
+                                    state.sync_context_window();
+                                    spawn_context_lookup(&app, &ui_tx, &state);
+                                    state.status = "model selected".to_string();
+                                }
+                                Err(error) => state.status = error.to_string(),
+                            }
+                        }
+                        Some(TuiCommand::NewSession) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            match app.new_session() {
+                                Ok(session) => {
+                                    current_session = session;
+                                    state = build_state(&app, &current_session);
+                                    spawn_context_lookup(&app, &ui_tx, &state);
+                                    state.status = format!("new session {}", state.session_id);
+                                }
+                                Err(error) => {
+                                    state.status = format!("new session failed: {error}");
+                                }
+                            }
+                        }
+                        Some(TuiCommand::OpenSessions) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            match app.sessions() {
+                                Ok(sessions) if sessions.is_empty() => {
+                                    state.status = "no saved sessions".to_string();
+                                }
+                                Ok(sessions) => state.open_session_picker(sessions),
+                                Err(error) => {
+                                    state.status = format!("could not list sessions: {error}");
+                                }
+                            }
+                        }
+                        Some(TuiCommand::ResumeSession(id)) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            match app.resume_session(&id) {
+                                Ok(resumed) => {
+                                    current_session = resumed;
+                                    state = build_state(&app, &current_session);
+                                    spawn_context_lookup(&app, &ui_tx, &state);
+                                    state.status = format!("resumed session {}", state.session_id);
+                                }
+                                Err(error) => {
+                                    state.session_picker_open = false;
+                                    state.status = format!("resume failed: {error}");
+                                }
+                            }
+                        }
+                        Some(TuiCommand::RenameSession(title)) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            match app.rename_session(&mut current_session, Some(&title)) {
+                                Ok(()) => {
+                                    state.session_title = current_session.meta.title.clone();
+                                    let name = current_session.meta.display_name();
+                                    state.status = format!("renamed session to {name}");
+                                }
+                                Err(error) => {
+                                    state.status = format!("rename failed: {error}");
+                                }
+                            }
+                        }
+                        Some(TuiCommand::ExportSession(raw)) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            let path = if raw.trim().is_empty() {
+                                app.default_export_path(&current_session)
+                            } else {
+                                PathBuf::from(raw.trim())
+                            };
+                            match app.export_session(&current_session, &path) {
+                                Ok(path) => {
+                                    state.status = format!("exported session to {}", path.display());
+                                }
+                                Err(error) => {
+                                    state.status = format!("export failed: {error}");
+                                }
+                            }
+                        }
+                        Some(TuiCommand::ImportSession(raw)) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            match app.import_session(Path::new(raw.trim())) {
+                                Ok(imported) => {
+                                    current_session = imported;
+                                    state = build_state(&app, &current_session);
+                                    spawn_context_lookup(&app, &ui_tx, &state);
+                                    state.status = format!("imported session {}", state.session_id);
+                                }
+                                Err(error) => {
+                                    state.status = format!("import failed: {error}");
+                                }
+                            }
+                        }
+                        Some(TuiCommand::DeleteSession(id)) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            match app.delete_session(&id) {
+                                Ok(meta) => {
+                                    let name = meta.display_name();
+                                    match app.sessions() {
+                                        Ok(sessions) => state.reload_session_picker(sessions),
+                                        Err(error) => {
+                                            state.session_delete_confirm = None;
+                                            state.status =
+                                                format!("could not refresh sessions: {error}");
+                                            continue;
+                                        }
+                                    }
+                                    state.status = format!("deleted session {name}");
+                                }
+                                Err(error) => {
+                                    state.session_delete_confirm = None;
+                                    state.status = format!("delete failed: {error}");
+                                }
+                            }
+                        }
+                        Some(TuiCommand::OpenForkPicker) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            let entries = state::ForkEntry::from_session(&current_session);
+                            state.open_fork_picker(entries);
+                        }
+                        Some(TuiCommand::ForkSession(title)) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            let parent = current_session.meta.display_name();
+                            match app.fork_session(&current_session, title.as_deref()) {
+                                Ok(forked) => {
+                                    current_session = forked;
+                                    state = build_state(&app, &current_session);
+                                    spawn_context_lookup(&app, &ui_tx, &state);
+                                    state.status = format!(
+                                        "forked session {} from {parent}",
+                                        state.session_id
+                                    );
+                                }
+                                Err(error) => {
+                                    state.status = format!("fork failed: {error}");
+                                }
+                            }
+                        }
+                        Some(TuiCommand::ForkSessionAt { entry_index, title }) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            let parent = current_session.meta.display_name();
+                            match app.fork_session_at(
+                                &current_session,
+                                entry_index,
+                                title.as_deref(),
+                            ) {
+                                Ok(forked) => {
+                                    current_session = forked;
+                                    state = build_state(&app, &current_session);
+                                    spawn_context_lookup(&app, &ui_tx, &state);
+                                    state.status = format!(
+                                        "forked session {} from {parent} at message {}",
+                                        state.session_id,
+                                        entry_index + 1
+                                    );
+                                }
+                                Err(error) => {
+                                    state.status = format!("fork failed: {error}");
+                                }
+                            }
+                        }
+                        Some(TuiCommand::Compact(instructions)) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            let cancel = Cancellation::new();
+                            cancellation = Some(cancel.clone());
+                            state.start_compaction();
+                            let app_task = Arc::clone(&app);
+                            let tx = ui_tx.clone();
+                            let mut compact_session = current_session.clone();
+                            task = Some(tokio::spawn(async move {
+                                let result = app_task
+                                    .compact_session_with_cancel(
+                                        &mut compact_session,
+                                        instructions.as_deref(),
+                                        &cancel,
+                                    )
+                                    .await;
+                                let _ = tx.send(UiEvent::CompactionFinished {
+                                    session: Box::new(compact_session),
+                                    result,
+                                });
+                            }));
+                        }
+                        Some(TuiCommand::Login(provider)) => {
+                            if task.is_some() || state.auth_busy {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            if !state.auth_busy {
+                                state.auth_busy = true;
+                                state.status = "signing in…".to_string();
+                            }
+                            let app_task = Arc::clone(&app);
+                            let tx = ui_tx.clone();
+                            tokio::spawn(async move {
+                                let mut interaction = ChannelAuthInteraction::new(tx.clone(), true);
+                                let result = app_task
+                                    .auth()
+                                    .login(
+                                        provider.as_deref(),
+                                        LoginOptions::default(),
+                                        &mut interaction,
+                                    )
+                                    .await;
+                                let _ = tx.send(UiEvent::AuthFinished(result));
+                            });
+                        }
+                        Some(TuiCommand::Logout(provider)) => {
+                            if task.is_some() || state.auth_busy {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            let manager = app.auth().clone();
+                            match logout_in_tui(&manager, provider, &mut state, &ui_tx) {
+                                Ok(()) => {}
+                                Err(error) => state.status = format!("logout failed: {error}"),
+                            }
+                        }
+                        Some(TuiCommand::Approve {
+                            request_id,
+                            decision,
+                        }) => {
+                            if let Some(pending) = state.take_approval(&request_id) {
+                                let _ = pending.respond.send(decision);
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    if let Some(cancellation) = &cancellation {
+        cancellation.cancel();
+    }
+    if let Some(handle) = task {
+        handle.abort();
+    }
+    drop(ui_tx);
+    Ok(())
+}
+
+fn logout_in_tui(
+    manager: &hilo_core::auth::AuthManager,
+    provider: Option<String>,
+    state: &mut TuiState,
+    tx: &mpsc::UnboundedSender<UiEvent>,
+) -> Result<()> {
+    let selected = match provider {
+        Some(provider) => provider,
+        None => {
+            let stored: Vec<_> = manager
+                .status(None)?
+                .into_iter()
+                .filter(|status| status.stored_type.is_some())
+                .collect();
+            match stored.len() {
+                0 => {
+                    state.status = "no stored credentials".to_string();
+                    return Ok(());
+                }
+                1 => stored[0].provider.clone(),
+                _ => {
+                    let options: Vec<AuthOption> = stored
+                        .iter()
+                        .map(|status| AuthOption::new(status.provider.clone(), status.name.clone()))
+                        .collect();
+                    let (respond, response) = oneshot::channel();
+                    state.open_auth_prompt(
+                        AuthPrompt::select("Select a provider to log out of:", options, None),
+                        respond,
+                    );
+                    let manager = manager.clone();
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        let result = match response.await {
+                            Ok(Ok(selected)) => {
+                                manager.logout(&selected).map(|removed| (selected, removed))
+                            }
+                            Ok(Err(error)) => Err(error),
+                            Err(_) => Err(HiloError::Auth("sign-out cancelled".to_string())),
+                        };
+                        let _ = tx.send(UiEvent::LogoutFinished(result));
+                    });
+                    return Ok(());
+                }
+            }
+        }
+    };
+    let name = manager
+        .status(Some(&selected))
+        .ok()
+        .and_then(|mut statuses| statuses.pop())
+        .map(|status| status.name)
+        .unwrap_or_else(|| selected.clone());
+    let removed = manager.logout(&selected)?;
+    if removed {
+        state.status = format!("logged out of {name}");
+        state.entries.push(state::TranscriptEntry::new(
+            state::Speaker::System,
+            format!("Logged out of {name}"),
+        ));
+    } else {
+        state.status = format!("{name} had no stored credential");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_enhancement_restores_exactly_once() {
+        let mut keyboard = KeyboardEnhancement { active: true };
+        let mut restores = 0;
+        keyboard.disable_with(|| restores += 1);
+        keyboard.disable_with(|| restores += 1);
+        assert_eq!(restores, 1);
+        assert!(!keyboard.active);
+    }
+
+    #[test]
+    fn disabled_keyboard_enhancement_is_a_noop() {
+        let mut keyboard = KeyboardEnhancement { active: false };
+        let mut restores = 0;
+        keyboard.disable_with(|| restores += 1);
+        assert_eq!(restores, 0);
+    }
+}

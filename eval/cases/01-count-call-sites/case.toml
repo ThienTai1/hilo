@@ -1,0 +1,8 @@
+name = "01-count-call-sites"
+prompt = """
+Count the call sites of `helper()` in this repository. Do not count the
+definition itself, and do not count any function whose name merely starts with
+`helper`. Write only the number to `answer.txt`.
+"""
+max_tool_calls = 10
+max_context_bytes = 20000

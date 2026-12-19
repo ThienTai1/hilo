@@ -5,6 +5,18 @@
 
 default_endpoint = "ollama"
 
+# Provider credentials live outside this file: run `hilo auth login [provider]`
+# (stored in ~/.config/hilo/auth.json, mode 0600), or set environment variables.
+# Environment precedence: endpoint `api_key_env` -> provider default env vars ->
+# stored credential.
+
+[settings]
+# TUI display preferences.
+theme = "dark"                 # "dark", "light", or "high_contrast"
+show_reasoning = false         # start with the reasoning view enabled
+show_context_usage = true      # show token/window usage in the header
+auto_scroll = true             # follow new output in the transcript
+
 [runtime]
 # Maximum model/tool rounds per user turn.
 max_tool_iterations = 20
@@ -49,6 +61,10 @@ base_url = "http://localhost:11434"
 model = "qwen2.5"
 timeout_secs = 60
 max_tokens = 4096
+# Local Ollama models report their maximum context window automatically.
+# For other providers, set it explicitly; the TUI header shows
+# percentage/window, e.g. 0.0%/131k.
+# context_window = 32768
 # Enable for reasoning models (for example deepseek-r1 or qwen3).
 # Sends Ollama's `think: true` and surfaces the streamed reasoning separately.
 # thinking = true
@@ -61,6 +77,63 @@ model = "gpt-4o-mini"
 api_key_env = "OPENAI_API_KEY"
 timeout_secs = 60
 max_tokens = 4096
+# Optional model context window (its maximum); the TUI header shows
+# percentage/window, e.g. 0.0%/131k, when set.
+# context_window = 128000
 # Hilo reads `reasoning_content` when a compatible server emits it, and adds
 # step-by-step guidance to the system prompt. Turn on for reasoning models.
 # thinking = true
+
+# OpenRouter: OpenAI-compatible with its own defaults and app headers.
+# base_url defaults to https://openrouter.ai/api/v1 when omitted.
+# [[endpoints]]
+# name = "openrouter"
+# provider = "openrouter"
+# model = "anthropic/claude-sonnet-4"
+# api_key_env = "OPENROUTER_API_KEY"
+# timeout_secs = 60
+# max_tokens = 4096
+# thinking = true
+
+# Anthropic Messages API (API key or Claude Pro/Max OAuth via `hilo auth login anthropic`).
+# [[endpoints]]
+# name = "claude"
+# provider = "anthropic"
+# # base_url defaults to https://api.anthropic.com
+# model = "claude-sonnet-4-5"
+# # Optional: explicit env var takes precedence over auth.json.
+# # api_key_env = "ANTHROPIC_API_KEY"
+# timeout_secs = 60
+# max_tokens = 4096
+# thinking = true
+
+# OpenAI Codex / ChatGPT Plus/Pro Responses API (`hilo auth login openai-codex`).
+# [[endpoints]]
+# name = "codex"
+# provider = "openai-codex"
+# # base_url defaults to https://chatgpt.com/backend-api
+# model = "gpt-5-codex"
+# timeout_secs = 60
+# max_tokens = 4096
+# thinking = true
+
+# Google Gemini (API key or Google AI Ultra OAuth via `hilo auth login google`).
+# [[endpoints]]
+# name = "gemini"
+# provider = "google"
+# # base_url defaults to https://generativelanguage.googleapis.com
+# model = "gemini-2.5-pro"
+# # api_key_env = "GEMINI_API_KEY"
+# timeout_secs = 60
+# max_tokens = 4096
+# thinking = true
+
+# GitHub Copilot (`hilo auth login github-copilot`).
+# Claude models are automatically routed through the Anthropic-compatible API.
+# [[endpoints]]
+# name = "copilot"
+# provider = "github-copilot"
+# # base_url defaults to the Copilot proxy endpoint from the token.
+# model = "gpt-5"
+# timeout_secs = 60
+# max_tokens = 4096

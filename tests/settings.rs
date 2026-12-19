@@ -93,6 +93,11 @@ fn saves_editable_settings_for_the_active_endpoint() {
     settings.max_turn_secs = 42;
     settings.auto_approve_shell = true;
     settings.read_limit_lines = 7;
+    settings.tool_mode = hilo_core::config::ToolMode::Code;
+    settings.theme = hilo_core::config::Theme::HighContrast;
+    settings.show_reasoning = true;
+    settings.show_context_usage = false;
+    settings.auto_scroll = false;
 
     let written = app.save_settings("local", &settings).unwrap();
     assert_eq!(written, config_path);
@@ -103,6 +108,13 @@ fn saves_editable_settings_for_the_active_endpoint() {
     assert_eq!(reloaded.runtime.max_turn_secs, 42);
     assert_eq!(reloaded.runtime.read_limit_lines, 7);
     assert!(reloaded.permissions.auto_approve_shell);
+    assert_eq!(
+        reloaded.settings.theme,
+        hilo_core::config::Theme::HighContrast
+    );
+    assert!(reloaded.settings.show_reasoning);
+    assert!(!reloaded.settings.show_context_usage);
+    assert!(!reloaded.settings.auto_scroll);
 
     // The in-memory runtime and provider registry follow the saved config.
     assert_eq!(app.settings("local").max_turn_secs, 42);
@@ -127,4 +139,49 @@ fn rejects_invalid_runtime_values_without_writing() {
     settings.max_tool_iterations = 0;
     assert!(app.save_settings("local", &settings).is_err());
     assert_eq!(fs::read_to_string(&config_path).unwrap(), before);
+}
+
+#[test]
+fn saved_settings_and_remembered_model_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().canonicalize().unwrap();
+    let config_path = write_config(dir.path());
+
+    {
+        let app = App::bootstrap(
+            Some(project.clone()),
+            Some(config_path.clone()),
+            Some("local".into()),
+        )
+        .unwrap();
+        let mut settings = app.settings("local");
+        settings.thinking = true;
+        settings.max_turn_secs = 77;
+        settings.auto_approve_shell = true;
+        settings.tool_mode = hilo_core::config::ToolMode::Code;
+        settings.theme = hilo_core::config::Theme::HighContrast;
+        app.save_settings("local", &settings).unwrap();
+
+        let mut session = app.new_session().unwrap();
+        app.switch_endpoint(&mut session, "cloud").unwrap();
+        app.select_model(&mut session, "gpt-remembered").unwrap();
+    }
+
+    let app = App::bootstrap(Some(project), Some(config_path), None).unwrap();
+    assert_eq!(app.endpoint_name, "cloud");
+    assert!(app.settings("local").thinking);
+    assert_eq!(app.settings("local").max_turn_secs, 77);
+    assert!(app.settings("local").auto_approve_shell);
+    assert_eq!(
+        app.settings("local").tool_mode,
+        hilo_core::config::ToolMode::Code
+    );
+    assert_eq!(
+        app.settings("local").theme,
+        hilo_core::config::Theme::HighContrast
+    );
+
+    let session = app.new_session().unwrap();
+    assert_eq!(session.meta.endpoint, "cloud");
+    assert_eq!(session.meta.model, "gpt-remembered");
 }

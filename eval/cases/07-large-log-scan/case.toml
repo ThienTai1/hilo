@@ -1,0 +1,7 @@
+name = "07-large-log-scan"
+prompt = """
+`logs/big.log` contains exactly one line with `code=42`. Find it and write that
+exact line, with no other text, to `answer.txt`.
+"""
+max_tool_calls = 10
+max_context_bytes = 25000

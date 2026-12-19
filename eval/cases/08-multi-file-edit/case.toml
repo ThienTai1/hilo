@@ -1,0 +1,7 @@
+name = "08-multi-file-edit"
+prompt = """
+In every file under `src/` that contains the comment `// bound`, change
+`LIMIT: u32 = 10` to `LIMIT: u32 = 20`. Leave every other file unchanged.
+"""
+max_tool_calls = 60
+max_context_bytes = 60000

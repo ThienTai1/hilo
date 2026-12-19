@@ -1,0 +1,646 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, RwLock},
+    time::Duration,
+};
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+use crate::agent::{Agent, AgentUi, Cancellation, TurnOutcome};
+use crate::auth::AuthManager;
+use crate::config::{Config, EditableSettings, EndpointConfig};
+use crate::error::{HiloError, Result};
+use crate::permission::PermissionGrants;
+use crate::provider::{ProviderRegistry, build_provider_with_auth, build_registry_with_auth};
+use crate::resources::{self, ProjectResources};
+use crate::session::{SESSION_ARCHIVE_VERSION, Session, SessionArchive, SessionMeta, SessionStore};
+
+/// Small persisted preference record stored next to the config file. It keeps
+/// the last endpoint/model chosen by the user so new sessions do not silently
+/// fall back to config defaults after a restart.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct AppState {
+    #[serde(default)]
+    last_endpoint: Option<String>,
+    #[serde(default)]
+    last_model: Option<String>,
+}
+
+/// Presentation-neutral view of a configured endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointSummary {
+    pub name: String,
+    pub provider: String,
+    pub model: String,
+    pub thinking: bool,
+    pub context_window: Option<usize>,
+}
+
+impl EndpointSummary {
+    fn from_endpoint(endpoint: &EndpointConfig) -> Self {
+        Self {
+            name: endpoint.name.clone(),
+            provider: endpoint.provider.as_str().to_string(),
+            model: endpoint.model.clone(),
+            thinking: endpoint.thinking,
+            context_window: endpoint.context_window,
+        }
+    }
+}
+
+/// Application/session runtime: wires configuration, providers, storage, and
+/// the agent together. The CLI is only one client of this type.
+pub struct App {
+    config: RwLock<Config>,
+    pub project_dir: PathBuf,
+    pub resources: ProjectResources,
+    pub store: SessionStore,
+    registry: RwLock<ProviderRegistry>,
+    pub endpoint_name: String,
+    preferred_endpoint: RwLock<String>,
+    preferred_model: RwLock<Option<String>>,
+    /// File that settings writes go to. Explicit `--config` paths win;
+    /// otherwise the platform default path is used.
+    config_path: PathBuf,
+    /// Last selected endpoint/model, kept alongside the active config file.
+    state_path: PathBuf,
+    /// Session-scoped "Always Allow" grants. Agent Core owns the policy; the
+    /// TUI only ever reports the user's choice.
+    pub permission_grants: Arc<Mutex<PermissionGrants>>,
+    auth: AuthManager,
+}
+
+impl App {
+    pub fn bootstrap(
+        project_dir: Option<PathBuf>,
+        config_path: Option<PathBuf>,
+        endpoint: Option<String>,
+    ) -> Result<Self> {
+        let project_dir = match project_dir {
+            Some(dir) => dir,
+            None => std::env::current_dir()?,
+        };
+        let project_dir = project_dir.canonicalize().map_err(|error| {
+            HiloError::Config(format!(
+                "cannot resolve project directory '{}': {error}",
+                project_dir.display()
+            ))
+        })?;
+
+        let resolved_config_path = config_path
+            .clone()
+            .or_else(Config::default_path)
+            .unwrap_or_else(|| project_dir.join("hilo.toml"));
+        let config = Config::load(config_path.as_deref())?;
+        let state_path = resolved_config_path.with_extension("state.json");
+        let saved_state = load_app_state(&state_path);
+
+        let auth = AuthManager::from_env();
+        let registry = build_registry_with_auth(&config, auth.clone())?;
+        let store = SessionStore::new(config.sessions_dir());
+        let resources = resources::load(&project_dir);
+
+        let (endpoint_name, preferred_model) = if let Some(name) = endpoint {
+            if config.endpoint(&name).is_none() {
+                return Err(unknown_endpoint_error(&config, &name));
+            }
+            let model = config
+                .endpoint(&name)
+                .map(|endpoint| endpoint.model.clone());
+            (name, model)
+        } else if let Some((name, model)) = remembered_endpoint(&config, &saved_state) {
+            (name, model)
+        } else if let Some(meta) = store
+            .latest_for_project(&project_dir)?
+            .map(|session| session.meta)
+            .filter(|meta| config.endpoint(&meta.endpoint).is_some())
+        {
+            let model = (!meta.model.trim().is_empty()).then_some(meta.model);
+            (meta.endpoint, model)
+        } else {
+            let default = config.default_endpoint();
+            (default.name.clone(), Some(default.model.clone()))
+        };
+        let preferred_model = preferred_model
+            .filter(|model| !model.trim().is_empty())
+            .or_else(|| {
+                config
+                    .endpoint(&endpoint_name)
+                    .map(|endpoint| endpoint.model.clone())
+            });
+
+        Ok(Self {
+            config: RwLock::new(config),
+            project_dir,
+            resources,
+            store,
+            registry: RwLock::new(registry),
+            endpoint_name: endpoint_name.clone(),
+            preferred_endpoint: RwLock::new(endpoint_name),
+            preferred_model: RwLock::new(preferred_model),
+            config_path: resolved_config_path,
+            state_path,
+            permission_grants: Arc::new(Mutex::new(PermissionGrants::default())),
+            auth,
+        })
+    }
+
+    pub fn new_session(&self) -> Result<Session> {
+        let config = self.config();
+        let preferred = self
+            .preferred_endpoint
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let endpoint = config
+            .endpoint(&preferred)
+            .unwrap_or_else(|| config.default_endpoint());
+        let endpoint_name = endpoint.name.clone();
+        let preferred_model = self
+            .preferred_model
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .filter(|model| !model.trim().is_empty());
+        let model = preferred_model.unwrap_or_else(|| endpoint.model.clone());
+        self.store
+            .create(self.project_dir.clone(), endpoint_name, model)
+    }
+
+    pub fn latest_session(&self) -> Result<Option<Session>> {
+        self.store.latest_for_project(&self.project_dir)
+    }
+
+    pub fn load_session(&self, id: &str) -> Result<Session> {
+        let session = self.store.load(id)?;
+        if session.meta.project_dir != self.project_dir {
+            return Err(HiloError::Session(format!(
+                "session '{id}' belongs to {}",
+                session.meta.project_dir.display()
+            )));
+        }
+        Ok(session)
+    }
+
+    pub fn sessions(&self) -> Result<Vec<SessionMeta>> {
+        self.store.for_project(&self.project_dir)
+    }
+
+    /// Restore a session by full id or an unambiguous id prefix.
+    pub fn resume_session(&self, query: &str) -> Result<Session> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Err(HiloError::Session("session id must not be empty".into()));
+        }
+        let sessions = self.sessions()?;
+        if let Some(meta) = sessions.iter().find(|meta| meta.id == query) {
+            return self.load_session(&meta.id);
+        }
+        let matches: Vec<_> = sessions
+            .iter()
+            .filter(|meta| meta.id.starts_with(query))
+            .collect();
+        match matches.as_slice() {
+            [meta] => self.load_session(&meta.id),
+            [] => Err(HiloError::Session(format!("session '{query}' not found"))),
+            _ => Err(HiloError::Session(format!(
+                "session id prefix '{query}' matches {} sessions",
+                matches.len()
+            ))),
+        }
+    }
+
+    /// Set or clear a session's display title and persist the metadata.
+    pub fn rename_session(&self, session: &mut Session, title: Option<&str>) -> Result<()> {
+        session.meta.set_title(title);
+        self.store.save_meta(&mut session.meta)
+    }
+
+    /// Delete a saved session by full id or unique prefix.
+    pub fn delete_session(&self, query: &str) -> Result<SessionMeta> {
+        let session = self.resume_session(query)?;
+        self.store.delete(&session.meta.id)?;
+        Ok(session.meta)
+    }
+
+    /// Fork a session belonging to this project into a new independent
+    /// session at its current tip. The source history is left untouched.
+    pub fn fork_session(&self, source: &Session, title: Option<&str>) -> Result<Session> {
+        self.ensure_project_session(source)?;
+        self.store.fork(source, title)
+    }
+
+    /// Fork a session through the entry at `entry_index` (zero-based,
+    /// inclusive). Completes trailing tool-call pairs when needed.
+    pub fn fork_session_at(
+        &self,
+        source: &Session,
+        entry_index: usize,
+        title: Option<&str>,
+    ) -> Result<Session> {
+        self.ensure_project_session(source)?;
+        self.store.fork_at(source, entry_index, title)
+    }
+
+    fn ensure_project_session(&self, session: &Session) -> Result<()> {
+        if session.meta.project_dir != self.project_dir {
+            return Err(HiloError::Session(format!(
+                "session '{}' belongs to {}",
+                session.meta.id,
+                session.meta.project_dir.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Default export path inside the project when no explicit path is given.
+    pub fn default_export_path(&self, session: &Session) -> PathBuf {
+        let short: String = session.meta.id.chars().take(8).collect();
+        self.project_dir.join(format!("hilo-session-{short}.json"))
+    }
+
+    /// Write a portable JSON archive for a session.
+    pub fn export_session(&self, session: &Session, path: &Path) -> Result<PathBuf> {
+        let path = expand_tilde(path);
+        let archive = SessionArchive {
+            version: SESSION_ARCHIVE_VERSION,
+            exported_at: Utc::now(),
+            session: session.clone(),
+        };
+        let raw = serde_json::to_string_pretty(&archive)?;
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let file_name = path.file_name().ok_or_else(|| {
+            HiloError::Session(format!("invalid export path '{}'", path.display()))
+        })?;
+        let tmp = path.with_file_name(format!("{}.tmp", file_name.to_string_lossy()));
+        fs::write(&tmp, raw)?;
+        fs::rename(&tmp, &path)?;
+        Ok(path)
+    }
+
+    /// Import a session archive (or bare session JSON) as a new local session
+    /// bound to this project. The archive is never written over an existing id.
+    pub fn import_session(&self, path: &Path) -> Result<Session> {
+        let path = expand_tilde(path);
+        let raw = fs::read_to_string(&path).map_err(|error| {
+            HiloError::Session(format!(
+                "cannot read session archive '{}': {error}",
+                path.display()
+            ))
+        })?;
+        let session = match serde_json::from_str::<SessionArchive>(&raw) {
+            Ok(archive) => {
+                if archive.version != SESSION_ARCHIVE_VERSION {
+                    return Err(HiloError::Session(format!(
+                        "unsupported session archive version {} (expected {})",
+                        archive.version, SESSION_ARCHIVE_VERSION
+                    )));
+                }
+                archive.session
+            }
+            Err(archive_error) => serde_json::from_str::<Session>(&raw).map_err(|_| {
+                HiloError::Session(format!(
+                    "invalid session archive '{}': {archive_error}",
+                    path.display()
+                ))
+            })?,
+        };
+        self.store.import(session, self.project_dir.clone())
+    }
+
+    /// Path used for `/settings` persistence.
+    pub fn config_path(&self) -> &Path {
+        &self.config_path
+    }
+
+    /// Current configuration values for one endpoint.
+    pub fn settings(&self, endpoint: &str) -> EditableSettings {
+        EditableSettings::from_config(&self.config(), endpoint)
+    }
+
+    /// All configured endpoints, in config order.
+    pub fn endpoints(&self) -> Vec<EndpointSummary> {
+        self.config()
+            .endpoints
+            .iter()
+            .map(EndpointSummary::from_endpoint)
+            .collect()
+    }
+
+    /// Credential store and login/logout orchestration.
+    pub fn auth(&self) -> &AuthManager {
+        &self.auth
+    }
+
+    /// Fetch the model list available to an endpoint's configured provider and
+    /// credential.
+    pub async fn list_models(&self, endpoint_name: &str) -> Result<Vec<String>> {
+        let provider = self.provider(endpoint_name)?;
+        provider.list_models().await
+    }
+
+    /// Backwards-compatible name used by older callers; works for every
+    /// endpoint provider now.
+    /// Resolve the maximum context window for an endpoint/model. An explicit
+    /// `context_window` config wins; otherwise providers that expose model
+    /// metadata (currently Ollama) report the model's native limit.
+    pub async fn context_window(&self, endpoint_name: &str, model: &str) -> Option<usize> {
+        let config = self.config();
+        let endpoint = config.endpoint(endpoint_name)?;
+        if let Some(window) = endpoint.context_window.filter(|window| *window > 0) {
+            return Some(window);
+        }
+        let mut endpoint = endpoint.clone();
+        endpoint.model = model.to_string();
+        let provider = build_provider_with_auth(&endpoint, self.auth.clone()).ok()?;
+        provider.context_window().await.ok().flatten()
+    }
+
+    pub async fn installed_ollama_models(&self, endpoint_name: &str) -> Result<Vec<String>> {
+        self.list_models(endpoint_name).await
+    }
+
+    /// Select a model for this session without changing config.
+    pub fn select_model(&self, session: &mut Session, model: &str) -> Result<()> {
+        let config = self.config();
+        if config.endpoint(&session.meta.endpoint).is_none() {
+            return Err(HiloError::Config(format!(
+                "unknown endpoint '{}'",
+                session.meta.endpoint
+            )));
+        }
+        session.meta.model = model.to_owned();
+        self.store.save_meta(&mut session.meta)?;
+        self.remember_selection(&session.meta.endpoint, &session.meta.model);
+        Ok(())
+    }
+
+    /// Backwards-compatible alias for [`App::select_model`].
+    pub fn select_ollama_model(&self, session: &mut Session, model: &str) -> Result<()> {
+        self.select_model(session, model)
+    }
+
+    pub fn endpoint(&self, name: &str) -> Option<EndpointSummary> {
+        self.config()
+            .endpoint(name)
+            .map(EndpointSummary::from_endpoint)
+    }
+
+    /// Approval timeout for new turns. Settings changes apply to future turns.
+    pub fn approval_timeout(&self) -> Duration {
+        Duration::from_secs(self.config().runtime.approval_timeout_secs)
+    }
+
+    /// Switch how tools are advertised for this process. Configuration files are
+    /// left untouched; this is the `--code-mode` switch.
+    pub fn set_tool_mode(&self, mode: crate::config::ToolMode) {
+        self.config
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .runtime
+            .tool_mode = mode;
+    }
+
+    /// Switch the active endpoint/model for this session only. The endpoint
+    /// must already be configured; provider selection stays in the agent core.
+    pub fn switch_endpoint(&self, session: &mut Session, name: &str) -> Result<EndpointSummary> {
+        let endpoint = self.config().endpoint(name).cloned().ok_or_else(|| {
+            HiloError::Config(format!(
+                "unknown endpoint '{name}'; configured endpoints: {}",
+                self.endpoints()
+                    .iter()
+                    .map(|endpoint| endpoint.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        })?;
+
+        session.meta.endpoint = endpoint.name.clone();
+        session.meta.model = endpoint.model.clone();
+        self.store.save_meta(&mut session.meta)?;
+        self.remember_selection(&session.meta.endpoint, &session.meta.model);
+        Ok(EndpointSummary::from_endpoint(&endpoint))
+    }
+
+    /// Validate, persist, and apply an edited settings snapshot. Returns the
+    /// file written so the client can report it.
+    pub fn save_settings(&self, endpoint: &str, settings: &EditableSettings) -> Result<PathBuf> {
+        let mut config = self.config();
+        settings.apply(&mut config, endpoint)?;
+        let registry = build_registry_with_auth(&config, self.auth.clone())?;
+        config.save(&self.config_path)?;
+
+        *self
+            .config
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = config;
+        *self
+            .registry
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = registry;
+        Ok(self.config_path.clone())
+    }
+
+    pub async fn run_turn<U: AgentUi>(
+        &self,
+        session: &mut Session,
+        input: &str,
+        ui: &mut U,
+    ) -> Result<TurnOutcome> {
+        self.run_turn_with_cancel(session, input, ui, &Cancellation::new())
+            .await
+    }
+
+    pub async fn run_turn_with_cancel<U: AgentUi>(
+        &self,
+        session: &mut Session,
+        input: &str,
+        ui: &mut U,
+        cancellation: &Cancellation,
+    ) -> Result<TurnOutcome> {
+        let config = self.config();
+        let provider = self.provider_for_session(&config, session)?;
+        let agent = Agent::from_config_with_grants(
+            provider,
+            &config,
+            self.project_dir.clone(),
+            Arc::clone(&self.permission_grants),
+        );
+        agent
+            .run_turn_with_cancel(
+                &self.store,
+                session,
+                input,
+                self.resources.instructions.as_deref(),
+                ui,
+                cancellation,
+            )
+            .await
+    }
+
+    /// Compact the session's active context into an appended summary note.
+    /// The full history stays on disk; subsequent model requests replay only
+    /// the summary and newer entries.
+    pub async fn compact_session(
+        &self,
+        session: &mut Session,
+        instructions: Option<&str>,
+    ) -> Result<crate::agent::CompactionOutcome> {
+        self.compact_session_with_cancel(session, instructions, &Cancellation::new())
+            .await
+    }
+
+    /// Compact the session with cooperative cancellation.
+    pub async fn compact_session_with_cancel(
+        &self,
+        session: &mut Session,
+        instructions: Option<&str>,
+        cancellation: &Cancellation,
+    ) -> Result<crate::agent::CompactionOutcome> {
+        self.ensure_project_session(session)?;
+        let config = self.config();
+        let provider = self.provider_for_session(&config, session)?;
+        let agent = Agent::from_config_with_grants(
+            provider,
+            &config,
+            self.project_dir.clone(),
+            Arc::clone(&self.permission_grants),
+        );
+        agent
+            .compact_with_cancel(&self.store, session, instructions, cancellation)
+            .await
+    }
+
+    fn provider_for_session(
+        &self,
+        config: &Config,
+        session: &Session,
+    ) -> Result<Arc<dyn crate::provider::Provider>> {
+        let endpoint = config.endpoint(&session.meta.endpoint).ok_or_else(|| {
+            HiloError::Config(format!("unknown endpoint '{}'", session.meta.endpoint))
+        })?;
+        if endpoint.model == session.meta.model {
+            self.provider(&session.meta.endpoint)
+        } else {
+            let mut session_endpoint = endpoint.clone();
+            session_endpoint.model = session.meta.model.clone();
+            build_provider_with_auth(&session_endpoint, self.auth.clone())
+        }
+    }
+
+    fn config(&self) -> Config {
+        self.config
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn provider(&self, name: &str) -> Result<Arc<dyn crate::provider::Provider>> {
+        self.registry
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .require(name)
+    }
+
+    /// Update the in-memory preference and persist it for future launches.
+    fn remember_selection(&self, endpoint: &str, model: &str) {
+        *self
+            .preferred_endpoint
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = endpoint.to_string();
+        *self
+            .preferred_model
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(model.to_string());
+        save_app_state(
+            &self.state_path,
+            &AppState {
+                last_endpoint: Some(endpoint.to_string()),
+                last_model: Some(model.to_string()),
+            },
+        );
+    }
+}
+
+fn unknown_endpoint_error(config: &Config, name: &str) -> HiloError {
+    HiloError::Config(format!(
+        "unknown endpoint '{name}'; configured endpoints: {}",
+        config
+            .endpoints
+            .iter()
+            .map(|endpoint| endpoint.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+/// Prefer a saved selection only when its endpoint is still configured.
+fn remembered_endpoint(config: &Config, state: &AppState) -> Option<(String, Option<String>)> {
+    let endpoint = state
+        .last_endpoint
+        .as_deref()
+        .filter(|name| config.endpoint(name).is_some())?;
+    let model = state
+        .last_model
+        .clone()
+        .filter(|model| !model.trim().is_empty())
+        .or_else(|| {
+            config
+                .endpoint(endpoint)
+                .map(|endpoint| endpoint.model.clone())
+        });
+    Some((endpoint.to_string(), model))
+}
+
+fn load_app_state(path: &Path) -> AppState {
+    match fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|error| {
+            tracing::warn!(path = %path.display(), %error, "ignoring unreadable app state");
+            AppState::default()
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => AppState::default(),
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "could not read app state");
+            AppState::default()
+        }
+    }
+}
+
+fn save_app_state(path: &Path, state: &AppState) {
+    let result = (|| -> std::result::Result<(), String> {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let raw = serde_json::to_string_pretty(state).map_err(|error| error.to_string())?;
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, raw).map_err(|error| error.to_string())?;
+        fs::rename(&tmp, path).map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        tracing::warn!(path = %path.display(), %error, "could not persist last endpoint/model");
+    }
+}
+
+fn expand_tilde(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if raw == "~" {
+        return dirs::home_dir().unwrap_or_else(|| path.to_path_buf());
+    }
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
+    }
+    path.to_path_buf()
+}

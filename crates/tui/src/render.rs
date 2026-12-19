@@ -1,0 +1,97 @@
+use super::super::{components, state::TuiState};
+use ratatui::{
+    Frame,
+    layout::{Constraint, Direction, Layout},
+};
+
+pub fn draw(f: &mut Frame, s: &TuiState) {
+    crate::theme::apply(s.settings.values.theme);
+    let area = f.area();
+    let input = components::composer::composer_height(s, area.width);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(2),
+            Constraint::Min(4),
+            Constraint::Length(input),
+            Constraint::Length(1),
+        ])
+        .split(area);
+    components::header::header(f, chunks[0], s);
+    components::transcript::transcript(f, chunks[1], s);
+    components::composer::composer(f, chunks[2], s);
+    components::status_bar::footer(f, chunks[3], s);
+    if let Some(p) = &s.pending {
+        components::modals::approval(f, area, p);
+    } else if let Some(p) = &s.auth_prompt {
+        components::modals::auth_prompt(f, area, p);
+    } else if s.help_open {
+        components::modals::help(f, area, s);
+    } else if s.session_picker_open {
+        components::modals::session_picker(f, area, s);
+    } else if s.model_picker_open {
+        components::modals::model_picker(f, area, s);
+    } else if s.fork_picker_open {
+        components::modals::fork_picker(f, area, s);
+    } else if s.settings.open {
+        components::modals::settings(f, area, s);
+    } else if s.palette_visible() {
+        components::modals::palette(f, chunks[2], s);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::components::header::{context_usage, fit_path};
+    use hilo_core::session::{Session, SessionMeta};
+    use ratatui::style::{Color, Style};
+    use std::path::PathBuf;
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+    #[test]
+    fn context_usage_scales_tokens_and_percentage() {
+        let mut state = state();
+        state.context_window = Some(128_000);
+        state.context_tokens = Some(8_200);
+        let (label, style) = context_usage(&state);
+        assert_eq!(label, "6.4%/128k");
+        assert_eq!(style, Style::default().fg(Color::Green));
+
+        state.context_tokens = Some(96_000);
+        let (label, style) = context_usage(&state);
+        assert_eq!(label, "75.0%/128k");
+        assert_eq!(style, Style::default().fg(Color::Yellow));
+
+        state.context_tokens = Some(120_000);
+        let (label, style) = context_usage(&state);
+        assert_eq!(label, "93.8%/128k");
+        assert_eq!(style, Style::default().fg(Color::Red));
+    }
+
+    #[test]
+    fn context_usage_without_window_or_request_still_reads_well() {
+        let mut state = state();
+        assert_eq!(context_usage(&state).0, "ctx —");
+        state.context_window = Some(100_000);
+        assert_eq!(context_usage(&state).0, "0.0%/100k");
+        state.context_window = None;
+        state.context_tokens = Some(4_200);
+        assert_eq!(context_usage(&state).0, "4.2k tok");
+    }
+
+    #[test]
+    fn fit_path_keeps_the_tail_on_a_segment_boundary() {
+        assert_eq!(fit_path("/repo", 20), "/repo");
+        assert_eq!(fit_path("/repo", 1), "…");
+        let fitted = fit_path("/Users/me/Projects/rust_learn/hilo", 20);
+        assert!(fitted.starts_with("…/"));
+        assert!(fitted.ends_with("/hilo"));
+        assert!(fitted.chars().count() <= 20);
+    }
+}
