@@ -296,10 +296,10 @@ The TUI is a client of the same runtime as the CLI: streaming text, tool
 activity, approvals, and session persistence behave identically. Tool calls are
 tracked as Pending, Running, Completed, Failed, or Cancelled activities. The
 header shows the project and Git branch on the left, and the active
-`endpoint / model` with context-window usage on the right (`6.4%/128k`).
+`endpoint / model` with context-window usage on the right (`(6.4%)8.2k/128k`).
 Usage turns yellow at 70% and red at 90%. For Ollama, Hilo reads the model's
 native maximum from `/api/show` automatically, so the header can show
-`0.0%/131k` before the first request and `6.4%/131k` once tokens are reported.
+`(0.0%)0/131k` before the first request and `(6.4%)8.2k/131k` once tokens are reported.
 Other providers can set `context_window` on the endpoint (for example
 `131072`); without either source Hilo shows the last request's input tokens
 (`8.2k tok`). The footer shows
