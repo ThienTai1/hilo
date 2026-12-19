@@ -23,6 +23,15 @@ pub(crate) struct EntryRegion {
     pub end: usize,
 }
 
+/// Visual row range that should be painted with a card background across the
+/// full content width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BackgroundRegion {
+    pub start: usize,
+    pub end: usize,
+    pub color: Color,
+}
+
 /// Last rendered transcript geometry, used to map mouse coordinates to the
 /// entry actually drawn under the pointer instead of assuming one row per
 /// entry.
@@ -31,6 +40,7 @@ pub(crate) struct TranscriptLayout {
     pub area: Rect,
     pub offset: usize,
     pub regions: Vec<EntryRegion>,
+    pub background_regions: Vec<BackgroundRegion>,
 }
 
 impl TranscriptLayout {
@@ -55,20 +65,29 @@ impl TranscriptLayout {
 struct Composed {
     lines: Vec<Line<'static>>,
     owners: Vec<Option<usize>>,
+    backgrounds: Vec<Option<Color>>,
 }
 
 fn compose(state: &TuiState, width: u16) -> Composed {
     let mut lines = Vec::new();
     let mut owners: Vec<Option<usize>> = Vec::new();
+    let mut backgrounds: Vec<Option<Color>> = Vec::new();
     for (index, entry) in state.entries.iter().enumerate() {
         if index > 0 {
             lines.push(Line::from(""));
             owners.push(None);
+            backgrounds.push(None);
         }
         let start = lines.len();
         append_entry(&mut lines, entry, state.tick, width as usize);
         let produced = lines.len() - start;
         owners.extend(std::iter::repeat_n(Some(index), produced));
+        let background = match entry.speaker {
+            Speaker::User => Some(USER_MESSAGE_BACKGROUND),
+            Speaker::Reasoning => Some(REASONING_BACKGROUND),
+            _ => None,
+        };
+        backgrounds.extend(std::iter::repeat_n(background, produced));
     }
     if state.show_reasoning && !state.reasoning.is_empty() {
         let start = lines.len();
@@ -79,6 +98,10 @@ fn compose(state: &TuiState, width: u16) -> Composed {
             width as usize,
         );
         owners.extend(std::iter::repeat_n(None, lines.len() - start));
+        backgrounds.extend(std::iter::repeat_n(
+            Some(REASONING_BACKGROUND),
+            lines.len() - start,
+        ));
     }
     if !state.streaming.is_empty() {
         let start = lines.len();
@@ -89,6 +112,7 @@ fn compose(state: &TuiState, width: u16) -> Composed {
             width as usize,
         );
         owners.extend(std::iter::repeat_n(None, lines.len() - start));
+        backgrounds.extend(std::iter::repeat_n(None, lines.len() - start));
     }
     if lines.is_empty() {
         let placeholder = [
@@ -105,12 +129,14 @@ fn compose(state: &TuiState, width: u16) -> Composed {
         ];
         lines.extend(placeholder);
         owners.extend(std::iter::repeat_n(None, 4));
+        backgrounds.extend(std::iter::repeat_n(None, 4));
         if state.context_files.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  No project instruction files loaded",
                 Style::default().fg(theme::muted()),
             )));
             owners.push(None);
+            backgrounds.push(None);
         } else {
             lines.extend(state.context_files.iter().map(|file| {
                 Line::from(Span::styled(
@@ -119,9 +145,14 @@ fn compose(state: &TuiState, width: u16) -> Composed {
                 ))
             }));
             owners.extend(std::iter::repeat_n(None, state.context_files.len()));
+            backgrounds.extend(std::iter::repeat_n(None, state.context_files.len()));
         }
     }
-    Composed { lines, owners }
+    Composed {
+        lines,
+        owners,
+        backgrounds,
+    }
 }
 
 fn layout_composed(
@@ -131,9 +162,16 @@ fn layout_composed(
 ) -> (TranscriptLayout, scrollable::Viewport) {
     let width = area.width.saturating_sub(1);
     let mut regions = Vec::new();
+    let mut background_regions = Vec::new();
     let mut current: Option<EntryRegion> = None;
+    let mut current_background: Option<BackgroundRegion> = None;
     let mut total = 0usize;
-    for (line, owner) in composed.lines.iter().zip(composed.owners.iter().copied()) {
+    for ((line, owner), background) in composed
+        .lines
+        .iter()
+        .zip(composed.owners.iter().copied())
+        .zip(composed.backgrounds.iter().copied())
+    {
         let height = scrollable::line_height(line, width);
         match owner {
             Some(entry_index) => match &mut current {
@@ -155,10 +193,33 @@ fn layout_composed(
                 }
             }
         }
+        match background {
+            Some(color) => match &mut current_background {
+                Some(region) if region.color == color => region.end += height,
+                _ => {
+                    if let Some(region) = current_background.take() {
+                        background_regions.push(region);
+                    }
+                    current_background = Some(BackgroundRegion {
+                        start: total,
+                        end: total + height,
+                        color,
+                    });
+                }
+            },
+            None => {
+                if let Some(region) = current_background.take() {
+                    background_regions.push(region);
+                }
+            }
+        }
         total += height;
     }
     if let Some(region) = current.take() {
         regions.push(region);
+    }
+    if let Some(region) = current_background.take() {
+        background_regions.push(region);
     }
     let max_scroll = total.saturating_sub(area.height as usize);
     let offset = max_scroll.saturating_sub(from_bottom);
@@ -167,6 +228,7 @@ fn layout_composed(
         area,
         offset,
         regions,
+        background_regions,
     };
     (layout, viewport)
 }
@@ -181,12 +243,32 @@ pub(crate) fn transcript(f: &mut Frame, area: Rect, state: &TuiState) -> Transcr
     let composed = compose(state, area.width.saturating_sub(1));
     let (layout, viewport) = layout_composed(&composed, area, state.scroll_from_bottom);
     scrollable::render(f, area, composed.lines, viewport);
+    paint_backgrounds(f, area, &layout);
     layout
 }
 
-fn pad_to_width(text: String, width: usize) -> String {
-    let padding = width.saturating_sub(text.chars().count());
-    format!("{text}{}", " ".repeat(padding))
+fn paint_backgrounds(f: &mut Frame, area: Rect, layout: &TranscriptLayout) {
+    let width = area.width.saturating_sub(1);
+    if width == 0 || area.height == 0 {
+        return;
+    }
+    let view_start = layout.offset;
+    let view_end = view_start.saturating_add(area.height as usize);
+    for region in &layout.background_regions {
+        let start = region.start.max(view_start);
+        let end = region.end.min(view_end);
+        if start >= end {
+            continue;
+        }
+        let rect = Rect {
+            x: area.x,
+            y: area.y + (start - view_start) as u16,
+            width,
+            height: (end - start) as u16,
+        };
+        f.buffer_mut()
+            .set_style(rect, Style::default().bg(region.color));
+    }
 }
 
 fn append_entry(
@@ -210,9 +292,8 @@ fn append_entry(
     if entry.speaker == Speaker::Reasoning {
         let (summary, detail) = entry.text.split_once('\n').unwrap_or((&entry.text, ""));
         let marker = if entry.expanded { "▾" } else { "▸" };
-        let header = pad_to_width(format!(" {marker} {summary}"), width);
         lines.push(Line::from(Span::styled(
-            header,
+            format!(" {marker} {summary}"),
             Style::default()
                 .fg(Color::White)
                 .bg(REASONING_BACKGROUND)
@@ -220,9 +301,8 @@ fn append_entry(
         )));
         if entry.expanded && !detail.is_empty() {
             lines.extend(detail.lines().map(|line| {
-                let row = pad_to_width(format!("    {line}"), width);
                 Line::from(Span::styled(
-                    row,
+                    format!("    {line}"),
                     Style::default().fg(Color::White).bg(REASONING_BACKGROUND),
                 ))
             }));
@@ -238,9 +318,8 @@ fn append_entry(
         if entry.speaker == Speaker::Assistant {
             lines.extend(markdown::render(text, Style::default().fg(theme::body())));
         } else if entry.speaker == Speaker::User {
-            let padded = pad_to_width(format!(" {text} "), width);
             lines.push(Line::from(Span::styled(
-                padded,
+                format!(" {text} "),
                 Style::default()
                     .fg(Color::White)
                     .bg(USER_MESSAGE_BACKGROUND),
@@ -384,11 +463,70 @@ mod tests {
         let reasoning_header = &composed.lines[2].spans[0];
         assert_eq!(reasoning_header.style.bg, Some(REASONING_BACKGROUND));
         assert_eq!(reasoning_header.style.fg, Some(Color::White));
-        assert_eq!(reasoning_header.content.chars().count(), 40);
 
         let reasoning_detail = &composed.lines[3].spans[0];
         assert_eq!(reasoning_detail.style.bg, Some(REASONING_BACKGROUND));
         assert_eq!(reasoning_detail.style.fg, Some(Color::White));
-        assert_eq!(reasoning_detail.content.chars().count(), 40);
+    }
+
+    #[test]
+    fn card_backgrounds_fill_wrapped_rows_to_the_content_width() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut state = state();
+        state.entries.push(TranscriptEntry::new(
+            Speaker::Reasoning,
+            "a deliberately long thinking summary that wraps across several rows",
+        ));
+        state.entries.push(TranscriptEntry::new(
+            Speaker::User,
+            "this is a long user message that also wraps across several rows",
+        ));
+        state.entries.push(TranscriptEntry::new(
+            Speaker::Reasoning,
+            "another long thinking summary that wraps across multiple rows",
+        ));
+
+        let width = 24;
+        let height = 20;
+        let area = Rect::new(0, 0, width, height);
+        let layout = layout(&state, area);
+        assert!(
+            layout
+                .background_regions
+                .iter()
+                .any(|region| region.color == REASONING_BACKGROUND)
+        );
+        assert!(
+            layout
+                .background_regions
+                .iter()
+                .any(|region| region.color == USER_MESSAGE_BACKGROUND)
+        );
+
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                transcript(frame, area, &state);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+
+        let view_end = layout.offset + height as usize;
+        for region in &layout.background_regions {
+            let start = region.start.max(layout.offset);
+            let end = region.end.min(view_end);
+            assert!(start < end, "card background should intersect the viewport");
+            for row in start..end {
+                for column in 0..width - 1 {
+                    let cell = buffer.cell((column, (row - layout.offset) as u16)).unwrap();
+                    assert_eq!(
+                        cell.bg, region.color,
+                        "row {row} column {column} should have the card background"
+                    );
+                }
+            }
+        }
     }
 }
