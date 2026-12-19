@@ -133,7 +133,7 @@ cargo run -- --print "Explain the module layout in src/"
 ```
 
 Inside the interactive session, use `/help`, `/session`, `/sessions`, `/new`,
-`/resume <id>`, `/rename <title>`, `/export [path]`, `/import <path>`,
+`/resume <id>`, `/rename [title]`, `/export [path]`, `/import <path>`,
 `/fork [title]`, `/compact [instructions]`, `/login [provider]`,
 `/logout [provider]`, and `/quit` (or `/exit`).
 
@@ -249,7 +249,7 @@ Commands are handled by the TUI and never sent to the model.
 | `/new` | Start a new session |
 | `/sessions` | Open the saved-session picker |
 | `/resume [id]` | Restore a session by id/prefix, or open the picker |
-| `/rename <title>` | Set the current session's title |
+| `/rename [title]` | Open the title dialog (or set it directly when a title is provided) |
 | `/export [path]` | Export the current session as a JSON archive |
 | `/import <path>` | Import an archive as a new session |
 | `/fork` | Open the message picker and fork through the selected message |

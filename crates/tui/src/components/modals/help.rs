@@ -34,7 +34,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("/new", "start a new session"),
             ("/sessions", "pick a saved session to restore"),
             ("/resume [id]", "restore by id/prefix, or open the picker"),
-            ("/rename <title>", "set the current session's title"),
+            ("/rename [title]", "edit the session title in a dialog"),
             ("/export [path]", "export the current session as JSON"),
             ("/import <path>", "import an archive as a new session"),
             ("/fork", "pick a message to fork from"),

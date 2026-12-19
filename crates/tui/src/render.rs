@@ -25,6 +25,8 @@ pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLa
         components::modals::approval(f, area, p);
     } else if let Some(p) = &s.auth_prompt {
         components::modals::auth_prompt(f, area, p);
+    } else if s.rename.is_some() {
+        components::modals::rename(f, area, s);
     } else if s.help_open {
         components::modals::help(f, area, s);
     } else if s.session_picker_open {
