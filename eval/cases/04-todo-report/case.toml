@@ -1,0 +1,8 @@
+name = "04-todo-report"
+prompt = """
+Collect every `TODO:` comment under `src/`. Write the message text, without the
+`TODO:` prefix and without surrounding whitespace, one per line, sorted
+alphabetically, to `todos.txt`.
+"""
+max_tool_calls = 15
+max_context_bytes = 25000

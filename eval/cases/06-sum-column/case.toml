@@ -1,0 +1,7 @@
+name = "06-sum-column"
+prompt = """
+Sum every integer in `data/nums.txt`, ignoring the header line. Write the total
+to `answer.txt`.
+"""
+max_tool_calls = 8
+max_context_bytes = 25000

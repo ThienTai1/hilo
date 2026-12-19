@@ -1,0 +1,127 @@
+#![allow(unused_imports)]
+
+use super::super::super::state::TuiState;
+use crate::theme;
+use ratatui::{
+    Frame,
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+};
+
+const SECTIONS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Chat",
+        &[
+            (
+                "/model [endpoint]",
+                "pick a model or switch this session's endpoint",
+            ),
+            ("/login [provider]", "sign in to a provider"),
+            ("/logout [provider]", "remove a stored credential"),
+            ("/reasoning", "toggle the reasoning view (Ctrl+T)"),
+            (
+                "/compact [instructions]",
+                "summarize active context into a note",
+            ),
+            ("/copy [entry-number]", "copy the latest reply or an entry"),
+            ("/clear", "clear visible transcript (history stays on disk)"),
+        ],
+    ),
+    (
+        "Sessions",
+        &[
+            ("/new", "start a new session"),
+            ("/sessions", "pick a saved session to restore"),
+            ("/resume [id]", "restore by id/prefix, or open the picker"),
+            ("/rename <title>", "set the current session's title"),
+            ("/export [path]", "export the current session as JSON"),
+            ("/import <path>", "import an archive as a new session"),
+            ("/fork", "pick a message to fork from"),
+            ("/fork <title>", "fork at the latest message with a title"),
+            ("/fork --at <n> [title]", "fork through message n"),
+        ],
+    ),
+    (
+        "App",
+        &[
+            ("/settings", "edit runtime and permission settings"),
+            ("/help", "show this help"),
+            ("/quit", "exit Hilo"),
+        ],
+    ),
+    (
+        "Keys",
+        &[
+            ("Enter", "send the message"),
+            ("Shift+Enter / Alt+Enter", "insert a newline"),
+            ("Ctrl+C", "interrupt a turn; quit when idle"),
+            ("Ctrl+L", "refresh the screen"),
+            ("Ctrl+Y", "copy latest reply or focused entry"),
+            ("d / Delete", "delete the selected session in the picker"),
+            ("Esc", "close modal, clear input, or interrupt"),
+        ],
+    ),
+    (
+        "Tips",
+        &[("/", "command palette: Up/Down, Tab, Enter to run")],
+    ),
+];
+
+fn help_lines() -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for (index, (title, entries)) in SECTIONS.iter().enumerate() {
+        if index > 0 {
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::from(Span::styled(
+            (*title).to_string(),
+            Style::default()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD),
+        )));
+        for (command, description) in *entries {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {command:<23}"),
+                    Style::default().fg(theme::body()),
+                ),
+                Span::styled(*description, Style::default().fg(theme::muted())),
+            ]));
+        }
+    }
+    lines
+}
+
+pub(crate) fn help(f: &mut Frame, area: Rect, s: &TuiState) {
+    let width = area.width.min(88);
+    let lines = help_lines();
+    let height = (lines.len() as u16 + 3).min(area.height.saturating_sub(2));
+    let popup = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    f.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::accent()))
+        .title(" Help  ·  ↑/↓ scroll  ·  Esc close ");
+    let inner = block.inner(popup);
+    f.render_widget(block, popup);
+
+    let visible = inner.height as usize;
+    let max_scroll = lines.len().saturating_sub(visible);
+    let scroll = s.help_scroll.min(max_scroll);
+    let visible_lines = lines
+        .into_iter()
+        .skip(scroll)
+        .take(visible.max(1))
+        .collect::<Vec<_>>();
+    f.render_widget(
+        Paragraph::new(visible_lines).wrap(Wrap { trim: false }),
+        inner,
+    );
+}

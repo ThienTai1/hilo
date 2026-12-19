@@ -1,0 +1,87 @@
+#![allow(unused_imports)]
+
+use super::super::super::state::TuiState;
+use crate::theme;
+use hilo_core::auth::AuthPrompt;
+use ratatui::{
+    Frame,
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+};
+pub(crate) fn model_picker(f: &mut Frame, area: Rect, s: &TuiState) {
+    let width = area.width.min(76);
+    let row_count = s.models.len().max(1);
+    let height = (row_count as u16 + 4).min(area.height.saturating_sub(2));
+    let popup = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    f.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::accent()))
+        .title(format!(" Models · {} ", s.endpoint));
+    let inner = block.inner(popup);
+    f.render_widget(block, popup);
+
+    if s.models_loading {
+        f.render_widget(Paragraph::new("Loading models…"), inner);
+        return;
+    }
+    if let Some(error) = &s.models_error {
+        f.render_widget(
+            Paragraph::new(format!("Could not load models: {error}")).wrap(Wrap { trim: false }),
+            inner,
+        );
+        return;
+    }
+    if s.models.is_empty() {
+        f.render_widget(
+            Paragraph::new("No models available for this endpoint."),
+            inner,
+        );
+        return;
+    }
+
+    let provider = s.endpoint_provider().unwrap_or("provider").to_string();
+    let rows = s
+        .models
+        .iter()
+        .enumerate()
+        .map(|(index, model)| {
+            let selected = index == s.model_picker_selected;
+            let active = model == &s.model;
+            let style = if selected {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::body())
+            };
+            Line::from(vec![
+                Span::styled(
+                    format!("{} {}", if selected { "›" } else { " " }, model),
+                    style,
+                ),
+                Span::styled(
+                    format!("  {provider}"),
+                    if selected {
+                        style
+                    } else {
+                        Style::default().fg(theme::muted())
+                    },
+                ),
+                Span::styled(
+                    if active { "  (current)" } else { "" },
+                    Style::default().fg(theme::assistant()),
+                ),
+            ])
+        })
+        .collect::<Vec<_>>();
+    f.render_widget(Paragraph::new(rows), inner);
+}

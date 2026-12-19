@@ -1,0 +1,7 @@
+name = "05-condition-edit"
+prompt = """
+One of the files under `config/` is still set to `MODE=dev`. Change only that
+file to `MODE=prod`, and leave the others exactly as they are.
+"""
+max_tool_calls = 10
+max_context_bytes = 20000

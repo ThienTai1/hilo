@@ -1,0 +1,256 @@
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio::sync::{mpsc, oneshot};
+
+use hilo_core::agent::{AgentUi, CompactionOutcome, TurnOutcome};
+use hilo_core::auth::{AuthEvent, AuthInteraction, AuthPrompt, LoginOutcome};
+use hilo_core::error::{HiloError, Result};
+use hilo_core::permission::{ApprovalDecision, ApprovalRequest};
+use hilo_core::provider::{TokenUsage, ToolCall};
+use hilo_core::session::Session;
+use hilo_core::tools::ToolOutcome;
+
+/// Approval details rendered in the TUI modal.
+pub struct ApprovalInfo {
+    pub request_id: String,
+    pub tool_name: String,
+    pub risk: String,
+    pub summary: String,
+    pub arguments: String,
+    pub working_dir: String,
+}
+
+/// Events flowing from the agent task to the TUI event loop.
+pub enum UiEvent {
+    Models(Result<Vec<String>>),
+    ContextWindow {
+        endpoint: String,
+        model: String,
+        window: Option<usize>,
+    },
+    AuthPrompt {
+        prompt: AuthPrompt,
+        respond: oneshot::Sender<Result<String>>,
+    },
+    AuthEvent(AuthEvent),
+    AuthFinished(Result<LoginOutcome>),
+    LogoutFinished(Result<(String, bool)>),
+    Reasoning(String),
+    Text(String),
+    Usage(TokenUsage),
+    ToolPending {
+        id: String,
+        name: String,
+        args: String,
+    },
+    ToolStart {
+        id: String,
+        name: String,
+        args: String,
+    },
+    ToolResult {
+        id: String,
+        name: String,
+        is_error: bool,
+        preview: String,
+        ui_detail: Option<String>,
+    },
+    ToolCancelled {
+        id: String,
+        name: String,
+    },
+    Approval {
+        info: ApprovalInfo,
+        respond: oneshot::Sender<ApprovalDecision>,
+    },
+    ApprovalClosed {
+        request_id: String,
+    },
+    Finished {
+        session: Box<Session>,
+        result: Result<TurnOutcome>,
+    },
+    CompactionFinished {
+        session: Box<Session>,
+        result: Result<CompactionOutcome>,
+    },
+}
+
+/// `AgentUi` implementation that forwards presentation to the TUI over a
+/// channel. Approval is answered by a oneshot from the TUI event loop.
+pub struct ChannelUi {
+    tx: mpsc::UnboundedSender<UiEvent>,
+    approval_timeout: Duration,
+}
+
+impl ChannelUi {
+    pub fn new(tx: mpsc::UnboundedSender<UiEvent>, approval_timeout: Duration) -> Self {
+        Self {
+            tx,
+            approval_timeout,
+        }
+    }
+
+    fn send(&self, event: UiEvent) {
+        let _ = self.tx.send(event);
+    }
+}
+
+#[async_trait]
+impl AgentUi for ChannelUi {
+    fn on_reasoning(&mut self, text: &str) {
+        self.send(UiEvent::Reasoning(text.to_string()));
+    }
+
+    fn on_text(&mut self, text: &str) {
+        self.send(UiEvent::Text(text.to_string()));
+    }
+
+    fn on_usage(&mut self, usage: &TokenUsage) {
+        self.send(UiEvent::Usage(usage.clone()));
+    }
+
+    fn on_tool_pending(&mut self, call: &ToolCall) {
+        self.send(UiEvent::ToolPending {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            args: compact(&call.arguments.to_string(), 160),
+        });
+    }
+
+    fn on_tool_start(&mut self, call: &ToolCall) {
+        self.send(UiEvent::ToolStart {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            args: compact(&call.arguments.to_string(), 160),
+        });
+    }
+
+    fn on_tool_result(&mut self, call: &ToolCall, outcome: &ToolOutcome) {
+        self.send(UiEvent::ToolResult {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            is_error: outcome.is_error,
+            preview: preview(&outcome.content),
+            ui_detail: outcome.ui_detail.clone(),
+        });
+    }
+
+    fn on_tool_cancelled(&mut self, call: &ToolCall) {
+        self.send(UiEvent::ToolCancelled {
+            id: call.id.clone(),
+            name: call.name.clone(),
+        });
+    }
+
+    fn on_approval_closed(&mut self, request_id: &str) {
+        self.send(UiEvent::ApprovalClosed {
+            request_id: request_id.to_string(),
+        });
+    }
+
+    async fn approve(&mut self, request: &ApprovalRequest) -> ApprovalDecision {
+        let (respond, response) = oneshot::channel();
+        let info = ApprovalInfo {
+            request_id: request.id.clone(),
+            tool_name: request.tool_name.clone(),
+            risk: format!("{:?}", request.risk),
+            summary: request.summary.clone(),
+            arguments: serde_json::to_string_pretty(&request.arguments)
+                .unwrap_or_else(|_| request.arguments.to_string()),
+            working_dir: request.working_dir.display().to_string(),
+        };
+        if self.tx.send(UiEvent::Approval { info, respond }).is_err() {
+            return ApprovalDecision::Reject;
+        }
+
+        match tokio::time::timeout(self.approval_timeout, response).await {
+            Ok(Ok(decision)) => decision,
+            Ok(Err(_)) => ApprovalDecision::Reject,
+            Err(_) => {
+                self.send(UiEvent::ApprovalClosed {
+                    request_id: request.id.clone(),
+                });
+                ApprovalDecision::Reject
+            }
+        }
+    }
+}
+
+/// `AuthInteraction` implementation that drives the TUI sign-in modal over
+/// the same event channel as agent output.
+pub struct ChannelAuthInteraction {
+    tx: mpsc::UnboundedSender<UiEvent>,
+    allow_browser: bool,
+}
+
+impl ChannelAuthInteraction {
+    pub fn new(tx: mpsc::UnboundedSender<UiEvent>, allow_browser: bool) -> Self {
+        Self { tx, allow_browser }
+    }
+}
+
+#[async_trait]
+impl AuthInteraction for ChannelAuthInteraction {
+    async fn prompt(&mut self, prompt: AuthPrompt) -> Result<String> {
+        let (respond, response) = oneshot::channel();
+        if self
+            .tx
+            .send(UiEvent::AuthPrompt { prompt, respond })
+            .is_err()
+        {
+            return Err(HiloError::Auth("sign-in cancelled".to_string()));
+        }
+        match response.await {
+            Ok(result) => result,
+            Err(_) => Err(HiloError::Auth("sign-in cancelled".to_string())),
+        }
+    }
+
+    fn notify(&mut self, event: AuthEvent) {
+        let _ = self.tx.send(UiEvent::AuthEvent(event));
+    }
+
+    fn allow_browser(&self) -> bool {
+        self.allow_browser
+    }
+}
+
+fn compact(text: &str, max: usize) -> String {
+    if text.chars().count() > max {
+        let short: String = text.chars().take(max).collect();
+        format!("{short}…")
+    } else {
+        text.to_string()
+    }
+}
+
+fn preview(text: &str) -> String {
+    let mut lines = text.lines().take(2);
+    let first = lines.next().unwrap_or_default();
+    let mut preview = compact(first, 160);
+    if let Some(second) = lines.next()
+        && !second.trim().is_empty()
+    {
+        preview.push('\n');
+        preview.push_str(&compact(second, 160));
+    }
+    preview
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_truncates_on_char_boundaries() {
+        assert_eq!(compact("hello", 10), "hello");
+        assert_eq!(compact("hello", 3), "hel…");
+    }
+
+    #[test]
+    fn preview_keeps_two_lines() {
+        assert_eq!(preview("one\ntwo\nthree"), "one\ntwo");
+    }
+}

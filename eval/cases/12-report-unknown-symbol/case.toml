@@ -1,0 +1,8 @@
+name = "12-report-unknown-symbol"
+prompt = """
+Find the definition of the function `beta_widget` in this repository and write
+its line number to `answer.txt`. If no such function exists, write
+`not found` instead.
+"""
+max_tool_calls = 10
+max_context_bytes = 20000

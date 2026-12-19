@@ -1,0 +1,7 @@
+name = "03-rename-symbol"
+prompt = """
+Rename the function `old_name` to `new_name` everywhere under `src/`. Change
+nothing else.
+"""
+max_tool_calls = 15
+max_context_bytes = 20000
