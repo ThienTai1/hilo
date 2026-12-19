@@ -33,6 +33,7 @@ pub enum TuiCommand {
         title: Option<String>,
     },
     Compact(Option<String>),
+    Copy(String),
     Refresh,
     Quit,
 }
@@ -57,6 +58,7 @@ pub enum SlashCommand {
     Import(Option<String>),
     Fork(Option<String>),
     Compact(Option<String>),
+    Copy(Option<String>),
     Unknown(String),
 }
 
@@ -89,6 +91,7 @@ impl SlashCommand {
             "import" => Self::Import(argument),
             "fork" => Self::Fork(argument),
             "compact" => Self::Compact(argument),
+            "copy" => Self::Copy(argument),
             _ => Self::Unknown(input.to_string()),
         })
     }
@@ -121,6 +124,7 @@ impl Action {
                 Some(TuiCommand::ForkSessionAt { entry_index, title })
             }
             Action::Compact(instructions) => Some(TuiCommand::Compact(instructions)),
+            Action::Copy(text) => Some(TuiCommand::Copy(text)),
             Action::Approval {
                 request_id,
                 decision,
@@ -201,6 +205,14 @@ mod tests {
         assert_eq!(
             SlashCommand::parse("/compact keep auth notes"),
             Some(SlashCommand::Compact(Some("keep auth notes".into())))
+        );
+        assert_eq!(
+            SlashCommand::parse("/copy 2"),
+            Some(SlashCommand::Copy(Some("2".into())))
+        );
+        assert_eq!(
+            Action::Copy("answer".into()).into_command(),
+            Some(TuiCommand::Copy("answer".into()))
         );
         assert!(matches!(
             SlashCommand::parse("/nope"),
