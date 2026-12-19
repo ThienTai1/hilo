@@ -11,6 +11,9 @@ use ratatui::{
     text::{Line, Span},
 };
 
+const USER_MESSAGE_BACKGROUND: Color = Color::Rgb(20, 45, 85);
+const REASONING_BACKGROUND: Color = Color::Rgb(60, 60, 64);
+
 /// Visual row range occupied by one transcript entry in content coordinates
 /// (before viewport scrolling).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +184,11 @@ pub(crate) fn transcript(f: &mut Frame, area: Rect, state: &TuiState) -> Transcr
     layout
 }
 
+fn pad_to_width(text: String, width: usize) -> String {
+    let padding = width.saturating_sub(text.chars().count());
+    format!("{text}{}", " ".repeat(padding))
+}
+
 fn append_entry(
     lines: &mut Vec<Line<'static>>,
     entry: &TranscriptEntry,
@@ -202,18 +210,20 @@ fn append_entry(
     if entry.speaker == Speaker::Reasoning {
         let (summary, detail) = entry.text.split_once('\n').unwrap_or((&entry.text, ""));
         let marker = if entry.expanded { "▾" } else { "▸" };
-        lines.push(Line::from(vec![
-            Span::styled(format!(" {marker} "), Style::default().fg(color)),
-            Span::styled(
-                summary.to_owned(),
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            ),
-        ]));
+        let header = pad_to_width(format!(" {marker} {summary}"), width);
+        lines.push(Line::from(Span::styled(
+            header,
+            Style::default()
+                .fg(Color::White)
+                .bg(REASONING_BACKGROUND)
+                .add_modifier(Modifier::BOLD),
+        )));
         if entry.expanded && !detail.is_empty() {
             lines.extend(detail.lines().map(|line| {
+                let row = pad_to_width(format!("    {line}"), width);
                 Line::from(Span::styled(
-                    format!("    {line}"),
-                    Style::default().fg(theme::body()),
+                    row,
+                    Style::default().fg(Color::White).bg(REASONING_BACKGROUND),
                 ))
             }));
         }
@@ -228,14 +238,12 @@ fn append_entry(
         if entry.speaker == Speaker::Assistant {
             lines.extend(markdown::render(text, Style::default().fg(theme::body())));
         } else if entry.speaker == Speaker::User {
-            let content = format!(" {text} ");
-            let padded = format!(
-                "{content}{}",
-                " ".repeat(width.saturating_sub(content.chars().count()))
-            );
+            let padded = pad_to_width(format!(" {text} "), width);
             lines.push(Line::from(Span::styled(
                 padded,
-                Style::default().fg(Color::White).bg(Color::Rgb(45, 55, 64)),
+                Style::default()
+                    .fg(Color::White)
+                    .bg(USER_MESSAGE_BACKGROUND),
             )));
         } else {
             lines.push(Line::from(vec![
@@ -355,5 +363,32 @@ mod tests {
         let scrolled_to_top = layout(&state, short);
         assert_eq!(scrolled_to_top.offset, 0);
         assert_eq!(scrolled_to_top.entry_at(5, short.y), Some(0));
+    }
+
+    #[test]
+    fn user_and_reasoning_cards_use_background_colors() {
+        let mut state = state();
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::User, "question"));
+        let mut reasoning = TranscriptEntry::new(Speaker::Reasoning, "plan\ndetails");
+        reasoning.expanded = true;
+        state.entries.push(reasoning);
+
+        let composed = compose(&state, 40);
+        let user = &composed.lines[0].spans[0];
+        assert_eq!(user.style.bg, Some(USER_MESSAGE_BACKGROUND));
+        assert_eq!(user.style.fg, Some(Color::White));
+
+        // Lines: user 0, separator 1, reasoning header 2, detail 3.
+        let reasoning_header = &composed.lines[2].spans[0];
+        assert_eq!(reasoning_header.style.bg, Some(REASONING_BACKGROUND));
+        assert_eq!(reasoning_header.style.fg, Some(Color::White));
+        assert_eq!(reasoning_header.content.chars().count(), 40);
+
+        let reasoning_detail = &composed.lines[3].spans[0];
+        assert_eq!(reasoning_detail.style.bg, Some(REASONING_BACKGROUND));
+        assert_eq!(reasoning_detail.style.fg, Some(Color::White));
+        assert_eq!(reasoning_detail.content.chars().count(), 40);
     }
 }
