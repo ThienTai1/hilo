@@ -1,0 +1,233 @@
+# Configuration guide
+
+Hilo is local-first. Each installation has its own configuration and session
+data; remote inference is supported by configuring remote base URLs.
+
+## Location
+
+Default config path (platform-aware, via the `dirs` crate):
+
+- Linux: `~/.config/hilo/config.toml`
+- macOS: `~/Library/Application Support/hilo/config.toml`
+
+Override with:
+
+```bash
+hilo --config ./config.toml
+```
+
+A full example is in [`config.example.toml`](../../config.example.toml).
+
+## Structure
+
+```toml
+default_endpoint = "ollama"
+
+[settings]
+theme = "dark"                # "dark", "light", "high_contrast"
+show_reasoning = false
+show_context_usage = true
+auto_scroll = true
+
+[runtime]
+max_tool_iterations = 20
+max_turn_secs = 300
+tool_timeout_secs = 60
+max_tool_output_bytes = 100000
+read_limit_lines = 400
+approval_timeout_secs = 300
+tool_mode = "direct"          # or "code"
+program_timeout_secs = 120
+program_max_tool_calls = 64
+program_max_output_bytes = 20000
+
+[permissions]
+allow_repo_reads = true
+allow_repo_writes = true
+allow_outside_repo = false
+auto_approve_shell = false
+auto_approve_destructive = false
+
+[storage]
+# sessions_dir = "/absolute/path/to/sessions"
+
+[[endpoints]]
+name = "ollama"
+provider = "ollama"
+base_url = "http://localhost:11434"
+model = "qwen2.5"
+timeout_secs = 60
+max_tokens = 4096
+# thinking = true   # enable for reasoning models
+
+[[endpoints]]
+name = "openai"
+provider = "openai"
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+api_key_env = "OPENAI_API_KEY"
+
+[[endpoints]]
+name = "openrouter"
+provider = "openrouter"
+# base_url defaults to https://openrouter.ai/api/v1
+model = "anthropic/claude-sonnet-4"
+api_key_env = "OPENROUTER_API_KEY"
+
+# Other protocols: anthropic, openai-codex, google, github-copilot.
+# Credentials are easiest via `hilo auth login <provider>` (see Authentication).
+```
+
+## Editing from the TUI
+
+The TUI's `/settings` screen edits display preferences (`theme`,
+`show_reasoning`, `show_context_usage`, `auto_scroll`), `runtime.tool_mode`
+(`direct` or `code`), runtime limits (both turn/tool and code-mode budgets),
+permission flags, and the active endpoint's `thinking` flag. Saving validates first and writes the TOML file atomically to
+the path shown in the pane: the explicit `--config` file when one was passed,
+otherwise the platform default (`~/.config/hilo/config.toml` on Linux/macOS). `/model <endpoint>` switches the
+current session's endpoint without changing `default_endpoint`; `/model` with
+no argument opens a picker of models fetched from the active endpoint and
+updates only the session's model. Logging in from the TUI refreshes that model
+list when the active endpoint uses the same provider.
+
+Each model/endpoint selection is also remembered in a sibling
+`<config-name>.state.json` file (for example `config.state.json` next to
+`config.toml`). New sessions and the next launch reuse that last endpoint and
+model, so the configured default is only the fallback when no previous choice
+exists or the endpoint was removed from config. Settings saved from `/settings`
+persist in `config.toml` and are reloaded on startup.
+
+## Endpoint fields
+
+| Field | Meaning |
+|-------|---------|
+| `name` | Unique endpoint name used by `--endpoint` and sessions |
+| `provider` | `ollama`, `openai`, `openrouter`, `anthropic`, `openai-codex`, `google`, or `github-copilot` (protocol compatibility mode; aliases `codex`/`chatgpt`, `gemini`, `copilot` are accepted) |
+| `base_url` | API root; optional because each provider has a default (`http://localhost:11434`, `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.anthropic.com`, `https://chatgpt.com/backend-api`, `https://generativelanguage.googleapis.com`, Copilot proxy endpoint). For custom OpenAI-compatible servers include `/v1` |
+| `model` | Model identifier |
+| `api_key_env` | Optional env var holding the credential; checked before provider default env vars and `auth.json` |
+| `timeout_secs` | Request timeout |
+| `max_tokens` | Output cap for provider requests |
+| `thinking` | Request/display model reasoning (see below); defaults to `false` |
+| `context_window` | Optional model context-window size override; the TUI header shows `percentage/window`, e.g. `0.0%/131k`. Ollama models are detected automatically from `model_info` |
+
+### Thinking mode
+
+`thinking = true` turns on three things:
+
+1. Ollama requests include `think: true`.
+2. Streamed reasoning (`message.thinking` for Ollama, `reasoning_content` for
+   OpenAI-compatible servers, `reasoning` for OpenRouter) is surfaced
+   separately from the answer.
+3. The system prompt adds step-by-step guidance that asks the model to keep
+   private chain-of-thought out of the final answer.
+
+Reasoning is persisted as a display-only `reasoning` entry. It is shown dimmed
+in the CLI and as `think:` in the TUI, but it is never sent back to the model as
+assistant content.
+
+### Tool mode
+
+`tool_mode = "direct"` (the default) advertises every tool and executes one call
+per model turn. `tool_mode = "code"`, or the `--code-mode` flag, advertises a
+single `execute` tool instead: the model writes a Rhai script that calls the
+other tools as functions, so loops and filtering happen outside the context
+window. Only the script's printed lines and return value come back.
+
+Nested calls go through the same permission layer and may prompt for approval
+while the script is paused. The script itself has no filesystem, network, or
+clock access. Budgets:
+
+| Key | Meaning |
+|-----|---------|
+| `program_timeout_secs` | Wall-clock budget per script, excluding tool time |
+| `program_max_tool_calls` | Maximum tool calls one script may make |
+| `program_max_output_bytes` | Cap on the text a script returns to the model |
+
+See [ADR 0008](../adr/0008-code-mode.md) for the design and trade-offs.
+
+## Authentication
+
+Provider credentials are stored outside `config.toml` in a Pi-compatible
+`auth.json`:
+
+```bash
+hilo auth login [provider]
+hilo auth logout [provider]
+hilo auth status [provider]
+```
+
+- Default path: `~/.config/hilo/auth.json`; override with `HILO_AUTH_FILE`.
+- File mode is `0600` on Unix; writes are atomic.
+- The same commands are available in-session as `/login [provider]` and
+  `/logout [provider]` in the CLI and TUI.
+- Credential resolution per request: endpoint `api_key_env` -> provider default
+  env var -> stored credential. Default env vars are `ANTHROPIC_OAUTH_TOKEN` /
+  `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` / `GOOGLE_API_KEY`,
+  `COPILOT_GITHUB_TOKEN`, and `OPENROUTER_API_KEY`.
+- OAuth tokens refresh automatically within five minutes of expiry under a
+  process-wide lock.
+- Google AI Ultra login requires `HILO_GOOGLE_CLIENT_ID` and
+  `HILO_GOOGLE_CLIENT_SECRET` (falling back to `GOOGLE_CLIENT_ID` /
+  `GOOGLE_CLIENT_SECRET`).
+
+See [providers.md](./providers.md) and [ADR 0009](../adr/0009-provider-auth.md).
+
+## Environment overrides
+
+Hilo reads `.env` when present and applies these environment overrides:
+
+- `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECS`
+- `OLLAMA_THINK` (`true`/`1`/`yes`/`on`) to enable reasoning
+- `HILO_DEFAULT_ENDPOINT`
+- `HILO_AUTH_FILE` for the credential store path
+- `HILO_GOOGLE_CLIENT_ID`, `HILO_GOOGLE_CLIENT_SECRET` for Google AI Ultra login
+- Provider credential env vars listed under Authentication
+
+If no config exists and no environment variables are set, Hilo creates a default
+`ollama` endpoint at `http://localhost:11434` with model `qwen2.5`.
+
+## Secrets
+
+- Never commit `.env`, `auth.json`, or credentials.
+- Prefer `hilo auth login` or `api_key_env` references; inline keys are not part
+  of the config schema.
+- `auth.json` is written with mode `0600`, but it is plain text on disk (no OS
+  keychain). Protect it like any other credential file.
+- Hilo never logs API keys or authorization headers.
+
+## Session data
+
+The sessions directory defaults to the platform data directory:
+
+- Linux: `~/.local/share/hilo/sessions`
+- macOS: `~/Library/Application Support/hilo/sessions`
+
+Override with `storage.sessions_dir`.
+
+Each session has `<id>.json` metadata (project, endpoint, model, title, and
+timestamps) and an append-only `<id>.jsonl` log of entries. From the CLI:
+
+```bash
+hilo session list
+hilo session rename <id> [title]
+hilo session export <id> [path]
+hilo session import <archive.json>
+hilo session delete <id>
+hilo session fork <id> [title]
+hilo session fork <id> --at <message-number> [title]
+hilo session compact <id> [instructions]
+```
+
+Interactive clients also support `/sessions`, `/resume`, `/rename`, `/export`,
+`/import`, `/fork [title]` (fork at the latest message),
+`/fork --at <message-number> [title]` (fork through a specific 1-based entry),
+and `/compact [instructions]` (append a summary note and stop replaying older
+history without deleting it from disk).
+In the TUI, `/fork` opens a scrollable message picker; if the chosen message is
+an assistant tool-call entry, its matching tool results are included so the
+forked history remains valid. An exported archive is a versioned JSON document
+containing the session metadata and entries. Import always creates a new
+session id bound to the current project (entry ids and parent links are
+remapped), so importing never overwrites existing history.
