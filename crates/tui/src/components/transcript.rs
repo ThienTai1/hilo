@@ -11,37 +11,84 @@ use ratatui::{
     text::{Line, Span},
 };
 
-pub(crate) fn transcript(f: &mut Frame, area: Rect, state: &TuiState) {
+/// Visual row range occupied by one transcript entry in content coordinates
+/// (before viewport scrolling).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EntryRegion {
+    pub entry_index: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Last rendered transcript geometry, used to map mouse coordinates to the
+/// entry actually drawn under the pointer instead of assuming one row per
+/// entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TranscriptLayout {
+    pub area: Rect,
+    pub offset: usize,
+    pub regions: Vec<EntryRegion>,
+}
+
+impl TranscriptLayout {
+    /// Resolve a terminal cell to the transcript entry occupying that cell.
+    pub(crate) fn entry_at(&self, column: u16, row: u16) -> Option<usize> {
+        let content_width = self.area.width.saturating_sub(1);
+        if column < self.area.x
+            || column >= self.area.x.saturating_add(content_width)
+            || row < self.area.y
+            || row >= self.area.y.saturating_add(self.area.height)
+        {
+            return None;
+        }
+        let visual_row = self.offset.checked_add((row - self.area.y) as usize)?;
+        self.regions
+            .iter()
+            .find(|region| visual_row >= region.start && visual_row < region.end)
+            .map(|region| region.entry_index)
+    }
+}
+
+struct Composed {
+    lines: Vec<Line<'static>>,
+    owners: Vec<Option<usize>>,
+}
+
+fn compose(state: &TuiState, width: u16) -> Composed {
     let mut lines = Vec::new();
+    let mut owners: Vec<Option<usize>> = Vec::new();
     for (index, entry) in state.entries.iter().enumerate() {
         if index > 0 {
             lines.push(Line::from(""));
+            owners.push(None);
         }
-        append_entry(
-            &mut lines,
-            entry,
-            state.tick,
-            area.width.saturating_sub(1) as usize,
-        );
+        let start = lines.len();
+        append_entry(&mut lines, entry, state.tick, width as usize);
+        let produced = lines.len() - start;
+        owners.extend(std::iter::repeat_n(Some(index), produced));
     }
     if state.show_reasoning && !state.reasoning.is_empty() {
+        let start = lines.len();
         append_entry(
             &mut lines,
             &TranscriptEntry::new(Speaker::Reasoning, state.reasoning.clone()),
             state.tick,
-            area.width.saturating_sub(1) as usize,
+            width as usize,
         );
+        owners.extend(std::iter::repeat_n(None, lines.len() - start));
     }
     if !state.streaming.is_empty() {
+        let start = lines.len();
         append_entry(
             &mut lines,
             &TranscriptEntry::new(Speaker::Assistant, state.streaming.clone()),
             state.tick,
-            area.width.saturating_sub(1) as usize,
+            width as usize,
         );
+        owners.extend(std::iter::repeat_n(None, lines.len() - start));
     }
     if lines.is_empty() {
-        lines.extend([
+        let placeholder = [
             Line::from(""),
             Line::from(Span::styled(
                 " Ask about this project, make a change, or run a check.",
@@ -52,12 +99,15 @@ pub(crate) fn transcript(f: &mut Frame, area: Rect, state: &TuiState) {
                 "[Context]",
                 Style::default().fg(theme::warning()),
             )),
-        ]);
+        ];
+        lines.extend(placeholder);
+        owners.extend(std::iter::repeat_n(None, 4));
         if state.context_files.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  No project instruction files loaded",
                 Style::default().fg(theme::muted()),
             )));
+            owners.push(None);
         } else {
             lines.extend(state.context_files.iter().map(|file| {
                 Line::from(Span::styled(
@@ -65,9 +115,70 @@ pub(crate) fn transcript(f: &mut Frame, area: Rect, state: &TuiState) {
                     Style::default().fg(theme::muted()),
                 ))
             }));
+            owners.extend(std::iter::repeat_n(None, state.context_files.len()));
         }
     }
-    scrollable::render(f, area, lines, state.scroll_from_bottom);
+    Composed { lines, owners }
+}
+
+fn layout_composed(
+    composed: &Composed,
+    area: Rect,
+    from_bottom: usize,
+) -> (TranscriptLayout, scrollable::Viewport) {
+    let width = area.width.saturating_sub(1);
+    let mut regions = Vec::new();
+    let mut current: Option<EntryRegion> = None;
+    let mut total = 0usize;
+    for (line, owner) in composed.lines.iter().zip(composed.owners.iter().copied()) {
+        let height = scrollable::line_height(line, width);
+        match owner {
+            Some(entry_index) => match &mut current {
+                Some(region) if region.entry_index == entry_index => region.end += height,
+                _ => {
+                    if let Some(region) = current.take() {
+                        regions.push(region);
+                    }
+                    current = Some(EntryRegion {
+                        entry_index,
+                        start: total,
+                        end: total + height,
+                    });
+                }
+            },
+            None => {
+                if let Some(region) = current.take() {
+                    regions.push(region);
+                }
+            }
+        }
+        total += height;
+    }
+    if let Some(region) = current.take() {
+        regions.push(region);
+    }
+    let max_scroll = total.saturating_sub(area.height as usize);
+    let offset = max_scroll.saturating_sub(from_bottom);
+    let viewport = scrollable::Viewport { total, offset };
+    let layout = TranscriptLayout {
+        area,
+        offset,
+        regions,
+    };
+    (layout, viewport)
+}
+
+#[cfg(test)]
+pub(crate) fn layout(state: &TuiState, area: Rect) -> TranscriptLayout {
+    let composed = compose(state, area.width.saturating_sub(1));
+    layout_composed(&composed, area, state.scroll_from_bottom).0
+}
+
+pub(crate) fn transcript(f: &mut Frame, area: Rect, state: &TuiState) -> TranscriptLayout {
+    let composed = compose(state, area.width.saturating_sub(1));
+    let (layout, viewport) = layout_composed(&composed, area, state.scroll_from_bottom);
+    scrollable::render(f, area, composed.lines, viewport);
+    layout
 }
 
 fn append_entry(
@@ -135,5 +246,114 @@ fn append_entry(
                 Span::styled(text.to_owned(), Style::default().fg(Color::White)),
             ]));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use ratatui::layout::Rect;
+    use std::path::PathBuf;
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    #[test]
+    fn click_maps_to_the_entry_drawn_under_the_pointer() {
+        let mut state = state();
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::User, "question"));
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::Tool, "bash\necho hi"));
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::Reasoning, "plan\ndetails"));
+        let area = Rect::new(0, 2, 80, 20);
+        let layout = layout(&state, area);
+        // Rows: user 0, separator 1, tool 2, separator 3, reasoning 4.
+        assert_eq!(layout.entry_at(5, area.y), Some(0));
+        assert_eq!(layout.entry_at(5, area.y + 1), None);
+        assert_eq!(layout.entry_at(5, area.y + 2), Some(1));
+        assert_eq!(layout.entry_at(5, area.y + 3), None);
+        assert_eq!(layout.entry_at(5, area.y + 4), Some(2));
+        // Outside the transcript area and on the scrollbar column.
+        assert_eq!(layout.entry_at(5, area.y - 1), None);
+        assert_eq!(layout.entry_at(area.x + area.width - 1, area.y + 2), None);
+    }
+
+    #[test]
+    fn expanding_a_card_shifts_the_hit_regions_below_it() {
+        let mut state = state();
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::User, "question"));
+        state.entries.push(TranscriptEntry::new(
+            Speaker::Tool,
+            "bash\nline one\nline two",
+        ));
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::Reasoning, "plan\ndetails"));
+        let area = Rect::new(0, 2, 80, 20);
+
+        let collapsed = layout(&state, area);
+        assert_eq!(collapsed.entry_at(5, area.y + 4), Some(2));
+
+        state.entries[1].expanded = true;
+        let expanded = layout(&state, area);
+        assert_eq!(expanded.entry_at(5, area.y + 2), Some(1));
+        assert_eq!(expanded.entry_at(5, area.y + 3), Some(1));
+        assert_eq!(expanded.entry_at(5, area.y + 4), Some(1));
+        assert_eq!(expanded.entry_at(5, area.y + 6), Some(2));
+    }
+
+    #[test]
+    fn wrapped_and_scrolled_content_maps_to_the_visible_entry() {
+        let mut state = state();
+        state.entries.push(TranscriptEntry::new(
+            Speaker::User,
+            "this is a long question that wraps across several lines",
+        ));
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::Tool, "bash\necho hi"));
+        let tall = Rect::new(0, 2, 20, 20);
+        let top = layout(&state, tall);
+        let tool = top
+            .regions
+            .iter()
+            .find(|region| region.entry_index == 1)
+            .unwrap();
+        assert!(
+            tool.start > 2,
+            "the wrapped user line should span multiple rows"
+        );
+        assert_eq!(top.entry_at(5, tall.y + tool.start as u16), Some(1));
+
+        let short = Rect::new(0, 2, 20, 4);
+        let bottom = layout(&state, short);
+        assert!(bottom.offset > 0);
+        let visible = bottom
+            .regions
+            .iter()
+            .find(|region| {
+                region.end > bottom.offset && region.start < bottom.offset + short.height as usize
+            })
+            .unwrap();
+        let screen_row = (visible.start.max(bottom.offset) - bottom.offset) as u16 + short.y;
+        assert_eq!(bottom.entry_at(5, screen_row), Some(visible.entry_index));
+
+        state.scroll_from_bottom = 100;
+        let scrolled_to_top = layout(&state, short);
+        assert_eq!(scrolled_to_top.offset, 0);
+        assert_eq!(scrolled_to_top.entry_at(5, short.y), Some(0));
     }
 }

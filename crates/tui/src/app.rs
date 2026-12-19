@@ -173,9 +173,12 @@ async fn run_loop(
 
     let mut task: Option<tokio::task::JoinHandle<()>> = None;
     let mut cancellation: Option<Cancellation> = None;
+    let mut transcript_layout = None;
 
     loop {
-        terminal.draw(|frame| render::draw(frame, &state))?;
+        terminal.draw(|frame| {
+            transcript_layout = Some(render::draw(frame, &state));
+        })?;
 
         tokio::select! {
             _ = ticker.tick() => {
@@ -226,11 +229,14 @@ async fn run_loop(
                         crossterm::event::MouseEventKind::ScrollDown => state.scroll_transcript(false, 3),
                         _ => {}
                     }
-                    if mouse.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) {
-                        let index = mouse.row.saturating_sub(2) as usize;
-                        if let Some(entry) = state.entries.get_mut(index)
-                            && matches!(entry.speaker, state::Speaker::Reasoning | state::Speaker::Tool)
-                        { entry.expanded = !entry.expanded; }
+                    if mouse.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                        && let Some(index) = transcript_layout
+                            .as_ref()
+                            .and_then(|layout| layout.entry_at(mouse.column, mouse.row))
+                        && let Some(entry) = state.entries.get_mut(index)
+                        && matches!(entry.speaker, state::Speaker::Reasoning | state::Speaker::Tool)
+                    {
+                        entry.expanded = !entry.expanded;
                     }
                 }
                 if let CrosstermEvent::Key(key) = event
