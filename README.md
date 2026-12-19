@@ -449,6 +449,7 @@ hilo/
 ├── tests/                 # integration tests (mock provider, temp dirs)
 └── docs/
     ├── architecture/overview.md
+    ├── architecture/agent-loop.md
     ├── guides/configuration.md
     ├── guides/providers.md
     ├── guides/tools-and-permissions.md
@@ -496,7 +497,10 @@ Following the PRD phases:
 6. **Polish** — compaction, cancellation UX, richer TUI, optional sandbox
 
 See [`docs/architecture/overview.md`](./docs/architecture/overview.md) for the
-design and boundary rules.
+design and boundary rules, and
+[`docs/architecture/agent-loop.md`](./docs/architecture/agent-loop.md) for how
+a turn, its model requests, tool calls, cancellation, and compaction actually
+run.
 
 ## License
 

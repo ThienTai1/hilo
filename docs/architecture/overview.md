@@ -88,7 +88,11 @@ Both interfaces are clients of `App` and `AgentUi`:
 
 ## The agent loop
 
-For each user turn:
+For the full walkthrough of the current implementation—including context
+replay, tool approval, cancellation, limits, Code Mode, and compaction—see
+[the agent loop guide](./agent-loop.md).
+
+In short, for each user turn:
 
 1. Append the user message to the session.
 2. Build messages from the system prompt, project instructions, and history.
