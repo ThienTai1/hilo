@@ -106,16 +106,17 @@ const SIGNATURES: &[(&str, &str, &str)] = &[
         "edit(path, old, new)",
         "replace an exact string in a file",
     ),
-    ("ls", "ls() / ls(path)", "list a directory"),
-    (
-        "grep",
-        "grep(pattern) / grep(pattern, path)",
-        "search file contents",
-    ),
-    ("find", "find(glob)", "find files by path glob"),
     ("bash", "bash(command)", "run a shell command"),
-    ("git_status", "git_status()", "show working tree status"),
-    ("git_diff", "git_diff()", "show the unstaged diff"),
+    (
+        "web_search",
+        "web_search(query) / web_search(query, max_results)",
+        "search the public web",
+    ),
+    (
+        "web_fetch",
+        "web_fetch(url) / web_fetch(url, format)",
+        "fetch a URL as markdown, text, or html",
+    ),
 ];
 
 /// Budgets for one script run.
@@ -343,7 +344,7 @@ fn register_tools(engine: &mut Engine, bridge: &Bridge, tools: &[&'static str]) 
 
     let known: Vec<String> = tools.iter().map(|name| name.to_string()).collect();
 
-    // Universal form: `tool("grep", #{ pattern: "TODO", include: "*.rs" })`.
+    // Universal form: `tool("web_search", #{ query: "rust async" })`.
     // Not named `call`: Rhai reserves that for function pointers.
     {
         let bridge = bridge.clone();
@@ -403,37 +404,40 @@ fn register_tools(engine: &mut Engine, bridge: &Bridge, tools: &[&'static str]) 
         },
     );
     let b = bridge.clone();
-    engine.register_fn("ls", move || b.call("ls", json!({})));
-    let b = bridge.clone();
-    engine.register_fn("ls", move |path: ImmutableString| {
-        b.call("ls", json!({ "path": path.to_string() }))
-    });
-    let b = bridge.clone();
-    engine.register_fn("grep", move |pattern: ImmutableString| {
-        b.call("grep", json!({ "pattern": pattern.to_string() }))
-    });
-    let b = bridge.clone();
-    engine.register_fn(
-        "grep",
-        move |pattern: ImmutableString, path: ImmutableString| {
-            b.call(
-                "grep",
-                json!({ "pattern": pattern.to_string(), "path": path.to_string() }),
-            )
-        },
-    );
-    let b = bridge.clone();
-    engine.register_fn("find", move |pattern: ImmutableString| {
-        b.call("find", json!({ "pattern": pattern.to_string() }))
-    });
-    let b = bridge.clone();
     engine.register_fn("bash", move |command: ImmutableString| {
         b.call("bash", json!({ "command": command.to_string() }))
     });
     let b = bridge.clone();
-    engine.register_fn("git_status", move || b.call("git_status", json!({})));
+    engine.register_fn("web_search", move |query: ImmutableString| {
+        b.call("web_search", json!({ "query": query.to_string() }))
+    });
     let b = bridge.clone();
-    engine.register_fn("git_diff", move || b.call("git_diff", json!({})));
+    engine.register_fn(
+        "web_search",
+        move |query: ImmutableString, max_results: i64| {
+            b.call(
+                "web_search",
+                json!({
+                    "query": query.to_string(),
+                    "max_results": max_results.max(1) as u64,
+                }),
+            )
+        },
+    );
+    let b = bridge.clone();
+    engine.register_fn("web_fetch", move |url: ImmutableString| {
+        b.call("web_fetch", json!({ "url": url.to_string() }))
+    });
+    let b = bridge.clone();
+    engine.register_fn(
+        "web_fetch",
+        move |url: ImmutableString, format: ImmutableString| {
+            b.call(
+                "web_fetch",
+                json!({ "url": url.to_string(), "format": format.to_string() }),
+            )
+        },
+    );
 }
 
 /// The script-side bridge to Agent Core. Every call blocks the interpreter

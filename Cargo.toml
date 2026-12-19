@@ -20,7 +20,6 @@ crossterm = "0.29.0"
 dirs = "6"
 dotenvy = "0.15"
 futures-util = "0.3"
-glob = "0.3"
 p256 = { version = "0.13", features = ["ecdsa"] }
 ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
 ratatui-textarea = "0.9.5"

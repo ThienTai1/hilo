@@ -45,7 +45,7 @@ Agent core
 | Provider contract | `src/provider/types.rs` | `Provider`, requests, stream events, model listing |
 | Adapters | `src/provider/{ollama,openai,openrouter,anthropic,openai_codex,google,github_copilot}.rs` | Protocol, auth headers, streaming, model lists |
 | Tool registry | `src/tools/registry.rs` | Enabled tools and their schemas |
-| Built-in tools | `src/tools/*.rs` | File, search, shell, Git capabilities |
+| Built-in tools | `src/tools/*.rs` | File, shell, and web capabilities |
 | Permission layer | `src/permission/policy.rs` | Allow/ask decisions plus session grants |
 | Project info | `src/project/mod.rs` | Read-only project name, Git branch/worktree |
 | Code Mode | `src/program/mod.rs` | Sandboxed script interpreter and its tool bridge |

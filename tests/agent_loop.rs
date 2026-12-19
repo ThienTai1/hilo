@@ -443,8 +443,8 @@ async fn stops_at_iteration_limit() {
     let (dir, store, mut session) = setup();
     let provider = Arc::new(MockProvider::new(vec![response_with_tool(ToolCall {
         id: "call_1".to_string(),
-        name: "ls".to_string(),
-        arguments: json!({}),
+        name: "read".to_string(),
+        arguments: json!({ "path": "missing.txt" }),
     })]));
     let runtime = RuntimeConfig {
         max_tool_iterations: 1,
@@ -566,7 +566,7 @@ async fn code_mode_advertises_one_documented_execute_tool() {
     let request = provider.requests.lock().unwrap()[0].clone();
     let description = &request.tools[0].description;
     assert!(description.contains("read(path)"));
-    assert!(description.contains("git_diff()"));
+    assert!(description.contains("web_fetch(url)"));
 }
 
 #[tokio::test]

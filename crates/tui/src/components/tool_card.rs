@@ -96,23 +96,31 @@ fn summarize_tool(text: &str) -> String {
     let Some((name, args)) = text.split_once("  ") else {
         return text.into();
     };
-    let path = serde_json::from_str::<serde_json::Value>(args)
+    match name {
+        "read" | "write" | "edit" => match tool_arg(args, "path") {
+            Some(path) => format!("{name} · {path}"),
+            None => format!("{name} · tool call"),
+        },
+        "bash" => "bash · run command".into(),
+        "web_search" => match tool_arg(args, "query") {
+            Some(query) => format!("web_search · {query}"),
+            None => "web_search · query".into(),
+        },
+        "web_fetch" => match tool_arg(args, "url") {
+            Some(url) => format!("web_fetch · {url}"),
+            None => "web_fetch · URL".into(),
+        },
+        _ => format!("{name} · tool call"),
+    }
+}
+
+fn tool_arg(args: &str, key: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(args)
         .ok()
         .and_then(|value| {
             value
-                .get("path")
+                .get(key)
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned)
-        });
-    match (name, path) {
-        ("read", Some(path)) => format!("read · {path}"),
-        ("write", Some(path)) => format!("write · {path}"),
-        ("edit", Some(path)) => format!("edit · {path}"),
-        ("delete", Some(path)) => format!("delete · {path}"),
-        ("bash", _) => "bash · run command".into(),
-        ("grep", _) => "grep · search files".into(),
-        ("find", _) => "find · locate files".into(),
-        ("ls", Some(path)) => format!("list · {path}"),
-        _ => format!("{name} · tool call"),
-    }
+        })
 }

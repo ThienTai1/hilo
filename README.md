@@ -32,8 +32,7 @@ single-agent tool loop are in place:
 - ✅ **Thinking/reasoning mode**: provider reasoning stream, Ollama `think`,
   prompt guidance, and a separate display channel
 - ✅ Agent loop with tool calling, iteration/time limits, and structured results
-- ✅ Built-in tools: `read`, `write`, `edit`, `ls`, `grep`, `find`, `bash`,
-  `git_status`, `git_diff`
+- ✅ Built-in tools: `read`, `write`, `edit`, `bash`, `web_search`, `web_fetch`
 - ✅ Central risk-based permission policy with interactive approval
 - ✅ **Code Mode** (`--code-mode` or `runtime.tool_mode = "code"`): one
   `execute` tool runs a Rhai script that calls the other tools as functions, so
@@ -334,19 +333,18 @@ as answers.
 | `read` | Read a file or bounded line range | read-only |
 | `write` | Create/overwrite a file in the repo | repository write |
 | `edit` | Replace an exact string in a file | repository write |
-| `ls` | List a directory | read-only |
-| `grep` | Regex search across files | read-only |
-| `find` | Find files by glob | read-only |
 | `bash` | Run a shell command | shell (asks) / destructive (asks) |
-| `git_status` | Inspect working tree status | read-only |
-| `git_diff` | Inspect current changes | read-only |
+| `web_search` | Search the public web (DuckDuckGo HTML results) | read-only |
+| `web_fetch` | Fetch an HTTP(S) URL; HTML becomes Markdown by default | read-only |
 
-File tools enforce repository scope (including symlink checks). `bash` runs with
-your OS permissions and is **not** sandboxed.
+File tools enforce repository scope (including symlink checks). Web tools only
+allow `http`/`https` URLs (no embedded credentials), cap the raw response before
+conversion, and truncate the returned output. `bash` runs with your OS
+permissions and is **not** sandboxed.
 
 Approval policy lives in one place (`src/permission/`):
 
-- Reads, searches, Git inspection, and repo-scoped writes: allowed
+- Repository reads/writes and web reads: allowed
 - `bash`: asks, unless `permissions.auto_approve_shell = true`
 - Destructive shell patterns: asks separately
 
@@ -357,9 +355,9 @@ single `execute` tool. The model writes a short [Rhai](https://rhai.rs) script
 and calls the tools as functions:
 
 ```rhai
-// How many TODO lines live under src/?
-let hits = grep("TODO", "src");
-let lines = hits.split("\n");
+// Search the web and inspect the returned lines.
+let results = web_search("rust async book");
+let lines = results.split("\n");
 print(`${lines.len()} result lines`);
 lines
 ```
