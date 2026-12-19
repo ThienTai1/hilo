@@ -228,6 +228,7 @@ settings screen persist to the config file and are loaded on restart.
 | `Esc` | Cancel the edit, or interrupt the running turn |
 | `Ctrl+C` | Interrupt the running turn; quit when idle |
 | `Ctrl+L` | Refresh the screen |
+| `Ctrl+Y` / `Ctrl+Shift+C` | Copy the latest assistant reply, or the focused tool/reasoning entry |
 | `Ctrl+T` | Toggle the separate reasoning view |
 | `Ctrl+D` | Quit when the input is empty; otherwise delete forward |
 | `y` / `Enter` | Allow an approval |
@@ -258,6 +259,7 @@ Commands are handled by the TUI and never sent to the model.
 | `/fork --at <n> [title]` | Fork through message `n` (1-based) |
 | `/clear` | Clear the transcript and activity panel (history on disk is kept) |
 | `/reasoning` | Toggle the reasoning view (same as `Ctrl+T`) |
+| `/copy [n]` | Copy the latest assistant reply, or transcript entry `n` (1-based), to the system clipboard |
 | `/quit` | Exit Hilo |
 
 `/fork` opens a scrollable picker of the session's persisted entries (user,

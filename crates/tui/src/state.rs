@@ -135,6 +135,7 @@ pub enum Action {
         title: Option<String>,
     },
     Compact(Option<String>),
+    Copy(String),
 }
 
 #[derive(Debug, Clone)]
@@ -848,6 +849,7 @@ impl TuiState {
             ("/import", "import a session archive"),
             ("/fork", "fork the current session"),
             ("/compact", "summarize active context"),
+            ("/copy", "copy latest reply to clipboard"),
             ("/clear", "clear transcript"),
             ("/reasoning", "toggle reasoning"),
             ("/quit", "exit Hilo"),
@@ -861,6 +863,56 @@ impl TuiState {
         })
         .collect()
     }
+    /// Latest assistant response: the in-flight stream when present, otherwise
+    /// the most recent completed assistant entry.
+    pub fn latest_assistant_text(&self) -> Option<String> {
+        if !self.streaming.trim().is_empty() {
+            return Some(self.streaming.clone());
+        }
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| entry.speaker == Speaker::Assistant && !entry.text.trim().is_empty())
+            .map(|entry| entry.text.clone())
+    }
+
+    /// Resolve `/copy [entry-number]`: no argument copies the latest assistant
+    /// reply; a 1-based number copies that visible transcript entry.
+    fn copy_command(&mut self, argument: Option<&str>) -> Action {
+        let argument = argument.map(str::trim).filter(|value| !value.is_empty());
+        match argument {
+            None | Some("last") => match self.latest_assistant_text() {
+                Some(text) => Action::Copy(text),
+                None => {
+                    self.status = "nothing to copy".into();
+                    Action::None
+                }
+            },
+            Some(raw) => match raw.parse::<usize>() {
+                Ok(number) if number > 0 => match self.entries.get(number - 1) {
+                    Some(entry) if !entry.text.trim().is_empty() => {
+                        Action::Copy(entry.text.clone())
+                    }
+                    Some(_) => {
+                        self.status = format!("entry {number} has no text to copy");
+                        Action::None
+                    }
+                    None => {
+                        self.status = format!(
+                            "entry {number} is out of range; transcript has {} entries",
+                            self.entries.len()
+                        );
+                        Action::None
+                    }
+                },
+                _ => {
+                    self.status = "usage: /copy [entry-number]".into();
+                    Action::None
+                }
+            },
+        }
+    }
+
     fn submit_or_command(&mut self) -> Action {
         let prompt = self.input.trim().to_string();
         if prompt.is_empty() {
@@ -921,6 +973,7 @@ impl TuiState {
                 }
                 "export" => return Action::ExportSession(argument.unwrap_or_default()),
                 "compact" => return Action::Compact(argument),
+                "copy" => return self.copy_command(argument.as_deref()),
                 "fork" => {
                     let Some(raw) = argument else {
                         return Action::OpenForkPicker;
@@ -1371,6 +1424,17 @@ impl TuiState {
                     .position(|i| *i == self.focused_entry)
                     .unwrap_or(0);
                 match k.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y')
+                        if k.modifiers.contains(KeyModifiers::CONTROL) =>
+                    {
+                        let text = self.entries[self.focused_entry].text.clone();
+                        if text.trim().is_empty() {
+                            self.status = "selected entry has no text".into();
+                            return Action::None;
+                        } else {
+                            return Action::Copy(text);
+                        }
+                    }
                     KeyCode::Up => self.focused_entry = rows[current.saturating_sub(1)],
                     KeyCode::Down => self.focused_entry = rows[(current + 1).min(rows.len() - 1)],
                     KeyCode::Enter | KeyCode::Char(' ') => {
@@ -1404,6 +1468,14 @@ impl TuiState {
             return Action::None;
         }
         if k.modifiers.contains(KeyModifiers::CONTROL) {
+            if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
+                return self.copy_command(None);
+            }
+            if k.modifiers.contains(KeyModifiers::SHIFT)
+                && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('C'))
+            {
+                return self.copy_command(None);
+            }
             if let Some(action) = crate::tui::keymap::global_action(k, self.running) {
                 return action;
             }
@@ -2080,6 +2152,52 @@ mod model_picker_tests {
                 .iter()
                 .any(|entry| entry.text.contains("nothing new"))
         );
+    }
+
+    #[test]
+    fn copy_command_copies_latest_reply_or_numbered_entry() {
+        let mut state = state();
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::User, "question"));
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::Assistant, "answer"));
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::Reasoning, "private"));
+
+        state.input = "/copy".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::Copy(text) if text == "answer"
+        ));
+
+        state.input = "/copy 1".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::Copy(text) if text == "question"
+        ));
+
+        state.input = "/copy 99".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert!(state.status.contains("out of range"));
+
+        state.input.clear();
+        let ctrl_y = state.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+        assert!(matches!(ctrl_y, Action::Copy(text) if text == "answer"));
+    }
+
+    #[test]
+    fn copy_in_transcript_focus_copies_the_focused_entry() {
+        let mut state = state();
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::Tool, "bash\necho hi"));
+        state.transcript_focus = true;
+        state.focused_entry = 0;
+        let key = state.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+        assert!(matches!(key, Action::Copy(text) if text == "bash\necho hi"));
     }
 
     #[test]
