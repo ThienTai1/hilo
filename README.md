@@ -48,22 +48,27 @@ extend without learning a framework first.
 
 - **Two terminal clients.** A line-based CLI and a full-screen
   [Ratatui](https://ratatui.rs) TUI share the same runtime and session format.
-- **Provider-agnostic.** Ollama, OpenAI-compatible servers, OpenRouter,
-  Anthropic, OpenAI Codex, Google Gemini, and GitHub Copilot adapters all
-  implement one streaming provider contract.
+- **Provider-agnostic.** Ollama (local or on other devices over the network),
+  OpenAI-compatible servers, OpenRouter, Anthropic, OpenAI Codex, Google
+  Gemini, and GitHub Copilot adapters all implement one streaming provider
+  contract.
 - **Pi-style authentication.** API keys and subscription OAuth flows
   (Claude Pro/Max, ChatGPT Plus/Pro, Google AI Ultra, GitHub Copilot,
   OpenRouter) are stored in a single `auth.json` file.
 - **Approval-first tools.** Every tool call passes through a central
   risk-based permission layer. File tools are restricted to the repository;
   destructive shell commands ask separately.
+- **Interactive choices and follow-up prompts.** The model can call `ask_user`
+  to present single- or multi-select questions in the TUI or CLI, optionally
+  accepting a custom/free-text answer or follow-up. The structured answers are
+  returned as a normal permission-checked tool result.
 - **Persistent local sessions.** Metadata and append-only JSONL history,
   rename, resume, fork, import/export, and manual context compaction.
 - **Reasoning-aware streaming.** Provider reasoning is kept on a separate
   display channel and never replayed as assistant text.
 - **Code Mode.** Optionally replace the tool list with one `execute` tool that
-  runs a Rhai script, keeping loops and intermediate output out of the model
-  context.
+  runs a sandboxed JavaScript script in an embedded QuickJS engine, keeping
+  loops and intermediate output out of the model context.
 - **Testable by default.** Unit and integration tests use a mock provider and
   temporary directories; the default suite never calls a live model.
 
@@ -130,6 +135,59 @@ cp config.example.toml config.toml
 hilo --config config.toml --tui
 ```
 
+### Use Ollama on another device
+
+Hilo can connect to Ollama servers running on other machines on your LAN or VPN.
+On the Ollama host, make `ollama serve` listen on a reachable interface (and
+allow TCP port `11434` through the firewall for trusted networks only):
+
+```bash
+OLLAMA_HOST=0.0.0.0:11434 ollama serve
+```
+
+From the machine running Hilo, verify the server is reachable and add it as a
+named endpoint:
+
+```bash
+curl http://192.168.1.50:11434/api/tags
+```
+
+```toml
+default_endpoint = "ollama"
+
+[[endpoints]]
+name = "ollama"
+provider = "ollama"
+base_url = "http://localhost:11434"
+model = "qwen2.5"
+
+[[endpoints]]
+name = "gpu-box"
+provider = "ollama"
+base_url = "http://192.168.1.50:11434"
+model = "qwen2.5"
+```
+
+Hostnames such as `http://gpu-box.local:11434`, IPv6 URLs such as
+`http://[fd00::10]:11434`, and bare Ollama addresses are accepted. A bare
+address such as `192.168.1.50`, `192.168.1.50:11434`, or `gpu-box.local`
+defaults to `http://` and port `11434` when no port is given.
+
+Select the server per launch with `hilo --endpoint gpu-box --tui`, or switch the
+current TUI session with `/model gpu-box`. `/model` (without an argument) lists
+models from the active server. You can also enter the server address directly
+in the TUI: run `/settings`, select **server URL / IP (endpoint)**, press
+`Enter`, type the IP/host/URL, press `Enter`, then `s` to save. This updates the
+active endpoint's `base_url` in `config.toml` and refreshes the provider. To use
+a TLS/authenticating reverse proxy in front of Ollama, set `base_url` to the
+proxy URL and add `api_key_env = "MY_TOKEN"` to the endpoint; Hilo sends its
+value as `Authorization: Bearer ...`.
+
+> **Security:** Ollama has no built-in user authentication. Only expose it on
+> trusted networks, bind it to a VPN/LAN interface, or put it behind an
+> authenticating TLS reverse proxy. Do not publish port `11434` to the public
+> internet.
+
 ---
 
 ## Configuration
@@ -179,7 +237,7 @@ Endpoint names are local labels; the provider decides the protocol.
 
 | Provider | Protocol | Authentication |
 |----------|----------|----------------|
-| `ollama` | Ollama `/api/chat`, `/api/tags`, `/api/show` | None (local or remote URL) |
+| `ollama` | Ollama `/api/chat`, `/api/tags`, `/api/show` | Optional bearer token via `api_key_env` for protected remote servers |
 | `openai` | OpenAI-compatible `/chat/completions` and `/models` | API key |
 | `openrouter` | OpenRouter (OpenAI-compatible with app headers) | API key or OAuth |
 | `anthropic` | Anthropic Messages API | API key or Claude Pro/Max OAuth |
@@ -277,8 +335,9 @@ hilo --code-mode                      # advertise the execute tool instead
 | `--list-sessions` | List sessions for this project, then exit |
 | `-v, --verbose` | Enable debug logging |
 
-Non-interactive runs cannot answer approval prompts, so operations that require
-approval are denied automatically and reported to the model.
+Non-interactive runs cannot answer approval or `ask_user` prompts, so operations
+that require approval are denied and questions are dismissed automatically and
+reported to the model.
 
 ### TUI keys
 
@@ -295,10 +354,16 @@ approval are denied automatically and reported to the model.
 | `y` / `Enter` | Allow an approval |
 | `a` | Always allow this tool and risk for the session |
 | `n` / `Esc` | Reject an approval |
+| `Up` / `Down` + `Enter` | Move through and choose an `ask_user` option |
+| `Space` | Toggle an option on a multi-select question |
+| `→` / `Tab` | Confirm a multi-select question |
+| `Enter` on "Other" | Type a custom answer or follow-up |
 
-The TUI renders streamed Markdown, separate reasoning, tool activity, and
-approval prompts. `edit` and `write` approval requests include a unified diff
-preview, and their tool cards expand automatically when the call finishes.
+The TUI renders streamed Markdown, separate reasoning, tool activity, approval
+prompts, and structured question modals. `edit` and `write` approval requests
+include a unified diff preview, and their tool cards expand automatically when
+the call finishes. `Esc` dismisses a question with no answers (returned to the
+model as an error result); `Ctrl+C` cancels the whole turn.
 
 ### TUI commands
 
@@ -313,7 +378,7 @@ names, and `/login `/`/logout ` filter provider IDs.
 | `/model <endpoint>` | Switch this session to another configured endpoint |
 | `/login [provider]` | Log in through an interactive prompt |
 | `/logout [provider]` | Remove a stored credential |
-| `/settings` | Edit runtime, permission, and display settings |
+| `/settings` | Edit runtime, permissions, display, and the active endpoint's server URL / IP |
 | `/new` | Start a new session |
 | `/sessions` | Open the saved-session picker |
 | `/resume [id]` | Restore by id/prefix, or open the picker |
@@ -329,9 +394,10 @@ names, and `/login `/`/logout ` filter provider IDs.
 | `/quit` | Exit Hilo |
 
 `/settings` is a scrollable editor for display preferences, tool mode, runtime
-limits, permission flags, and the active endpoint's `thinking` flag. Saving
-validates first, writes the TOML config atomically, and applies the new values
-to later turns.
+limits, permission flags, and the active endpoint's server URL / IP and
+`thinking` flag. Edit the server address to point Ollama at another device,
+then save; validation reports invalid URLs before writing the TOML config
+atomically, and the new values apply immediately to later turns.
 
 The interactive CLI supports a smaller command set: `/help`, `/session`,
 `/sessions`, `/new`, `/resume`, `/rename`, `/export`, `/import`, `/fork`,
@@ -374,16 +440,26 @@ configured default on every launch.
 
 ## Tools and permissions
 
-Hilo exposes six built-in tools in direct mode:
+MCP setup and manual tool activation are covered in
+[the MCP guide](docs/guides/mcp.md).
+
+Hilo exposes seven built-in tools in direct mode:
 
 | Tool | Purpose | Risk |
 |------|---------|------|
+| `ask_user` | Ask structured choice/follow-up questions and return the user's answers | Read-only |
 | `read` | Read a file or bounded line range | Read-only |
 | `write` | Create or overwrite a file in the repository | Repository write |
 | `edit` | Replace an exact string in a file | Repository write |
 | `bash` | Run a shell command | Shell or destructive |
 | `web_search` | Search the public web (DuckDuckGo HTML results) | Read-only |
 | `web_fetch` | Fetch an HTTP(S) URL, converting HTML to Markdown by default | Read-only |
+
+`ask_user` accepts up to five questions per call, each with 2–6 options and an
+optional custom/free-text answer. In the TUI it opens a modal; in the line CLI
+it prints numbered choices and reads selections from stdin. Question prompts are
+bounded by `approval_timeout_secs`; dismissing a prompt or timing out returns a
+recoverable error tool result rather than aborting the turn.
 
 File tools resolve paths inside the repository root and reject paths that
 escape it, including through symlinks. Web tools accept only `http`/`https`
@@ -416,31 +492,38 @@ for the full policy and instructions on adding a tool.
 
 Code Mode is an optional alternative to direct tool calling. Enable it with
 `--code-mode` or `runtime.tool_mode = "code"`. The model sees one `execute`
-tool instead of six, writes a short [Rhai](https://rhai.rs) script, and calls
-the built-in tools as functions:
+tool instead of the tool list, writes a short JavaScript (ES2020) script, and
+calls the built-in tools as functions. `ask_user` is available there too as
+`ask_user({ questions: [...] })`.
 
-```rhai
+```js
 // Search the web and inspect the result lines.
-let results = web_search("rust async book");
-let lines = results.split("\n");
-print(`${lines.len()} result lines`);
-lines
+const results = web_search("rust async book");
+const lines = results.split("\n");
+print(`${lines.length} result lines`);
+return lines;
 ```
 
-The loop, filtering, and joining happen inside the interpreter. Only printed
-output and the script's return value enter the model context, so intermediate
-tool payloads stop round-tripping through the context window.
+The loop, filtering, and joining happen inside the embedded QuickJS
+interpreter. Only printed output and the script's return value enter the model
+context, so intermediate tool payloads stop round-tripping through the context
+window.
 
 - Every nested call still passes through the permission layer and appears as its
   own tool call in the CLI and TUI. `bash` still asks.
 - `execute` is read-only: the script has no filesystem, network, or clock access
-  of its own. Its only effects are permission-checked tool calls.
+  of its own. `Date` is removed and no Node.js or QuickJS `std`/`os` modules are
+  loaded; its only effects are permission-checked tool calls.
 - Budgets are controlled by `program_timeout_secs`, `program_max_tool_calls`,
-  and `program_max_output_bytes`. Cancelling the turn stops the interpreter at
-  its next step.
-- Tool failures throw; use `try`/`catch` in the script to continue past them.
+  and `program_max_output_bytes`, plus a fixed 64 MiB QuickJS heap cap.
+  Cancelling the turn stops the interpreter at its next step.
+- Tool failures throw a JavaScript error; use `try`/`catch` in the script to
+  continue past them. Helpers also accept one JSON object with named arguments
+  (`read({ path: "notes.txt", limit: 40 })`).
 - Direct mode remains the default. Code Mode changes what the model sees, not
   what it is allowed to do.
+- The interpreter and host bridge live in the standalone `hilo-program` crate;
+  `hilo-core` adapts configuration, provider definitions, and permissions.
 
 ---
 
@@ -499,12 +582,13 @@ hilo/
 │   │       ├── config/      # configuration loading and validation
 │   │       ├── context/     # request assembly
 │   │       ├── permission/  # risk-based approval policy
-│   │       ├── program/     # Code Mode interpreter and tool bridge
+│   │       ├── program.rs   # adapter to the Code Mode interpreter crate
 │   │       ├── project/     # read-only project and Git snapshot
 │   │       ├── provider/    # provider contract and protocol adapters
 │   │       ├── resources/   # project instruction discovery
 │   │       ├── session/     # session model and JSONL store
 │   │       └── tools/       # tool trait, registry, built-ins
+│   ├── program/             # standalone Code Mode interpreter (QuickJS)
 │   └── tui/                 # Ratatui client
 │       └── src/
 │           ├── components/  # transcript, composer, header, modals

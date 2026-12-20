@@ -46,6 +46,23 @@ fn default_registry_exposes_only_the_enabled_tool_set() {
     let tools = default_registry();
     assert_eq!(
         tools.names(),
+        vec![
+            "ask_user",
+            "bash",
+            "edit",
+            "read",
+            "web_fetch",
+            "web_search",
+            "write"
+        ]
+    );
+
+    assert_eq!(
+        hilo_core::tools::subagent_registry(true).names(),
+        vec!["read", "web_fetch", "web_search"]
+    );
+    assert_eq!(
+        hilo_core::tools::subagent_registry(false).names(),
         vec!["bash", "edit", "read", "web_fetch", "web_search", "write"]
     );
 }

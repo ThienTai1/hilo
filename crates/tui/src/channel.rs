@@ -6,6 +6,7 @@ use tokio::sync::{mpsc, oneshot};
 use hilo_core::agent::{AgentUi, CompactionOutcome, TurnOutcome};
 use hilo_core::auth::{AuthEvent, AuthInteraction, AuthPrompt, LoginOutcome};
 use hilo_core::error::{HiloError, Result};
+use hilo_core::interaction::{QuestionRequest, QuestionResponse};
 use hilo_core::permission::{ApprovalDecision, ApprovalRequest};
 use hilo_core::provider::{TokenUsage, ToolCall};
 use hilo_core::session::Session;
@@ -24,6 +25,7 @@ pub struct ApprovalInfo {
 
 /// Events flowing from the agent task to the TUI event loop.
 pub enum UiEvent {
+    McpCatalog(Result<Vec<hilo_core::mcp::McpToolSummary>>),
     Models(Result<Vec<String>>),
     ContextWindow {
         endpoint: String,
@@ -66,6 +68,13 @@ pub enum UiEvent {
         respond: oneshot::Sender<ApprovalDecision>,
     },
     ApprovalClosed {
+        request_id: String,
+    },
+    Question {
+        request: QuestionRequest,
+        respond: oneshot::Sender<Option<QuestionResponse>>,
+    },
+    QuestionClosed {
         request_id: String,
     },
     Finished {
@@ -149,6 +158,29 @@ impl AgentUi for ChannelUi {
         self.send(UiEvent::ApprovalClosed {
             request_id: request_id.to_string(),
         });
+    }
+
+    fn on_question_closed(&mut self, request_id: &str) {
+        self.send(UiEvent::QuestionClosed {
+            request_id: request_id.to_string(),
+        });
+    }
+
+    async fn ask_user(&mut self, request: &QuestionRequest) -> Option<QuestionResponse> {
+        let (respond, response) = oneshot::channel();
+        if self
+            .tx
+            .send(UiEvent::Question {
+                request: request.clone(),
+                respond,
+            })
+            .is_err()
+        {
+            return None;
+        }
+        // The agent enforces the question timeout and cancellation, then
+        // reports closure through on_question_closed.
+        response.await.ok().flatten()
     }
 
     async fn approve(&mut self, request: &ApprovalRequest) -> ApprovalDecision {

@@ -1,12 +1,29 @@
 use std::{
     path::{Component, Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use crate::interaction::QuestionRequest;
 use crate::provider::ToolDefinition;
+
+/// Request passed from `SubagentTool` to the host `SubagentRunner`.
+#[derive(Debug, Clone)]
+pub struct SubagentRequest {
+    pub prompt: String,
+    pub endpoint: Option<String>,
+    pub read_only: bool,
+    pub max_iterations: usize,
+}
+
+/// Host capability that executes an isolated child agent turn.
+#[async_trait]
+pub trait SubagentRunner: Send + Sync + std::fmt::Debug {
+    async fn run(&self, request: SubagentRequest) -> std::result::Result<String, String>;
+}
 
 /// Per-execution context. Tools never reach for global state.
 #[derive(Debug, Clone)]
@@ -15,6 +32,7 @@ pub struct ToolContext {
     pub timeout: Duration,
     pub max_output_bytes: usize,
     pub read_limit_lines: usize,
+    pub subagent_runner: Option<Arc<dyn SubagentRunner>>,
 }
 
 impl ToolContext {
@@ -27,7 +45,13 @@ impl ToolContext {
             timeout: Duration::from_secs(runtime.tool_timeout_secs),
             max_output_bytes: runtime.max_tool_output_bytes,
             read_limit_lines: runtime.read_limit_lines,
+            subagent_runner: None,
         }
+    }
+
+    pub fn with_subagent_runner(mut self, runner: Arc<dyn SubagentRunner>) -> Self {
+        self.subagent_runner = Some(runner);
+        self
     }
 
     /// Lexically resolve a path and require it to stay inside the repository.
@@ -121,19 +145,29 @@ pub enum Risk {
     Shell,
     /// Destructive or privilege-escalating command.
     Destructive,
+    /// A call to an external MCP server whose side effects cannot be inferred
+    /// safely from the tool schema.
+    External,
 }
 
 /// A built-in or custom tool capability.
 #[async_trait]
 pub trait Tool: Send + Sync {
-    fn name(&self) -> &'static str;
-    fn description(&self) -> &'static str;
+    fn name(&self) -> &str;
+    fn description(&self) -> &str;
     fn parameters(&self) -> Value;
 
     /// Build a presentation-only preview shown in an approval prompt before
     /// the tool runs (for example a unified diff). Implementations must not
     /// modify files or perform other side effects.
     fn approval_preview(&self, _ctx: &ToolContext, _args: &Value) -> Option<String> {
+        None
+    }
+
+    /// Return a structured user question when this tool needs interactive
+    /// input instead of executing directly. The agent validates nothing here:
+    /// a malformed request is returned as `Some(Err(message))` to the model.
+    fn question(&self, _args: &Value) -> Option<std::result::Result<QuestionRequest, String>> {
         None
     }
 
@@ -199,6 +233,7 @@ mod tests {
             timeout: Duration::from_secs(1),
             max_output_bytes: 100,
             read_limit_lines: 10,
+            subagent_runner: None,
         };
         assert!(ctx.resolve("src/main.rs").is_ok());
         assert!(ctx.resolve("../etc/passwd").is_err());

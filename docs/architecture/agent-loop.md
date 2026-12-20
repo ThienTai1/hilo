@@ -95,8 +95,8 @@ is appended to the session through `SessionStore::append`, which writes one
 `Agent::tool_definitions()` asks the runtime mode:
 
 - **Direct mode** (`runtime.tool_mode = "direct"`, default): advertise every
-  registered built-in tool (`read`, `write`, `edit`, `bash`, `web_search`,
-  `web_fetch`).
+  registered built-in tool (`ask_user`, `read`, `write`, `edit`, `bash`,
+  `web_search`, `web_fetch`).
 - **Code Mode** (`runtime.tool_mode = "code"`): advertise only `execute`, whose
   description is generated from the registry so the documented script
   functions cannot drift from the real tools.
@@ -253,9 +253,20 @@ Important details:
 - **Every call has an outer timeout** of `tool_timeout_secs + 5` seconds around
   `tool.execute`. Exceeding it becomes an error outcome for the model. Web
   tools also enforce their own HTTP timeout.
+- **Interactive questions use the same UI boundary.** `Tool::question` lets a
+  tool (currently `ask_user`) return a validated `QuestionRequest` instead of
+  executing directly. The agent awaits `AgentUi::ask_user` under
+  `approval_timeout_secs` and cancellation, then serializes the structured
+  `QuestionResponse` as the tool result. A dismissed or timed-out prompt
+  becomes a recoverable error result; timeout/cancellation closes the modal via
+  `on_question_closed`. The TUI renders choices, multi-select toggles, and a
+  custom/follow-up answer field; the CLI prints numbered choices and accepts a
+  number, label, or custom text. `ask_user` is `ReadOnly`, so it needs no
+  approval and works through Code Mode as a nested host call.
 - **Cancellation is cooperative.** Before execution and while waiting for
-  approval, cancellation returns `HiloError::Cancelled`. The approval prompt is
-  closed with `on_approval_closed` when it times out or is cancelled. During a
+  approval or a question answer, cancellation returns `HiloError::Cancelled`.
+  The approval prompt is closed with `on_approval_closed` and question prompts
+  with `on_question_closed` when they time out or are cancelled. During a
   tool call, the select drops the execution future when cancellation fires;
   tools remain responsible for their own bounded work. If a response contained
   several tool calls and cancellation happens partway through, every remaining
@@ -285,31 +296,34 @@ handoff.
 ## 6. Code Mode: still the same loop
 
 With `runtime.tool_mode = "code"`, the model sees only one tool, `execute`,
-whose argument is a Rhai script. The outer turn loop is unchanged: the model
-calls `execute`, the agent records one assistant tool call and one tool result.
+whose argument is a JavaScript (ES2020) script. The outer turn loop is
+unchanged: the model calls `execute`, the agent records one assistant tool call
+and one tool result.
 
 Inside that single call, `run_program`:
 
-1. Runs the Rhai interpreter on a `spawn_blocking` thread with no filesystem,
-   network, or clock APIs of its own.
+1. Runs the script in embedded QuickJS inside the standalone `hilo-program`
+   crate on a `spawn_blocking` thread, with no filesystem, network, or clock
+   APIs of its own (`Date` is removed and no Node.js or QuickJS modules are
+   loaded).
 2. The script calls functions such as `read("src/lib.rs")`, `bash("cargo test")`,
-   `web_search("...")`, or the generic `tool("name", #{ ... })`.
+   `web_search("...")`, or the generic `tool("name", { ... })`.
 3. Each script call sends a `HostCall` back to the agent task over a Tokio
    channel.
 4. The agent task creates a nested `ToolCall` and awaits `execute_call` for it.
    That means the nested call goes through the **same** unknown-tool check, risk
    classification, approval prompt, timeout, UI events, and result handling as a
    direct call.
-5. The result is sent back through a reply channel. A tool error becomes a Rhai
-   runtime error, which the script can catch with `try`/`catch`.
+5. The result is sent back through a reply channel. A tool error becomes a
+   JavaScript error, which the script can catch with `try`/`catch`.
 6. The script's printed output and final return value become the single
    `execute` tool result appended to the session.
 
 Only the outer `execute` call and its result are replayed to the model on the
 next round; intermediate nested results stay inside the script's runtime.
 Script budgets independently cap wall-clock time (excluding time blocked in
-tool calls), tool call count, interpreter operations, and output bytes. The
-script cannot call `execute` recursively.
+tool calls), tool call count, QuickJS heap size, and output bytes. The script
+cannot call `execute` recursively.
 
 ## 7. Limits and defaults
 
@@ -323,7 +337,7 @@ changed in `config.toml` or through TUI settings:
 | `tool_timeout_secs` | 60 | Per-tool budget in `ToolContext`; outer wrapper adds 5s |
 | `max_tool_output_bytes` | 100000 | Output truncation passed to tools |
 | `read_limit_lines` | 400 | Maximum lines returned by `read` by default |
-| `approval_timeout_secs` | 300 | How long an approval prompt can wait before rejection |
+| `approval_timeout_secs` | 300 | How long an approval or `ask_user` question prompt can wait before rejection/dismissal |
 | `program_timeout_secs` | 120 | Code Mode script wall-clock budget, excluding blocked tool time |
 | `program_max_tool_calls` | 64 | Code Mode nested tool-call budget |
 | `program_max_output_bytes` | 20000 | Code Mode result/output cap |
@@ -372,7 +386,8 @@ the next turn still has a valid conversation.
 | Session entries and store | `crates/core/src/session/{model,store}.rs` |
 | Risk policy and session grants | `crates/core/src/permission/policy.rs` |
 | Tool contract, registry, built-in tools | `crates/core/src/tools/` |
-| Code Mode interpreter and bridge | `crates/core/src/program/mod.rs` |
+| Code Mode interpreter and bridge | `crates/program/src/lib.rs` |
+| Code Mode core adapter | `crates/core/src/program.rs` |
 | Shared provider contract and stream events | `crates/core/src/provider/types.rs` |
 | App wiring, provider selection, shared grants | `crates/core/src/app.rs` |
 | TUI channel UI and turn task | `crates/tui/src/{channel,app}.rs` |

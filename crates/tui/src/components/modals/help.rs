@@ -18,6 +18,23 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "/model [endpoint]",
                 "pick a model or switch this session's endpoint",
             ),
+            (
+                "/server add <name> <ip>",
+                "add an Ollama server IP (or /server rm <name>)",
+            ),
+            (
+                "/mcp",
+                "open MCP tool list; Enter/Space enables or disables a tool",
+            ),
+            (
+                "/mcp setup <service>",
+                "show setup notes for an MCP service",
+            ),
+            ("/mcp import-codex", "import MCP entries from Codex config"),
+            (
+                "/subagent [@server] <prompt>",
+                "run an isolated subagent turn manually",
+            ),
             ("/login [provider]", "sign in to a provider"),
             ("/logout [provider]", "remove a stored credential"),
             ("/reasoning", "toggle the reasoning view (Ctrl+T)"),
@@ -46,7 +63,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "App",
         &[
-            ("/settings", "edit runtime and permission settings"),
+            (
+                "/settings",
+                "edit runtime, permissions, and server URL / IP",
+            ),
             ("/help", "show this help"),
             ("/quit", "exit Hilo"),
         ],

@@ -14,6 +14,15 @@ pub enum TuiCommand {
         decision: ApprovalDecision,
     },
     SwitchModel(String),
+    RunSubagent {
+        prompt: String,
+        endpoint: Option<String>,
+    },
+    AddOllamaServer {
+        name: String,
+        base_url: String,
+    },
+    RemoveEndpoint(String),
     SaveSettings(EditableSettings),
     LoadModels(String),
     SelectModel(String),
@@ -34,6 +43,13 @@ pub enum TuiCommand {
     },
     Compact(Option<String>),
     Copy(String),
+    McpCatalog,
+    McpToggle {
+        name: String,
+        enabled: bool,
+    },
+    McpImportCodex,
+    McpSetup(String),
     Refresh,
     Quit,
 }
@@ -44,8 +60,11 @@ pub enum TuiCommand {
 pub enum SlashCommand {
     Help,
     Model(Option<String>),
+    Subagent(Option<String>),
+    Server(Option<String>),
     Settings,
     Clear,
+    Sidebar,
     Quit,
     Reasoning,
     Login(Option<String>),
@@ -59,6 +78,7 @@ pub enum SlashCommand {
     Fork(Option<String>),
     Compact(Option<String>),
     Copy(Option<String>),
+    Mcp(Option<String>),
     Unknown(String),
 }
 
@@ -77,8 +97,11 @@ impl SlashCommand {
         Some(match name {
             "help" | "h" | "?" if argument.is_none() => Self::Help,
             "model" | "m" => Self::Model(argument),
+            "subagent" | "sub" => Self::Subagent(argument),
+            "server" | "ollama" => Self::Server(argument),
             "settings" | "config" if argument.is_none() => Self::Settings,
             "clear" if argument.is_none() => Self::Clear,
+            "sidebar" if argument.is_none() => Self::Sidebar,
             "quit" if argument.is_none() => Self::Quit,
             "reasoning" | "think" if argument.is_none() => Self::Reasoning,
             "login" => Self::Login(argument),
@@ -92,6 +115,7 @@ impl SlashCommand {
             "fork" => Self::Fork(argument),
             "compact" => Self::Compact(argument),
             "copy" => Self::Copy(argument),
+            "mcp" => Self::Mcp(argument),
             _ => Self::Unknown(input.to_string()),
         })
     }
@@ -106,6 +130,13 @@ impl Action {
             Action::Submit(prompt) => Some(TuiCommand::Submit(prompt)),
             Action::Interrupt => Some(TuiCommand::Interrupt),
             Action::SwitchModel(name) => Some(TuiCommand::SwitchModel(name)),
+            Action::RunSubagent { prompt, endpoint } => {
+                Some(TuiCommand::RunSubagent { prompt, endpoint })
+            }
+            Action::AddOllamaServer { name, base_url } => {
+                Some(TuiCommand::AddOllamaServer { name, base_url })
+            }
+            Action::RemoveEndpoint(name) => Some(TuiCommand::RemoveEndpoint(name)),
             Action::SaveSettings(settings) => Some(TuiCommand::SaveSettings(settings)),
             Action::LoadModels(endpoint) => Some(TuiCommand::LoadModels(endpoint)),
             Action::SelectModel(model) => Some(TuiCommand::SelectModel(model)),
@@ -125,6 +156,10 @@ impl Action {
             }
             Action::Compact(instructions) => Some(TuiCommand::Compact(instructions)),
             Action::Copy(text) => Some(TuiCommand::Copy(text)),
+            Action::McpCatalog => Some(TuiCommand::McpCatalog),
+            Action::McpToggle { name, enabled } => Some(TuiCommand::McpToggle { name, enabled }),
+            Action::McpImportCodex => Some(TuiCommand::McpImportCodex),
+            Action::McpSetup(service) => Some(TuiCommand::McpSetup(service)),
             Action::Approval {
                 request_id,
                 decision,

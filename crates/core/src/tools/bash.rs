@@ -30,11 +30,11 @@ pub struct BashTool;
 
 #[async_trait]
 impl Tool for BashTool {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "bash"
     }
 
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         "Execute a shell command with `sh -c` in the repository root. Returns stdout and stderr combined, truncated to the configured output limit. Optionally provide a timeout in seconds."
     }
 

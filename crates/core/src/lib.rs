@@ -5,6 +5,8 @@ pub mod auth;
 pub mod config;
 pub mod context;
 pub mod error;
+pub mod interaction;
+pub mod mcp;
 pub mod permission;
 pub mod program;
 pub mod project;

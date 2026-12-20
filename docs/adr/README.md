@@ -14,5 +14,7 @@ alternatives, consequences, and status.
 | [0007](./0007-reasoning-channel.md) | Reasoning as a separate provider stream and session entry | Accepted |
 | [0008](./0008-code-mode.md) | Code Mode: one scripted tool instead of a tool list | Accepted |
 | [0009](./0009-provider-auth.md) | Pi-style provider authentication and subscription adapters | Accepted |
+| [0010](./0010-interactive-questions.md) | Structured interactive questions through the UI boundary | Accepted |
+| [0011](./0011-remote-ollama-endpoints.md) | Remote Ollama endpoints on other devices over configured URLs | Accepted |
 
 Candidate future ADRs: compaction strategy, skills/extensions, sandbox.

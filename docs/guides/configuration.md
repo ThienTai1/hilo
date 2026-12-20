@@ -1,7 +1,8 @@
 # Configuration guide
 
 Hilo is local-first. Each installation has its own configuration and session
-data; remote inference is supported by configuring remote base URLs.
+data; remote inference—including Ollama servers on other devices—is supported by
+configuring reachable base URLs.
 
 ## Location
 
@@ -76,16 +77,50 @@ api_key_env = "OPENROUTER_API_KEY"
 
 # Other protocols: anthropic, openai-codex, google, github-copilot.
 # Credentials are easiest via `hilo auth login <provider>` (see Authentication).
+
+# Remote Ollama server on another device (LAN, VPN, or reverse proxy).
+# Bare `host:port` is normalized to http://host:port.
+[[endpoints]]
+name = "gpu-box"
+provider = "ollama"
+base_url = "http://192.168.1.50:11434"
+model = "qwen2.5"
+timeout_secs = 120
+# Optional: sent as `Authorization: Bearer <value>` to an authenticating proxy.
+# api_key_env = "GPU_OLLAMA_TOKEN"
 ```
+
+### Remote Ollama on other devices
+
+1. On the Ollama device, bind the server to a reachable interface (for example
+   `OLLAMA_HOST=0.0.0.0:11434 ollama serve`) and allow port `11434` only on
+   trusted networks/VPN.
+2. From the Hilo machine, verify `curl http://<device-ip>:11434/api/tags`.
+3. Add a named `[[endpoints]]` entry with `provider = "ollama"` and that
+   `base_url`. Multiple Ollama endpoints can coexist; select one with
+   `hilo --endpoint <name>` or the TUI `/model <name>` command.
+4. If a reverse proxy requires a bearer token, set `api_key_env` to the name of
+   an environment variable holding it. Hilo sends it on chat, model-list, and
+   `/api/show` requests.
+
+Ollama has no built-in authentication; do not expose it to the public internet.
+Hilo does not discover servers automatically or change remote server settings.
 
 ## Editing from the TUI
 
 The TUI's `/settings` screen edits display preferences (`theme`,
 `show_reasoning`, `show_context_usage`, `auto_scroll`), `runtime.tool_mode`
 (`direct` or `code`), runtime limits (both turn/tool and code-mode budgets),
-permission flags, and the active endpoint's `thinking` flag. Saving validates first and writes the TOML file atomically to
-the path shown in the pane: the explicit `--config` file when one was passed,
-otherwise the platform default (`~/.config/hilo/config.toml` on Linux/macOS). `/model <endpoint>` switches the
+permission flags, and the active endpoint's `base_url` (shown as `server URL /
+IP (endpoint)`) and `thinking` flag. To point Ollama at another device, select
+that row, press Enter, type an address such as `192.168.1.50`,
+`gpu-box.local:11434`, or `http://192.168.1.50:11434`, press Enter to finish
+the field, then `s` to save. Bare Ollama values are normalized to
+`http://host:11434` when no port is present. Saving validates first, reports
+validation errors in the modal without changing the file, and writes the TOML
+file atomically to the path shown in the pane: the explicit `--config` file
+when one was passed, otherwise the platform default
+(`~/.config/hilo/config.toml` on Linux/macOS). `/model <endpoint>` switches the
 current session's endpoint without changing `default_endpoint`; `/model` with
 no argument opens a picker of models fetched from the active endpoint and
 updates only the session's model. Logging in from the TUI refreshes that model
@@ -104,9 +139,9 @@ persist in `config.toml` and are reloaded on startup.
 |-------|---------|
 | `name` | Unique endpoint name used by `--endpoint` and sessions |
 | `provider` | `ollama`, `openai`, `openrouter`, `anthropic`, `openai-codex`, `google`, or `github-copilot` (protocol compatibility mode; aliases `codex`/`chatgpt`, `gemini`, `copilot` are accepted) |
-| `base_url` | API root; optional because each provider has a default (`http://localhost:11434`, `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.anthropic.com`, `https://chatgpt.com/backend-api`, `https://generativelanguage.googleapis.com`, Copilot proxy endpoint). For custom OpenAI-compatible servers include `/v1` |
+| `base_url` | API root; optional because each provider has a default (`http://localhost:11434`, `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.anthropic.com`, `https://chatgpt.com/backend-api`, `https://generativelanguage.googleapis.com`, Copilot proxy endpoint). For remote Ollama use a reachable `http(s)://host:port` or a bare Ollama address (normalized to `http://host:11434`, preserving an explicit port); for custom OpenAI-compatible servers include `/v1`. Invalid schemes, missing hosts, credentials in URLs, and duplicate endpoint names are rejected |
 | `model` | Model identifier |
-| `api_key_env` | Optional env var holding the credential; checked before provider default env vars and `auth.json` |
+| `api_key_env` | Optional env var holding the credential; checked before provider default env vars and `auth.json`. For Ollama it is sent as a bearer token for an authenticating reverse proxy |
 | `timeout_secs` | Request timeout |
 | `max_tokens` | Output cap for provider requests |
 | `thinking` | Request/display model reasoning (see below); defaults to `false` |
@@ -131,9 +166,13 @@ assistant content.
 
 `tool_mode = "direct"` (the default) advertises every tool and executes one call
 per model turn. `tool_mode = "code"`, or the `--code-mode` flag, advertises a
-single `execute` tool instead: the model writes a Rhai script that calls the
-other tools as functions, so loops and filtering happen outside the context
-window. Only the script's printed lines and return value come back.
+single `execute` tool instead: the model writes a JavaScript (ES2020) script
+that calls the other tools as functions, so loops and filtering happen outside
+the context window. Only the script's printed lines and return value come back.
+
+The script runs in embedded QuickJS with no filesystem, network, or clock access
+of its own (`Date` is removed). Tool failures throw JavaScript errors that the
+script can catch with `try`/`catch`.
 
 Nested calls go through the same permission layer and may prompt for approval
 while the script is paused. The script itself has no filesystem, network, or
@@ -178,7 +217,7 @@ See [providers.md](./providers.md) and [ADR 0009](../adr/0009-provider-auth.md).
 
 Hilo reads `.env` when present and applies these environment overrides:
 
-- `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECS`
+- `OLLAMA_BASE_URL` (local or remote device URL), `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECS`
 - `OLLAMA_THINK` (`true`/`1`/`yes`/`on`) to enable reasoning
 - `HILO_DEFAULT_ENDPOINT`
 - `HILO_AUTH_FILE` for the credential store path

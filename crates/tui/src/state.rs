@@ -7,6 +7,7 @@ use hilo_core::{
     auth::{AuthEvent, AuthPrompt, LoginOutcome, PROVIDERS},
     config::EditableSettings,
     error::HiloError,
+    interaction::{QuestionAnswer, QuestionRequest, QuestionResponse, UserQuestion},
     permission::ApprovalDecision,
     provider::TokenUsage,
     session::{EntryKind, Session, SessionMeta},
@@ -99,6 +100,105 @@ pub struct PendingApproval {
     pub info: ApprovalInfo,
     pub respond: oneshot::Sender<ApprovalDecision>,
 }
+
+/// Active multi-question prompt. Questions are answered in order; a single
+/// question can be single-select or multi-select with an optional custom /
+/// follow-up answer.
+pub struct PendingQuestion {
+    pub request: QuestionRequest,
+    pub index: usize,
+    pub selected: usize,
+    pub checked: Vec<Vec<bool>>,
+    pub custom: Vec<Option<String>>,
+    pub editing: bool,
+    pub input: String,
+    pub cursor: usize,
+    pub notice: Option<String>,
+    pub respond: oneshot::Sender<Option<QuestionResponse>>,
+}
+
+impl PendingQuestion {
+    pub fn new(
+        request: QuestionRequest,
+        respond: oneshot::Sender<Option<QuestionResponse>>,
+    ) -> Self {
+        let checked = request
+            .questions
+            .iter()
+            .map(|question| vec![false; question.options.len()])
+            .collect();
+        let custom = vec![None; request.questions.len()];
+        Self {
+            request,
+            index: 0,
+            selected: 0,
+            checked,
+            custom,
+            editing: false,
+            input: String::new(),
+            cursor: 0,
+            notice: None,
+            respond,
+        }
+    }
+
+    pub fn current(&self) -> &UserQuestion {
+        &self.request.questions[self.index]
+    }
+
+    pub fn row_count(&self) -> usize {
+        let question = self.current();
+        question.options.len() + usize::from(question.allow_custom)
+    }
+
+    pub fn is_custom_row(&self) -> bool {
+        let question = self.current();
+        question.allow_custom && self.selected == question.options.len()
+    }
+
+    /// Move to the next question; true means this was the last question and
+    /// the response is ready to submit.
+    pub fn advance(&mut self) -> bool {
+        if self.index + 1 < self.request.questions.len() {
+            self.index += 1;
+            self.selected = 0;
+            self.editing = false;
+            self.input.clear();
+            self.cursor = 0;
+            self.notice = None;
+            false
+        } else {
+            true
+        }
+    }
+
+    pub fn answer(&self) -> QuestionResponse {
+        let answers = self
+            .request
+            .questions
+            .iter()
+            .enumerate()
+            .map(|(index, question)| {
+                let selected = question
+                    .options
+                    .iter()
+                    .zip(self.checked[index].iter())
+                    .filter(|(_, checked)| **checked)
+                    .map(|(option, _)| option.label.clone())
+                    .collect();
+                let custom = self.custom[index].clone();
+                QuestionAnswer {
+                    header: question.header.clone(),
+                    question: question.question.clone(),
+                    selected,
+                    custom,
+                }
+            })
+            .collect();
+        QuestionResponse { answers }
+    }
+}
+
 pub struct PendingAuthPrompt {
     pub prompt: AuthPrompt,
     pub input: String,
@@ -122,6 +222,15 @@ pub enum Action {
     Refresh,
     Interrupt,
     SwitchModel(String),
+    RunSubagent {
+        prompt: String,
+        endpoint: Option<String>,
+    },
+    AddOllamaServer {
+        name: String,
+        base_url: String,
+    },
+    RemoveEndpoint(String),
     SaveSettings(EditableSettings),
     LoadModels(String),
     SelectModel(String),
@@ -142,6 +251,13 @@ pub enum Action {
     },
     Compact(Option<String>),
     Copy(String),
+    McpCatalog,
+    McpToggle {
+        name: String,
+        enabled: bool,
+    },
+    McpImportCodex,
+    McpSetup(String),
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +272,7 @@ pub enum SettingKind {
     Bool,
     Number,
     Choice,
+    Text,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +285,7 @@ pub struct SettingRow {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
+    BaseUrl,
     Thinking,
     ToolMode,
     Theme,
@@ -190,7 +308,8 @@ enum Field {
 }
 
 impl Field {
-    const ALL: [Field; 19] = [
+    const ALL: [Field; 20] = [
+        Field::BaseUrl,
         Field::Thinking,
         Field::ToolMode,
         Field::Theme,
@@ -214,7 +333,7 @@ impl Field {
 
     fn section(self) -> &'static str {
         match self {
-            Field::Thinking => "Active endpoint",
+            Field::BaseUrl | Field::Thinking => "Active endpoint",
             Field::ToolMode => "Tools",
             Field::Theme | Field::ShowReasoning | Field::ShowContextUsage | Field::AutoScroll => {
                 "Display"
@@ -237,6 +356,7 @@ impl Field {
 
     fn kind(self) -> SettingKind {
         match self {
+            Field::BaseUrl => SettingKind::Text,
             Field::Thinking
             | Field::ShowReasoning
             | Field::ShowContextUsage
@@ -252,6 +372,7 @@ impl Field {
 
     fn label(self) -> &'static str {
         match self {
+            Field::BaseUrl => "server URL / IP (endpoint)",
             Field::Thinking => "thinking mode (endpoint)",
             Field::ToolMode => "tool mode",
             Field::Theme => "theme",
@@ -279,6 +400,7 @@ impl Field {
             if value { "on" } else { "off" }.to_string()
         }
         match self {
+            Field::BaseUrl => values.base_url.clone(),
             Field::Thinking => toggle(values.thinking),
             Field::ToolMode => values.tool_mode.as_str().to_string(),
             Field::Theme => values.theme.label().to_string(),
@@ -337,6 +459,12 @@ impl Field {
         }
     }
 
+    fn set_text(self, values: &mut EditableSettings, value: String) {
+        if self == Field::BaseUrl {
+            values.base_url = value;
+        }
+    }
+
     fn set_number(self, values: &mut EditableSettings, value: u64) {
         match self {
             Field::MaxToolIterations => values.max_tool_iterations = value as usize,
@@ -367,7 +495,7 @@ impl SettingsState {
     fn new(values: EditableSettings) -> Self {
         Self {
             open: false,
-            values,
+            values: values.clone(),
             saved: values,
             selected: 0,
             editing: None,
@@ -413,6 +541,12 @@ impl SettingsState {
                 self.editing = Some(field.value(&self.values));
                 self.status = None;
             }
+            SettingKind::Text => {
+                // URLs are replaced as a whole; prefill nothing so a LAN IP
+                // can be typed immediately. Esc cancels without changing it.
+                self.editing = Some(String::new());
+                self.status = None;
+            }
         }
     }
 
@@ -424,22 +558,41 @@ impl SettingsState {
         }
     }
 
-    /// Commit the in-progress numeric edit. Returns false and keeps editing
-    /// active when the buffer is not a whole number.
+    /// Commit the in-progress edit. Returns false and keeps editing active
+    /// when a numeric field is not a whole number or text is empty.
     fn commit(&mut self) -> bool {
         let Some(raw) = self.editing.as_ref() else {
             return true;
         };
-        match raw.trim().parse::<u64>() {
-            Ok(value) => {
-                self.field().set_number(&mut self.values, value);
+        let field = self.field();
+        match field.kind() {
+            SettingKind::Text => {
+                let value = raw.trim();
+                if value.is_empty() {
+                    self.status = Some("enter a server URL or IP address".into());
+                    return false;
+                }
+                field.set_text(&mut self.values, value.to_string());
                 self.editing = None;
                 self.status = None;
                 true
             }
-            Err(_) => {
-                self.status = Some("enter a whole number".into());
-                false
+            SettingKind::Number => match raw.trim().parse::<u64>() {
+                Ok(value) => {
+                    field.set_number(&mut self.values, value);
+                    self.editing = None;
+                    self.status = None;
+                    true
+                }
+                Err(_) => {
+                    self.status = Some("enter a whole number".into());
+                    false
+                }
+            },
+            SettingKind::Bool | SettingKind::Choice => {
+                self.editing = None;
+                self.status = None;
+                true
             }
         }
     }
@@ -453,6 +606,7 @@ pub struct TuiState {
     pub cursor: usize,
     pub running: bool,
     pub pending: Option<PendingApproval>,
+    pub question: Option<PendingQuestion>,
     pub scroll_from_bottom: usize,
     pub tick: usize,
     pub status: String,
@@ -469,12 +623,16 @@ pub struct TuiState {
     pub fork_picker_selected: usize,
     pub fork_picker_entries: Vec<ForkEntry>,
     pub help_open: bool,
+    pub mcp_open: bool,
+    pub mcp_items: Vec<hilo_core::mcp::McpToolSummary>,
+    pub mcp_selected: usize,
     pub help_scroll: usize,
     pub settings: SettingsState,
     pub endpoints: Vec<hilo_core::app::EndpointSummary>,
     pub palette_selected: usize,
     pub palette_dismissed: bool,
     pub show_reasoning: bool,
+    pub sidebar_open: bool,
     pub model_picker_open: bool,
     pub model_picker_selected: usize,
     pub project_branch: Option<String>,
@@ -522,6 +680,7 @@ impl TuiState {
             cursor: 0,
             running: false,
             pending: None,
+            question: None,
             scroll_from_bottom: 0,
             tick: 0,
             status: "ready".into(),
@@ -538,12 +697,16 @@ impl TuiState {
             fork_picker_selected: 0,
             fork_picker_entries: Vec::new(),
             help_open: false,
+            mcp_open: false,
+            mcp_items: Vec::new(),
+            mcp_selected: 0,
             help_scroll: 0,
             settings: SettingsState::new(EditableSettings::default()),
             endpoints: Vec::new(),
             palette_selected: 0,
             palette_dismissed: false,
             show_reasoning: false,
+            sidebar_open: true,
             model_picker_open: false,
             model_picker_selected: 0,
             project_branch: None,
@@ -601,9 +764,9 @@ impl TuiState {
         endpoints: Vec<hilo_core::app::EndpointSummary>,
         settings: EditableSettings,
     ) {
+        self.show_reasoning = settings.show_reasoning;
         self.endpoints = endpoints;
         self.settings = SettingsState::new(settings);
-        self.show_reasoning = settings.show_reasoning;
         self.sync_context_window();
     }
 
@@ -676,6 +839,25 @@ impl TuiState {
             .iter()
             .find(|endpoint| endpoint.name == self.endpoint)
             .map(|endpoint| endpoint.provider.as_str())
+    }
+
+    pub fn open_question(
+        &mut self,
+        request: QuestionRequest,
+        respond: oneshot::Sender<Option<QuestionResponse>>,
+    ) {
+        self.question = Some(PendingQuestion::new(request, respond));
+        self.palette_dismissed = true;
+    }
+
+    pub fn close_question(&mut self, request_id: &str) {
+        if self
+            .question
+            .as_ref()
+            .is_some_and(|pending| pending.request.id == request_id)
+        {
+            self.question = None;
+        }
     }
 
     pub fn open_auth_prompt(
@@ -777,6 +959,7 @@ impl TuiState {
     pub fn suggestions(&self) -> Vec<Suggestion> {
         if self.settings.open
             || self.pending.is_some()
+            || self.question.is_some()
             || self.auth_prompt.is_some()
             || self.session_picker_open
             || self.fork_picker_open
@@ -846,6 +1029,12 @@ impl TuiState {
         [
             ("/help", "show commands"),
             ("/model", "switch endpoint or model"),
+            (
+                "/subagent",
+                "run an isolated subagent: /subagent [@server] <prompt>",
+            ),
+            ("/server", "add or remove Ollama server IPs"),
+            ("/mcp", "list and enable or disable MCP tools"),
             ("/login", "log in to a provider"),
             ("/logout", "remove a stored credential"),
             ("/settings", "edit settings"),
@@ -979,6 +1168,30 @@ impl TuiState {
                 "export" => return Action::ExportSession(argument.unwrap_or_default()),
                 "compact" => return Action::Compact(argument),
                 "copy" => return self.copy_command(argument.as_deref()),
+                "mcp" => {
+                    let Some(argument) = argument else {
+                        return Action::McpCatalog;
+                    };
+                    let mut parts = argument.splitn(2, char::is_whitespace);
+                    let verb = parts.next().unwrap_or_default();
+                    let tool = parts.next().unwrap_or_default().trim();
+                    if verb == "import-codex" && tool.is_empty() {
+                        return Action::McpImportCodex;
+                    }
+                    if verb == "setup" && !tool.is_empty() {
+                        return Action::McpSetup(tool.to_owned());
+                    }
+                    if tool.is_empty() || !matches!(verb, "on" | "off") {
+                        self.status =
+                            "usage: /mcp [on|off <server__tool> | setup <service> | import-codex]"
+                                .into();
+                        return Action::None;
+                    }
+                    return Action::McpToggle {
+                        name: tool.to_string(),
+                        enabled: verb == "on",
+                    };
+                }
                 "fork" => {
                     let Some(raw) = argument else {
                         return Action::OpenForkPicker;
@@ -1032,6 +1245,60 @@ impl TuiState {
                     self.models_loading = true;
                     self.models_error = None;
                     return Action::LoadModels(self.endpoint.clone());
+                }
+                "server" | "ollama" => {
+                    let Some(arg) = argument else {
+                        self.model_picker_selected = self
+                            .endpoints
+                            .iter()
+                            .position(|endpoint| endpoint.name == self.endpoint)
+                            .unwrap_or(0);
+                        self.model_picker_open = true;
+                        self.models_loading = true;
+                        self.models_error = None;
+                        return Action::LoadModels(self.endpoint.clone());
+                    };
+                    let mut parts = arg.split_whitespace();
+                    match (parts.next(), parts.next(), parts.next()) {
+                        (Some("add"), Some(name), Some(base_url)) if parts.next().is_none() => {
+                            return Action::AddOllamaServer {
+                                name: name.to_string(),
+                                base_url: base_url.to_string(),
+                            };
+                        }
+                        (Some("rm" | "remove"), Some(name), None) => {
+                            return Action::RemoveEndpoint(name.to_string());
+                        }
+                        _ => {
+                            self.status =
+                                "usage: /server add <name> <ip-or-url> | /server rm <name>"
+                                    .to_string();
+                            return Action::None;
+                        }
+                    }
+                }
+                "subagent" | "sub" => {
+                    let Some(arg) = argument else {
+                        self.status = "usage: /subagent [@endpoint] <prompt>".to_string();
+                        return Action::None;
+                    };
+                    let trimmed = arg.trim();
+                    let (endpoint, prompt) = if let Some(rest) = trimmed.strip_prefix('@') {
+                        let mut parts = rest.splitn(2, char::is_whitespace);
+                        let ep = parts.next().unwrap_or_default().trim();
+                        let pr = parts.next().unwrap_or_default().trim();
+                        if ep.is_empty() || pr.is_empty() {
+                            self.status = "usage: /subagent @<endpoint> <prompt>".to_string();
+                            return Action::None;
+                        }
+                        (Some(ep.to_string()), pr.to_string())
+                    } else {
+                        (None, trimmed.to_string())
+                    };
+                    self.push_user(format!("/subagent {trimmed}"));
+                    self.running = true;
+                    self.status = "subagent working…".into();
+                    return Action::RunSubagent { prompt, endpoint };
                 }
                 _ => {}
             }
@@ -1142,6 +1409,25 @@ impl TuiState {
 
     pub fn apply_event(&mut self, e: UiEvent) {
         match e {
+            UiEvent::McpCatalog(result) => match result {
+                Ok(items) if items.is_empty() => {
+                    self.mcp_items.clear();
+                    self.mcp_open = false;
+                    self.status = "no MCP tools found; configure servers in Hilo TOML".into();
+                }
+                Ok(items) => {
+                    self.mcp_items = items;
+                    self.mcp_selected = self
+                        .mcp_selected
+                        .min(self.mcp_items.len().saturating_sub(1));
+                    self.mcp_open = true;
+                    self.status = format!(
+                        "{} MCP tools · Enter/Space toggles · Esc closes",
+                        self.mcp_items.len()
+                    );
+                }
+                Err(error) => self.status = format!("MCP: {error}"),
+            },
             UiEvent::Reasoning(t) => self.push_reasoning(&t),
             UiEvent::Text(t) => self.push_stream(&t),
             UiEvent::Usage(usage) => {
@@ -1166,6 +1452,8 @@ impl TuiState {
             UiEvent::Approval { info, respond } => {
                 self.pending = Some(PendingApproval { info, respond })
             }
+            UiEvent::Question { request, respond } => self.open_question(request, respond),
+            UiEvent::QuestionClosed { request_id } => self.close_question(&request_id),
             UiEvent::Models(result) => self.models_loaded(result),
             UiEvent::ContextWindow {
                 endpoint,
@@ -1312,6 +1600,7 @@ impl TuiState {
         self.flush_stream();
         self.running = false;
         self.pending = None;
+        self.question = None;
         self.turn_elapsed = self.turn_started.take().map(|started| started.elapsed());
         self.status = match r {
             Ok(o) => {
@@ -1372,11 +1661,42 @@ impl TuiState {
                 decision: d,
             };
         }
+        if self.question.is_some() {
+            return self.question_key(k);
+        }
         if self.auth_prompt.is_some() {
             return self.auth_prompt_key(k);
         }
         if self.rename.is_some() {
             return self.rename_key(k);
+        }
+        if self.mcp_open {
+            return match k.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.mcp_open = false;
+                    Action::None
+                }
+                KeyCode::Up => {
+                    self.mcp_selected = self.mcp_selected.saturating_sub(1);
+                    Action::None
+                }
+                KeyCode::Down => {
+                    self.mcp_selected = self
+                        .mcp_selected
+                        .saturating_add(1)
+                        .min(self.mcp_items.len().saturating_sub(1));
+                    Action::None
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => self
+                    .mcp_items
+                    .get(self.mcp_selected)
+                    .map(|tool| Action::McpToggle {
+                        name: tool.qualified_name.clone(),
+                        enabled: !tool.enabled,
+                    })
+                    .unwrap_or(Action::None),
+                _ => Action::None,
+            };
         }
         if self.help_open {
             return match k.code {
@@ -1580,6 +1900,10 @@ impl TuiState {
             if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
                 return self.copy_command(None);
             }
+            if matches!(k.code, KeyCode::Char('b') | KeyCode::Char('B')) {
+                self.sidebar_open = !self.sidebar_open;
+                return Action::None;
+            }
             if k.modifiers.contains(KeyModifiers::SHIFT)
                 && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('C'))
             {
@@ -1588,11 +1912,18 @@ impl TuiState {
             if let Some(action) = crate::tui::keymap::global_action(k, self.running) {
                 return action;
             }
+            if self.settings.open && self.settings.editing.is_some() && k.code == KeyCode::Char('u')
+            {
+                if let Some(v) = &mut self.settings.editing {
+                    v.clear();
+                }
+                return Action::None;
+            }
             if self.settings.open && k.code == KeyCode::Char('s') {
                 if self.settings.editing.is_some() && !self.settings.commit() {
                     return Action::None;
                 }
-                return Action::SaveSettings(self.settings.values);
+                return Action::SaveSettings(self.settings.values.clone());
             }
             return match k.code {
                 KeyCode::Char('j') => {
@@ -1655,7 +1986,7 @@ impl TuiState {
             }
             KeyCode::Enter if !self.running => self.submit_or_command(),
             KeyCode::Char('s') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                Action::SaveSettings(self.settings.values)
+                Action::SaveSettings(self.settings.values.clone())
             }
             KeyCode::Char(c) => {
                 let i = self
@@ -1716,6 +2047,168 @@ impl TuiState {
             _ => Action::None,
         }
     }
+    fn question_key(&mut self, k: KeyEvent) -> Action {
+        if k.modifiers.contains(KeyModifiers::CONTROL)
+            && let Some(action) = crate::tui::keymap::global_action(k, self.running)
+        {
+            return action;
+        }
+
+        let mut submit = false;
+        let mut dismiss = false;
+        {
+            let Some(p) = self.question.as_mut() else {
+                return Action::None;
+            };
+            let multi = p.current().multi_select;
+            let custom_row = p.is_custom_row();
+
+            if p.editing {
+                match k.code {
+                    KeyCode::Esc => {
+                        p.editing = false;
+                        p.input.clear();
+                        p.cursor = 0;
+                        p.notice = None;
+                    }
+                    KeyCode::Enter => {
+                        let text = p.input.trim().to_string();
+                        if text.is_empty() {
+                            if multi {
+                                p.custom[p.index] = None;
+                                p.editing = false;
+                                p.input.clear();
+                                p.cursor = 0;
+                                p.notice = None;
+                            } else {
+                                p.notice =
+                                    Some("type an answer or press Esc to choose an option".into());
+                            }
+                        } else {
+                            p.custom[p.index] = Some(text);
+                            p.editing = false;
+                            p.input.clear();
+                            p.cursor = 0;
+                            p.notice = None;
+                            if !multi && p.advance() {
+                                submit = true;
+                            }
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        if p.cursor > 0 {
+                            let index = p
+                                .input
+                                .char_indices()
+                                .nth(p.cursor - 1)
+                                .map(|(index, _)| index)
+                                .unwrap_or(0);
+                            let width = p.input[index..].chars().next().map_or(0, char::len_utf8);
+                            p.input.replace_range(index..index + width, "");
+                            p.cursor -= 1;
+                        }
+                    }
+                    KeyCode::Delete if p.cursor < p.input.chars().count() => {
+                        let index = p
+                            .input
+                            .char_indices()
+                            .nth(p.cursor)
+                            .map(|(index, _)| index)
+                            .unwrap_or(p.input.len());
+                        let width = p.input[index..].chars().next().map_or(0, char::len_utf8);
+                        p.input.replace_range(index..index + width, "");
+                    }
+                    KeyCode::Left => p.cursor = p.cursor.saturating_sub(1),
+                    KeyCode::Right => {
+                        p.cursor = (p.cursor + 1).min(p.input.chars().count());
+                    }
+                    KeyCode::Home => p.cursor = 0,
+                    KeyCode::End => p.cursor = p.input.chars().count(),
+                    KeyCode::Char(c)
+                        if !k
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                            && p.input.chars().count() < 500 =>
+                    {
+                        let index = p
+                            .input
+                            .char_indices()
+                            .nth(p.cursor)
+                            .map(|(index, _)| index)
+                            .unwrap_or(p.input.len());
+                        p.input.insert(index, c);
+                        p.cursor += 1;
+                        p.notice = None;
+                    }
+                    _ => {}
+                }
+            } else {
+                match k.code {
+                    KeyCode::Esc => dismiss = true,
+                    KeyCode::Up => {
+                        p.selected = p.selected.saturating_sub(1);
+                        p.notice = None;
+                    }
+                    KeyCode::Down => {
+                        p.selected = (p.selected + 1).min(p.row_count().saturating_sub(1));
+                        p.notice = None;
+                    }
+                    KeyCode::Char(' ') if multi && !custom_row => {
+                        if let Some(checked) = p.checked[p.index].get_mut(p.selected) {
+                            *checked = !*checked;
+                        }
+                        p.notice = None;
+                    }
+                    KeyCode::Enter if custom_row => {
+                        p.editing = true;
+                        p.input = p.custom[p.index].clone().unwrap_or_default();
+                        p.cursor = p.input.chars().count();
+                        p.notice = None;
+                    }
+                    KeyCode::Enter if multi => {
+                        if let Some(checked) = p.checked[p.index].get_mut(p.selected) {
+                            *checked = !*checked;
+                        }
+                        p.notice = None;
+                    }
+                    KeyCode::Enter => {
+                        for (index, checked) in p.checked[p.index].iter_mut().enumerate() {
+                            *checked = index == p.selected;
+                        }
+                        p.notice = None;
+                        if p.advance() {
+                            submit = true;
+                        }
+                    }
+                    KeyCode::Right | KeyCode::Tab if multi => {
+                        let answered = p.checked[p.index].iter().any(|checked| *checked)
+                            || p.custom[p.index].is_some();
+                        if !answered {
+                            p.notice =
+                                Some("select at least one option or add a custom answer".into());
+                        } else {
+                            p.notice = None;
+                            if p.advance() {
+                                submit = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if dismiss {
+            if let Some(pending) = self.question.take() {
+                let _ = pending.respond.send(None);
+            }
+        } else if submit && let Some(pending) = self.question.take() {
+            let response = pending.answer();
+            let _ = pending.respond.send(Some(response));
+        }
+        Action::None
+    }
+
     fn auth_prompt_key(&mut self, k: KeyEvent) -> Action {
         let is_select = matches!(
             self.auth_prompt.as_ref().map(|pending| &pending.prompt),
@@ -1820,8 +2313,18 @@ impl TuiState {
                         v.pop();
                     }
                 }
-                KeyCode::Char(c) if c.is_ascii_digit() => {
+                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(v) = &mut self.settings.editing {
+                        v.clear();
+                    }
+                }
+                KeyCode::Char(c) => {
+                    let allowed = match self.settings.field().kind() {
+                        SettingKind::Number => c.is_ascii_digit(),
+                        SettingKind::Text => !c.is_control(),
+                        SettingKind::Bool | SettingKind::Choice => false,
+                    };
+                    if allowed && let Some(v) = &mut self.settings.editing {
                         v.push(c);
                     }
                 }
@@ -1830,11 +2333,11 @@ impl TuiState {
             return Action::None;
         }
         if k.code == KeyCode::Char('s') {
-            return Action::SaveSettings(self.settings.values);
+            return Action::SaveSettings(self.settings.values.clone());
         }
         match k.code {
             KeyCode::Esc => {
-                self.settings.values = self.settings.saved;
+                self.settings.values = self.settings.saved.clone();
                 self.settings.open = false;
                 self.settings.editing = None;
                 self.settings.status = None;
@@ -1898,7 +2401,7 @@ mod model_picker_tests {
                     context_window: None,
                 },
             ],
-            state.settings.values,
+            state.settings.values.clone(),
         );
         state.models = vec!["qwen2.5".into(), "llama3".into()];
         state
@@ -2148,8 +2651,10 @@ mod model_picker_tests {
         state.input = "/settings".into();
         assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
         assert!(state.settings.open);
-        assert_eq!(state.settings.rows().len(), 19);
+        assert_eq!(state.settings.rows().len(), 20);
+        assert_eq!(state.settings.rows()[0].kind, SettingKind::Text);
 
+        press(&mut state, KeyCode::Down);
         assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
         assert!(state.settings.values.thinking);
         press(&mut state, KeyCode::Down);
@@ -2166,10 +2671,59 @@ mod model_picker_tests {
     }
 
     #[test]
+    fn text_setting_accepts_remote_ollama_ip_and_rejects_empty_value() {
+        let mut state = state();
+        state.input = "/settings".into();
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.settings.selected, 0);
+        assert_eq!(state.settings.rows()[0].label, "server URL / IP (endpoint)");
+
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert_eq!(state.settings.editing.as_deref(), Some(""));
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert!(state.settings.editing.is_some());
+        assert!(state.settings.status.is_some());
+
+        for character in "192.168.1.50".chars() {
+            press(&mut state, KeyCode::Char(character));
+        }
+        assert_eq!(state.settings.editing.as_deref(), Some("192.168.1.50"));
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert!(state.settings.editing.is_none());
+        assert_eq!(state.settings.values.base_url, "192.168.1.50");
+
+        // Ctrl+S while editing commits the URL before returning the snapshot.
+        press(&mut state, KeyCode::Enter);
+        for character in "http://gpu.local:11434".chars() {
+            press(&mut state, KeyCode::Char(character));
+        }
+        let saved = state.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert!(matches!(
+            saved,
+            Action::SaveSettings(values) if values.base_url == "http://gpu.local:11434"
+        ));
+
+        // Esc cancels the field edit and leaves the committed URL untouched.
+        press(&mut state, KeyCode::Enter);
+        for character in "10.0.0.1".chars() {
+            press(&mut state, KeyCode::Char(character));
+        }
+        press(&mut state, KeyCode::Esc);
+        assert!(state.settings.editing.is_none());
+        assert_eq!(state.settings.values.base_url, "http://gpu.local:11434");
+
+        // Ctrl+U clears an in-progress edit.
+        press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::Char('1'));
+        let _ = state.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(state.settings.editing.as_deref(), Some(""));
+    }
+
+    #[test]
     fn numeric_setting_edit_validates_before_committing() {
         let mut state = state();
         state.settings.open = true;
-        state.settings.selected = 10;
+        state.settings.selected = 11;
         press(&mut state, KeyCode::Enter);
         assert_eq!(state.settings.editing.as_deref(), Some("20"));
         state.settings.editing = Some("nope".into());
@@ -2379,7 +2933,7 @@ mod model_picker_tests {
                 thinking: false,
                 context_window: Some(128_000),
             }],
-            state.settings.values,
+            state.settings.values.clone(),
         );
         assert_eq!(state.context_window, None);
         state.endpoint = "cloud".into();
@@ -2416,5 +2970,152 @@ mod model_picker_tests {
             .find(|entry| entry.tool_call_id.as_deref() == Some("call_2"))
             .unwrap();
         assert!(!bash.expanded, "tools without a diff stay collapsed");
+    }
+
+    fn two_question_request() -> QuestionRequest {
+        use hilo_core::interaction::{QuestionOption, UserQuestion};
+        QuestionRequest::new(vec![
+            UserQuestion {
+                header: "Database".into(),
+                question: "Which database?".into(),
+                options: vec![
+                    QuestionOption {
+                        label: "SQLite".into(),
+                        description: None,
+                    },
+                    QuestionOption {
+                        label: "PostgreSQL".into(),
+                        description: None,
+                    },
+                ],
+                multi_select: false,
+                allow_custom: true,
+            },
+            UserQuestion {
+                header: "Features".into(),
+                question: "Which features?".into(),
+                options: vec![
+                    QuestionOption {
+                        label: "Auth".into(),
+                        description: None,
+                    },
+                    QuestionOption {
+                        label: "Billing".into(),
+                        description: None,
+                    },
+                ],
+                multi_select: true,
+                allow_custom: true,
+            },
+        ])
+    }
+
+    #[tokio::test]
+    async fn question_modal_answers_single_multi_and_custom_follow_up() {
+        let mut state = state();
+        let request = two_question_request();
+        let request_id = request.id.clone();
+        let (respond, rx) = oneshot::channel();
+        state.open_question(request, respond);
+        assert!(state.question.is_some());
+        assert!(
+            state.suggestions().is_empty(),
+            "other UI suggestions stay hidden behind the question modal"
+        );
+
+        // Question 1: choose SQLite with Enter, advancing to question 2.
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.question.as_ref().unwrap().index, 1);
+
+        // Question 2: toggle Billing with space, add a custom follow-up,
+        // then confirm with Right.
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Char(' '));
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Enter);
+        assert!(state.question.as_ref().unwrap().editing);
+        for ch in "keep it simple".chars() {
+            press(&mut state, KeyCode::Char(ch));
+        }
+        press(&mut state, KeyCode::Backspace);
+        for ch in "e".chars() {
+            press(&mut state, KeyCode::Char(ch));
+        }
+        press(&mut state, KeyCode::Enter);
+        assert!(!state.question.as_ref().unwrap().editing);
+        press(&mut state, KeyCode::Right);
+        assert!(state.question.is_none());
+
+        let response = rx.await.unwrap().expect("submitted response");
+        assert_eq!(response.answers[0].selected, vec!["SQLite"]);
+        assert_eq!(response.answers[0].custom, None);
+        assert_eq!(response.answers[1].selected, vec!["Billing"]);
+        assert_eq!(
+            response.answers[1].custom.as_deref(),
+            Some("keep it simple")
+        );
+        assert_ne!(request_id, "");
+    }
+
+    #[tokio::test]
+    async fn question_modal_supports_a_custom_only_answer() {
+        let mut state = state();
+        let request = QuestionRequest::new(vec![hilo_core::interaction::UserQuestion {
+            header: "Database".into(),
+            question: "Which database?".into(),
+            options: vec![
+                hilo_core::interaction::QuestionOption {
+                    label: "SQLite".into(),
+                    description: None,
+                },
+                hilo_core::interaction::QuestionOption {
+                    label: "PostgreSQL".into(),
+                    description: None,
+                },
+            ],
+            multi_select: false,
+            allow_custom: true,
+        }]);
+        let (respond, rx) = oneshot::channel();
+        state.open_question(request, respond);
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Enter);
+        for ch in "MySQL".chars() {
+            press(&mut state, KeyCode::Char(ch));
+        }
+        press(&mut state, KeyCode::Enter);
+        assert!(state.question.is_none());
+        let response = rx.await.unwrap().expect("submitted response");
+        assert!(response.answers[0].selected.is_empty());
+        assert_eq!(response.answers[0].custom.as_deref(), Some("MySQL"));
+    }
+
+    #[tokio::test]
+    async fn question_modal_escape_dismisses_and_question_closed_clears_it() {
+        let mut state = state();
+        let request = two_question_request();
+        let (respond, rx) = oneshot::channel();
+        state.open_question(request, respond);
+        press(&mut state, KeyCode::Esc);
+        assert!(state.question.is_none());
+        assert!(rx.await.unwrap().is_none());
+
+        let request = two_question_request();
+        let request_id = request.id.clone();
+        let (respond, _rx) = oneshot::channel();
+        state.open_question(request, respond);
+        state.apply_event(UiEvent::QuestionClosed { request_id });
+        assert!(state.question.is_none());
+    }
+
+    #[tokio::test]
+    async fn question_modal_ctrl_c_interrupts_the_turn() {
+        let mut state = state();
+        state.running = true;
+        let (respond, _rx) = oneshot::channel();
+        state.open_question(two_question_request(), respond);
+        let action = state.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(matches!(action, Action::Interrupt));
     }
 }

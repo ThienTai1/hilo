@@ -8,11 +8,11 @@ pub struct EditTool;
 
 #[async_trait]
 impl Tool for EditTool {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "edit"
     }
 
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         "Apply a bounded edit to an existing file by replacing an exact string. Fails unless old_string occurs exactly once, unless replace_all is true."
     }
 

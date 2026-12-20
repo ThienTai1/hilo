@@ -2,6 +2,9 @@ use super::super::{components, state::TuiState};
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout},
+    style::Style,
+    text::Span,
+    widgets::{Block, BorderType, Borders, Padding},
 };
 
 pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLayout {
@@ -18,10 +21,51 @@ pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLa
         ])
         .split(area);
     components::header::header(f, chunks[0], s);
-    let transcript_layout = components::transcript::transcript(f, chunks[1], s);
+    let transcript_block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(if s.transcript_focus {
+            crate::theme::accent()
+        } else {
+            crate::theme::muted()
+        }))
+        .padding(Padding::horizontal(1))
+        .title(Span::styled(
+            if s.transcript_focus {
+                " Transcript · focused "
+            } else {
+                " Transcript "
+            },
+            Style::default().fg(if s.transcript_focus {
+                crate::theme::accent()
+            } else {
+                crate::theme::muted()
+            }),
+        ));
+    let transcript_layout =
+        if s.sidebar_open && area.width >= components::sidebar::MIN_TERMINAL_WIDTH {
+            let body = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Min(40),
+                    Constraint::Length(components::sidebar::SIDEBAR_WIDTH),
+                ])
+                .split(chunks[1]);
+            let inner = transcript_block.inner(body[0]);
+            f.render_widget(transcript_block, body[0]);
+            let layout = components::transcript::transcript(f, inner, s);
+            components::sidebar::sidebar(f, body[1], s);
+            layout
+        } else {
+            let inner = transcript_block.inner(chunks[1]);
+            f.render_widget(transcript_block, chunks[1]);
+            components::transcript::transcript(f, inner, s)
+        };
     components::composer::composer(f, chunks[2], s);
     components::status_bar::footer(f, chunks[3], s);
-    if let Some(p) = &s.pending {
+    if let Some(q) = &s.question {
+        components::modals::question(f, area, q);
+    } else if let Some(p) = &s.pending {
         components::modals::approval(f, area, p);
     } else if let Some(p) = &s.auth_prompt {
         components::modals::auth_prompt(f, area, p);
@@ -29,6 +73,8 @@ pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLa
         components::modals::rename(f, area, s);
     } else if s.help_open {
         components::modals::help(f, area, s);
+    } else if s.mcp_open {
+        components::modals::mcp(f, area, s);
     } else if s.session_picker_open {
         components::modals::session_picker(f, area, s);
     } else if s.model_picker_open {

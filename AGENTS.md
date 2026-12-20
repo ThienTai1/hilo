@@ -12,14 +12,17 @@ truth is `hilo-product-requirements-v0.2-pi-inspired.md`.
 
 - Rust only. Do not introduce an agent framework or a TypeScript/runtime bridge.
 - Keep the agent core independent from the CLI. New presentation features belong
-  behind the `AgentUi` trait, not inside `src/agent/`.
-- TUI code (`src/tui/`) is presentation only. It must not change agent, provider,
-  session, or tool behaviour; extend `AgentUi` instead.
-- Keep provider-specific logic inside `src/provider/`. The agent loop must not
-  branch on provider kind.
-- Every tool call must go through `src/permission/` before execution.
-- Code Mode scripts (`src/program/`) must never receive filesystem, network, or
-  clock access directly. Every effect is a permission-checked tool call.
+  behind the `AgentUi` trait, not inside `crates/core/src/agent/`.
+- TUI code (`crates/tui/`) is presentation only. It must not change agent,
+  provider, session, or tool behaviour; extend `AgentUi` instead.
+- Keep provider-specific logic inside `crates/core/src/provider/`. The agent
+  loop must not branch on provider kind.
+- Every tool call must go through `crates/core/src/permission/` before execution.
+- Code Mode scripts (`crates/program/`) must never receive filesystem, network,
+  or clock access directly. Every effect is a permission-checked tool call.
+- `hilo-program` owns only the interpreter and host-call bridge and must not
+  depend on `hilo-core`. Config, registry, risk, and permission adaptation stay
+  in `crates/core/src/program.rs`.
 - File tools must stay inside the repository root, including symlink checks.
 - Sessions are append-only. Do not destructively rewrite history to shorten
   context; compaction (when added) should append a summary entry.
@@ -46,21 +49,22 @@ truth is `hilo-product-requirements-v0.2-pi-inspired.md`.
 ```bash
 cargo fmt
 cargo check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
 ## Layout
 
-- `src/agent/` — loop and UI boundary
-- `src/provider/` — request/streaming contract + adapters
-- `src/tools/` — tool trait, registry, built-ins
-- `src/program/` — Code Mode interpreter and its host bridge
-- `src/permission/` — central approval policy
-- `src/session/` — session model and JSONL persistence
-- `src/context/` — request assembly
-- `src/resources/` — project instruction discovery
-- `src/app.rs` — dependency wiring
+- `crates/core/src/agent/` — loop and UI boundary
+- `crates/core/src/provider/` — request/streaming contract + adapters
+- `crates/core/src/tools/` — tool trait, registry, built-ins
+- `crates/core/src/program.rs` — adapter to the Code Mode interpreter crate
+- `crates/program/src/` — standalone QuickJS Code Mode interpreter and host bridge
+- `crates/core/src/permission/` — central approval policy
+- `crates/core/src/session/` — session model and JSONL persistence
+- `crates/core/src/context/` — request assembly
+- `crates/core/src/resources/` — project instruction discovery
+- `crates/core/src/app.rs` — dependency wiring
 - `src/cli.rs` — line-based terminal client
-- `src/tui/` — Ratatui client (state, channel UI, render)
+- `crates/tui/src/` — Ratatui client (state, channel UI, render)
 - `docs/` — architecture, guides, development notes

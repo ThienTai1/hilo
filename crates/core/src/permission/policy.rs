@@ -163,6 +163,7 @@ impl PermissionLayer {
                     Decision::Ask
                 }
             }
+            Risk::External => Decision::Ask,
         }
     }
 

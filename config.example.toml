@@ -69,6 +69,24 @@ max_tokens = 4096
 # Sends Ollama's `think: true` and surfaces the streamed reasoning separately.
 # thinking = true
 
+# Ollama on another device (LAN, VPN, or authenticating TLS reverse proxy).
+# Start the remote server reachable from this machine, e.g.
+#   OLLAMA_HOST=0.0.0.0:11434 ollama serve
+# Use `hilo --endpoint gpu-box` or the TUI `/model gpu-box` to switch.
+# In the TUI, `/settings` also lets you edit the active server URL / IP directly.
+# A bare Ollama IP/host (or `host:port`) is normalized to `http://host:11434`
+# (or `http://host:port`).
+# [[endpoints]]
+# name = "gpu-box"
+# provider = "ollama"
+# base_url = "http://192.168.1.50:11434"
+# model = "qwen2.5"
+# timeout_secs = 120
+# max_tokens = 4096
+# Optional bearer token for an authenticating reverse proxy in front of Ollama.
+# api_key_env = "GPU_OLLAMA_TOKEN"
+# thinking = true
+
 [[endpoints]]
 name = "openai"
 provider = "openai"

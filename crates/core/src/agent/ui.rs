@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 
+use crate::interaction::{QuestionRequest, QuestionResponse};
 use crate::permission::{ApprovalDecision, ApprovalRequest};
 use crate::provider::{TokenUsage, ToolCall};
 use crate::tools::ToolOutcome;
@@ -40,6 +41,17 @@ pub trait AgentUi: Send {
 
     /// Ask the user to approve a risky operation.
     async fn approve(&mut self, request: &ApprovalRequest) -> ApprovalDecision;
+
+    /// An interactive question prompt is no longer active (timed out or was
+    /// cancelled). Clients should close the matching modal.
+    fn on_question_closed(&mut self, _request_id: &str) {}
+
+    /// Show structured choice/follow-up questions. Returning `None` means the
+    /// user dismissed the prompt; the model receives an error tool result.
+    /// The default is suitable for non-interactive clients.
+    async fn ask_user(&mut self, _request: &QuestionRequest) -> Option<QuestionResponse> {
+        None
+    }
 }
 
 /// A UI for non-interactive runs: streams text, auto-denies approvals.

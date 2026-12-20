@@ -281,13 +281,24 @@ pub struct Config {
     pub storage: StorageConfig,
     #[serde(default)]
     pub settings: SettingsConfig,
+    #[serde(default)]
+    pub mcp: McpConfig,
+}
+
+/// Configured MCP servers. Servers stay connected only when the user opens
+/// the MCP picker; their tools remain disabled until explicitly enabled.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct McpConfig {
+    #[serde(default)]
+    pub servers: Vec<hilo_mcp::ServerConfig>,
 }
 
 impl Config {
     /// Load configuration, applying environment overrides and sensible defaults.
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
         let mut config = match explicit {
-            Some(path) => Self::from_file(path)?,
+            Some(path) if path.exists() => Self::from_file(path)?,
+            Some(_) => Self::default(),
             None => match Self::default_path() {
                 Some(path) if path.exists() => Self::from_file(&path)?,
                 _ => Self::default(),
@@ -394,9 +405,7 @@ impl Config {
         }
 
         for endpoint in &mut self.endpoints {
-            if endpoint.base_url.trim().is_empty() {
-                endpoint.base_url = endpoint.provider.default_base_url().to_string();
-            }
+            endpoint.base_url = normalize_endpoint_base_url(endpoint.provider, &endpoint.base_url);
         }
 
         if self.default_endpoint.is_none() {
@@ -405,17 +414,26 @@ impl Config {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        hilo_mcp::validate_servers(&self.mcp.servers)
+            .map_err(|error| HiloError::Config(error.to_string()))?;
         if self.endpoints.is_empty() {
             return Err(HiloError::Config(
                 "at least one endpoint must be configured".to_string(),
             ));
         }
 
+        let mut names = std::collections::HashSet::new();
         for endpoint in &self.endpoints {
             if endpoint.name.trim().is_empty() {
                 return Err(HiloError::Config(
                     "endpoint names must not be empty".to_string(),
                 ));
+            }
+            if !names.insert(endpoint.name.as_str()) {
+                return Err(HiloError::Config(format!(
+                    "duplicate endpoint name '{}'",
+                    endpoint.name
+                )));
             }
             if endpoint.base_url.trim().is_empty() {
                 return Err(HiloError::Config(format!(
@@ -423,6 +441,7 @@ impl Config {
                     endpoint.name
                 )));
             }
+            validate_base_url(&endpoint.name, &endpoint.base_url)?;
             if endpoint.model.trim().is_empty() {
                 return Err(HiloError::Config(format!(
                     "endpoint '{}' has an empty model",
@@ -443,6 +462,70 @@ impl Config {
 
     pub fn endpoint(&self, name: &str) -> Option<&EndpointConfig> {
         self.endpoints.iter().find(|e| e.name == name)
+    }
+
+    /// Add a new Ollama endpoint with a normalized URL/IP and validate the config.
+    pub fn add_ollama_endpoint(
+        &mut self,
+        name: &str,
+        base_url: &str,
+        model: Option<&str>,
+    ) -> Result<&EndpointConfig> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(HiloError::Config(
+                "endpoint name cannot be empty".to_string(),
+            ));
+        }
+        if self.endpoints.iter().any(|e| e.name == name) {
+            return Err(HiloError::Config(format!(
+                "endpoint '{name}' already exists"
+            )));
+        }
+        let normalized_url = normalize_endpoint_base_url(ProviderKind::Ollama, base_url);
+        let default_model = model
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| {
+                self.endpoints
+                    .iter()
+                    .find(|e| e.provider == ProviderKind::Ollama && !e.model.is_empty())
+                    .map(|e| e.model.clone())
+                    .unwrap_or_else(|| "qwen2.5-coder:7b".to_string())
+            });
+        self.endpoints.push(EndpointConfig {
+            name: name.to_string(),
+            provider: ProviderKind::Ollama,
+            base_url: normalized_url,
+            model: default_model,
+            api_key_env: None,
+            timeout_secs: default_timeout_secs(),
+            max_tokens: default_max_tokens(),
+            thinking: false,
+            context_window: None,
+        });
+        self.validate()?;
+        Ok(self.endpoints.last().expect("just pushed endpoint"))
+    }
+
+    /// Remove a configured endpoint by name. Keeps at least one endpoint.
+    pub fn remove_endpoint(&mut self, name: &str) -> Result<()> {
+        let name = name.trim();
+        if self.endpoints.len() <= 1 {
+            return Err(HiloError::Config(
+                "cannot remove the only configured endpoint".to_string(),
+            ));
+        }
+        let Some(pos) = self.endpoints.iter().position(|e| e.name == name) else {
+            return Err(HiloError::Config(format!("unknown endpoint '{name}'")));
+        };
+        self.endpoints.remove(pos);
+        if self.default_endpoint.as_deref() == Some(name) {
+            self.default_endpoint = self.endpoints.first().map(|e| e.name.clone());
+        }
+        self.validate()?;
+        Ok(())
     }
 
     pub fn default_endpoint(&self) -> &EndpointConfig {
@@ -477,8 +560,10 @@ impl Config {
 /// The configuration values the TUI settings screen can edit. This is a
 /// presentation-neutral snapshot: Agent Core still owns validation and
 /// persistence through [`Config`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditableSettings {
+    /// Base URL of the active endpoint; editable to point Ollama at another device.
+    pub base_url: String,
     pub thinking: bool,
     pub tool_mode: ToolMode,
     pub theme: Theme,
@@ -504,6 +589,7 @@ pub struct EditableSettings {
 impl Default for EditableSettings {
     fn default() -> Self {
         Self {
+            base_url: "http://localhost:11434".to_string(),
             thinking: false,
             tool_mode: ToolMode::Direct,
             theme: Theme::Dark,
@@ -532,6 +618,9 @@ impl EditableSettings {
     pub fn from_config(config: &Config, endpoint: &str) -> Self {
         let endpoint = config.endpoint(endpoint);
         Self {
+            base_url: endpoint
+                .map(|endpoint| endpoint.base_url.clone())
+                .unwrap_or_else(|| "http://localhost:11434".to_string()),
             thinking: endpoint.map(|endpoint| endpoint.thinking).unwrap_or(false),
             tool_mode: config.runtime.tool_mode,
             theme: config.settings.theme,
@@ -613,10 +702,75 @@ impl EditableSettings {
         let Some(endpoint_config) = endpoint_config else {
             return Err(HiloError::Config(format!("unknown endpoint '{endpoint}'")));
         };
+        endpoint_config.base_url =
+            normalize_endpoint_base_url(endpoint_config.provider, &self.base_url);
         endpoint_config.thinking = self.thinking;
 
         config.validate()
     }
+}
+
+/// Normalize a configured base URL. Empty values fall back to the provider
+/// default. For Ollama, a bare `host`, `host:port`, IPv4 address, or IPv6
+/// literal gets `http://` and the default Ollama port `11434` when no port is
+/// present, so a remote device can be entered simply as `192.168.1.50`.
+fn normalize_endpoint_base_url(provider: ProviderKind, raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return provider.default_base_url().to_string();
+    }
+    let candidate = if provider == ProviderKind::Ollama && !raw.contains("://") {
+        let authority = if raw.starts_with('[') {
+            if raw.contains("]:") {
+                raw.to_string()
+            } else {
+                format!("{raw}:11434")
+            }
+        } else {
+            match raw.matches(':').count() {
+                0 => format!("{raw}:11434"),
+                1 => raw.to_string(),
+                // Unbracketed IPv6 literal.
+                _ => format!("[{raw}]:11434"),
+            }
+        };
+        format!("http://{authority}")
+    } else {
+        raw.to_string()
+    };
+    candidate.trim_end_matches('/').to_string()
+}
+
+/// Validate an endpoint's HTTP(S) root. Remote Ollama servers use the same
+/// URL format as local ones: `http://host:port`, a hostname, or an IPv6
+/// literal such as `http://[fd00::10]:11434`.
+fn validate_base_url(endpoint: &str, raw: &str) -> Result<()> {
+    let url = reqwest::Url::parse(raw).map_err(|error| {
+        HiloError::Config(format!(
+            "endpoint '{endpoint}' has an invalid base_url '{raw}': {error}"
+        ))
+    })?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(HiloError::Config(format!(
+            "endpoint '{endpoint}' base_url must start with http:// or https://"
+        )));
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err(HiloError::Config(format!(
+            "endpoint '{endpoint}' base_url '{raw}' has no host"
+        )));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(HiloError::Config(format!(
+            "endpoint '{endpoint}' base_url must not contain credentials"
+        )));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(HiloError::Config(format!(
+            "endpoint '{endpoint}' base_url must not contain a query or fragment"
+        )));
+    }
+    Ok(())
 }
 
 fn default_true() -> bool {
@@ -724,14 +878,54 @@ model = "qwen2.5"
         assert!(!config.settings.auto_scroll);
 
         let mut editable = EditableSettings::from_config(&config, "local");
+        editable.base_url = "192.168.1.50".to_string();
         editable.theme = Theme::Light;
         editable.tool_mode = ToolMode::Code;
         editable.apply(&mut config, "local").unwrap();
+        assert_eq!(
+            config.endpoint("local").unwrap().base_url,
+            "http://192.168.1.50:11434"
+        );
         let encoded = toml::to_string_pretty(&config).unwrap();
         let decoded: Config = toml::from_str(&encoded).unwrap();
         assert_eq!(decoded.settings.theme, Theme::Light);
         assert_eq!(decoded.runtime.tool_mode, ToolMode::Code);
+        assert_eq!(
+            decoded.endpoint("local").unwrap().base_url,
+            "http://192.168.1.50:11434"
+        );
         assert!(decoded.settings.show_reasoning);
+    }
+
+    #[test]
+    fn editable_settings_normalize_ollama_ip_and_reject_invalid_urls() {
+        let raw = r#"
+default_endpoint = "local"
+
+[[endpoints]]
+name = "local"
+provider = "ollama"
+base_url = "http://localhost:11434"
+model = "qwen2.5"
+"#;
+        let mut config: Config = toml::from_str(raw).unwrap();
+        config.ensure_defaults();
+        let mut settings = EditableSettings::from_config(&config, "local");
+        for (input, normalized) in [
+            ("192.168.1.50", "http://192.168.1.50:11434"),
+            ("192.168.1.50:1234", "http://192.168.1.50:1234"),
+            ("gpu.local", "http://gpu.local:11434"),
+            ("[fd00::10]", "http://[fd00::10]:11434"),
+            ("fd00::10", "http://[fd00::10]:11434"),
+            ("", "http://localhost:11434"),
+        ] {
+            settings.base_url = input.to_string();
+            settings.apply(&mut config, "local").unwrap();
+            assert_eq!(config.endpoint("local").unwrap().base_url, normalized);
+        }
+
+        settings.base_url = "ftp://192.168.1.50:11434".to_string();
+        assert!(settings.apply(&mut config, "local").is_err());
     }
 
     #[test]
@@ -822,6 +1016,97 @@ api_key_env = "OPENROUTER_API_KEY"
         config.ensure_defaults();
         config.validate().unwrap();
         assert_eq!(config.default_endpoint().provider, ProviderKind::Ollama);
+    }
+
+    #[test]
+    fn normalizes_remote_ollama_urls_across_multiple_devices() {
+        let raw = r#"
+default_endpoint = "gpu"
+
+[[endpoints]]
+name = "gpu"
+provider = "ollama"
+base_url = "192.168.1.50:11434"
+model = "qwen2.5"
+
+[[endpoints]]
+name = "studio"
+provider = "ollama"
+base_url = "http://studio.local:11434/"
+model = "llama3.2"
+
+[[endpoints]]
+name = "ipv6"
+provider = "ollama"
+base_url = "[fd00::10]:11434"
+model = "qwen2.5"
+
+[[endpoints]]
+name = "ip-only"
+provider = "ollama"
+base_url = "192.168.1.51"
+model = "qwen2.5"
+"#;
+        let mut config: Config = toml::from_str(raw).unwrap();
+        config.ensure_defaults();
+        config.validate().unwrap();
+        assert_eq!(config.endpoints.len(), 4);
+        assert_eq!(
+            config.endpoint("gpu").unwrap().base_url,
+            "http://192.168.1.50:11434"
+        );
+        assert_eq!(
+            config.endpoint("studio").unwrap().base_url,
+            "http://studio.local:11434"
+        );
+        assert_eq!(
+            config.endpoint("ipv6").unwrap().base_url,
+            "http://[fd00::10]:11434"
+        );
+        assert_eq!(
+            config.endpoint("ip-only").unwrap().base_url,
+            "http://192.168.1.51:11434"
+        );
+        assert_eq!(config.default_endpoint().name, "gpu");
+    }
+
+    #[test]
+    fn rejects_invalid_endpoint_urls_and_duplicate_names() {
+        let mut config: Config = toml::from_str(
+            r#"
+default_endpoint = "gpu"
+
+[[endpoints]]
+name = "gpu"
+provider = "ollama"
+base_url = "ftp://192.168.1.50:11434"
+model = "qwen2.5"
+"#,
+        )
+        .unwrap();
+        config.ensure_defaults();
+        assert!(config.validate().is_err());
+
+        let mut config: Config = toml::from_str(
+            r#"
+default_endpoint = "gpu"
+
+[[endpoints]]
+name = "gpu"
+provider = "ollama"
+base_url = "http://192.168.1.50:11434"
+model = "qwen2.5"
+
+[[endpoints]]
+name = "gpu"
+provider = "ollama"
+base_url = "http://192.168.1.51:11434"
+model = "qwen2.5"
+"#,
+        )
+        .unwrap();
+        config.ensure_defaults();
+        assert!(config.validate().is_err());
     }
 
     #[test]

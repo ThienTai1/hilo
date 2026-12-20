@@ -70,6 +70,7 @@ pub struct App {
     /// TUI only ever reports the user's choice.
     pub permission_grants: Arc<Mutex<PermissionGrants>>,
     auth: AuthManager,
+    mcp: crate::mcp::McpHub,
 }
 
 impl App {
@@ -93,12 +94,17 @@ impl App {
             .clone()
             .or_else(Config::default_path)
             .unwrap_or_else(|| project_dir.join("hilo.toml"));
+        let create_config = !resolved_config_path.exists();
         let config = Config::load(config_path.as_deref())?;
+        if create_config {
+            config.save(&resolved_config_path)?;
+        }
         let state_path = resolved_config_path.with_extension("state.json");
         let saved_state = load_app_state(&state_path);
 
         let auth = AuthManager::from_env();
         let registry = build_registry_with_auth(&config, auth.clone())?;
+        let mcp = crate::mcp::McpHub::new(config.mcp.servers.clone());
         let store = SessionStore::new(config.sessions_dir());
         let resources = resources::load(&project_dir);
 
@@ -144,6 +150,7 @@ impl App {
             state_path,
             permission_grants: Arc::new(Mutex::new(PermissionGrants::default())),
             auth,
+            mcp,
         })
     }
 
@@ -448,6 +455,48 @@ impl App {
         Ok(self.config_path.clone())
     }
 
+    /// Add a new Ollama server endpoint, persist config, and rebuild providers.
+    pub fn add_ollama_endpoint(
+        &self,
+        name: &str,
+        base_url: &str,
+        model: Option<&str>,
+    ) -> Result<EndpointSummary> {
+        let mut config = self.config();
+        let summary =
+            EndpointSummary::from_endpoint(config.add_ollama_endpoint(name, base_url, model)?);
+        let registry = build_registry_with_auth(&config, self.auth.clone())?;
+        config.save(&self.config_path)?;
+
+        *self
+            .config
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = config;
+        *self
+            .registry
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = registry;
+        Ok(summary)
+    }
+
+    /// Remove a configured endpoint, persist config, and rebuild providers.
+    pub fn remove_endpoint(&self, name: &str) -> Result<()> {
+        let mut config = self.config();
+        config.remove_endpoint(name)?;
+        let registry = build_registry_with_auth(&config, self.auth.clone())?;
+        config.save(&self.config_path)?;
+
+        *self
+            .config
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = config;
+        *self
+            .registry
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = registry;
+        Ok(())
+    }
+
     pub async fn run_turn<U: AgentUi>(
         &self,
         session: &mut Session,
@@ -467,12 +516,25 @@ impl App {
     ) -> Result<TurnOutcome> {
         let config = self.config();
         let provider = self.provider_for_session(&config, session)?;
+        let runner = Arc::new(AppSubagentRunner {
+            config: config.clone(),
+            project_dir: self.project_dir.clone(),
+            permission_grants: Arc::clone(&self.permission_grants),
+            default_endpoint: session.meta.endpoint.clone(),
+            instructions: self.resources.instructions.clone(),
+            cancellation: cancellation.clone(),
+        });
+        let mcp_tools = self.mcp.active_registry().await?;
+        let mut tools = crate::tools::default_registry();
+        tools.extend(mcp_tools);
         let agent = Agent::from_config_with_grants(
             provider,
             &config,
             self.project_dir.clone(),
             Arc::clone(&self.permission_grants),
-        );
+        )
+        .with_tools(tools)
+        .with_subagent_runner(runner);
         agent
             .run_turn_with_cancel(
                 &self.store,
@@ -483,6 +545,87 @@ impl App {
                 cancellation,
             )
             .await
+    }
+
+    /// Connect configured MCP servers and return their tool catalog.
+    pub async fn mcp_catalog(&self) -> Result<Vec<crate::mcp::McpToolSummary>> {
+        self.mcp.catalog().await
+    }
+
+    /// Enable or disable an MCP tool for this application session.
+    pub async fn set_mcp_tool_enabled(&self, name: &str, enabled: bool) -> Result<()> {
+        self.mcp.toggle(name, enabled).await
+    }
+
+    /// Import MCP servers from the user's Codex configuration.
+    pub fn import_codex_mcp(&self) -> Result<usize> {
+        let path = dirs::home_dir()
+            .ok_or_else(|| HiloError::Config("cannot find home directory".into()))?
+            .join(".codex")
+            .join("config.toml");
+        let raw = fs::read_to_string(&path).map_err(|error| {
+            HiloError::Config(format!(
+                "cannot read Codex config {}: {error}",
+                path.display()
+            ))
+        })?;
+        let imported = crate::mcp::import_codex_config(&raw)?;
+        let mut config = self
+            .config
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut updated = config.clone();
+        let mut added = 0;
+        for server in &imported {
+            if !updated
+                .mcp
+                .servers
+                .iter()
+                .any(|existing| existing.name == server.name)
+            {
+                updated.mcp.servers.push(server.clone());
+                added += 1;
+            }
+        }
+        updated.save(&self.config_path)?;
+        self.mcp.add_servers(&imported)?;
+        *config = updated;
+        Ok(added)
+    }
+
+    pub fn clear_mcp_tools(&self) {
+        self.mcp.clear_enabled();
+    }
+
+    /// Run a one-off isolated subagent turn (manually triggered by the user)
+    /// without polluting the active session's persisted history.
+    pub async fn run_subagent(
+        &self,
+        session: &Session,
+        prompt: &str,
+        endpoint: Option<&str>,
+        cancellation: &Cancellation,
+    ) -> Result<String> {
+        let config = self.config();
+        let runner = AppSubagentRunner {
+            config,
+            project_dir: self.project_dir.clone(),
+            permission_grants: Arc::clone(&self.permission_grants),
+            default_endpoint: session.meta.endpoint.clone(),
+            instructions: self.resources.instructions.clone(),
+            cancellation: cancellation.clone(),
+        };
+        crate::tools::types::SubagentRunner::run(
+            &runner,
+            crate::tools::types::SubagentRequest {
+                prompt: prompt.to_string(),
+                endpoint: endpoint.map(ToOwned::to_owned),
+                read_only: true,
+                max_iterations: 8,
+            },
+        )
+        .await
+        .map_err(HiloError::Config)
     }
 
     /// Compact the session's active context into an appended summary note.
@@ -507,12 +650,21 @@ impl App {
         self.ensure_project_session(session)?;
         let config = self.config();
         let provider = self.provider_for_session(&config, session)?;
+        let runner = Arc::new(AppSubagentRunner {
+            config: config.clone(),
+            project_dir: self.project_dir.clone(),
+            permission_grants: Arc::clone(&self.permission_grants),
+            default_endpoint: session.meta.endpoint.clone(),
+            instructions: self.resources.instructions.clone(),
+            cancellation: cancellation.clone(),
+        });
         let agent = Agent::from_config_with_grants(
             provider,
             &config,
             self.project_dir.clone(),
             Arc::clone(&self.permission_grants),
-        );
+        )
+        .with_subagent_runner(runner);
         agent
             .compact_with_cancel(&self.store, session, instructions, cancellation)
             .await
@@ -643,4 +795,98 @@ fn expand_tilde(path: &Path) -> PathBuf {
         return home.join(rest);
     }
     path.to_path_buf()
+}
+
+struct AppSubagentRunner {
+    config: Config,
+    project_dir: PathBuf,
+    permission_grants: Arc<std::sync::Mutex<crate::permission::PermissionGrants>>,
+    default_endpoint: String,
+    instructions: Option<String>,
+    cancellation: Cancellation,
+}
+
+impl std::fmt::Debug for AppSubagentRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppSubagentRunner")
+            .field("default_endpoint", &self.default_endpoint)
+            .finish()
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::tools::types::SubagentRunner for AppSubagentRunner {
+    async fn run(
+        &self,
+        request: crate::tools::types::SubagentRequest,
+    ) -> std::result::Result<String, String> {
+        let endpoint_name = request
+            .endpoint
+            .as_deref()
+            .unwrap_or(&self.default_endpoint);
+        let endpoint = self
+            .config
+            .endpoint(endpoint_name)
+            .ok_or_else(|| format!("unknown endpoint '{endpoint_name}'"))?;
+        let provider = crate::provider::build_provider(endpoint).map_err(|e| e.to_string())?;
+
+        let store_dir = std::env::temp_dir().join("hilo-subagents");
+        let store = SessionStore::new(store_dir);
+        let mut child_session = Session::new(SessionMeta::new(
+            self.project_dir.clone(),
+            endpoint.name.clone(),
+            endpoint.model.clone(),
+        ));
+        let agent = Agent::from_config_with_grants(
+            provider,
+            &self.config,
+            self.project_dir.clone(),
+            Arc::clone(&self.permission_grants),
+        )
+        .with_tools(crate::tools::subagent_registry(request.read_only))
+        .with_max_iterations(request.max_iterations);
+
+        let mut ui = SubagentUi::default();
+        agent
+            .run_turn_with_cancel(
+                &store,
+                &mut child_session,
+                &request.prompt,
+                self.instructions.as_deref(),
+                &mut ui,
+                &self.cancellation,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+        Ok(ui.output)
+    }
+}
+
+#[derive(Default)]
+struct SubagentUi {
+    output: String,
+}
+
+#[async_trait::async_trait]
+impl AgentUi for SubagentUi {
+    fn on_text(&mut self, text: &str) {
+        self.output.push_str(text);
+    }
+
+    fn on_tool_start(&mut self, _call: &crate::provider::ToolCall) {}
+
+    fn on_tool_result(
+        &mut self,
+        _call: &crate::provider::ToolCall,
+        _outcome: &crate::tools::ToolOutcome,
+    ) {
+    }
+
+    async fn approve(
+        &mut self,
+        _request: &crate::permission::ApprovalRequest,
+    ) -> crate::permission::ApprovalDecision {
+        crate::permission::ApprovalDecision::Allow
+    }
 }

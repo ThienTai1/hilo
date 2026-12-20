@@ -60,7 +60,7 @@ pub(crate) fn settings(f: &mut Frame, area: Rect, s: &TuiState) {
             Style::default().fg(theme::body())
         };
         let kind_hint = match row.kind {
-            SettingKind::Number => "✎",
+            SettingKind::Number | SettingKind::Text => "✎",
             SettingKind::Choice => "‹ ›",
             SettingKind::Bool => " ",
         };
@@ -79,19 +79,37 @@ pub(crate) fn settings(f: &mut Frame, area: Rect, s: &TuiState) {
             ),
         ]));
     }
-    if let Some(status) = &s.settings.status {
-        lines.push(Line::from(Span::styled(
-            status.clone(),
-            Style::default().fg(theme::error()),
-        )));
-    }
-
-    let visible = inner.height as usize;
+    let status_height = if s.settings.status.is_some() {
+        2.min(inner.height)
+    } else {
+        0
+    };
+    let body_height = inner.height.saturating_sub(status_height);
+    let body = Rect {
+        height: body_height,
+        ..inner
+    };
+    let visible = body_height as usize;
     let scroll = selected_line.saturating_sub(visible.saturating_sub(1));
     let shown = lines
         .into_iter()
         .skip(scroll)
         .take(visible.max(1))
         .collect::<Vec<_>>();
-    f.render_widget(Paragraph::new(shown).wrap(Wrap { trim: false }), inner);
+    if body_height > 0 {
+        f.render_widget(Paragraph::new(shown).wrap(Wrap { trim: false }), body);
+    }
+    if let Some(status) = &s.settings.status {
+        let status_area = Rect {
+            y: inner.y + body_height,
+            height: status_height,
+            ..inner
+        };
+        f.render_widget(
+            Paragraph::new(status.as_str())
+                .style(Style::default().fg(theme::error()))
+                .wrap(Wrap { trim: false }),
+            status_area,
+        );
+    }
 }

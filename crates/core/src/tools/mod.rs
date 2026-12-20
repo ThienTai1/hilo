@@ -1,7 +1,9 @@
+pub mod ask;
 pub mod bash;
 pub mod edit;
 pub mod read;
 pub mod registry;
+pub mod subagent;
 pub mod types;
 pub mod util;
 pub mod web;
@@ -95,11 +97,27 @@ pub(crate) fn file_diff(path: &str, before: Option<&str>, after: &str) -> String
 /// Register the enabled built-in tools.
 pub fn default_registry() -> ToolRegistry {
     let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(ask::AskUserTool));
     registry.register(Arc::new(read::ReadTool));
     registry.register(Arc::new(write::WriteTool));
     registry.register(Arc::new(edit::EditTool));
     registry.register(Arc::new(bash::BashTool));
     registry.register(Arc::new(web::WebSearchTool::new()));
     registry.register(Arc::new(web::WebFetchTool));
+    registry
+}
+
+/// Register tools available to a child subagent (never includes `subagent`
+/// itself to prevent unbounded recursion).
+pub fn subagent_registry(read_only: bool) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(read::ReadTool));
+    registry.register(Arc::new(web::WebSearchTool::new()));
+    registry.register(Arc::new(web::WebFetchTool));
+    if !read_only {
+        registry.register(Arc::new(write::WriteTool));
+        registry.register(Arc::new(edit::EditTool));
+        registry.register(Arc::new(bash::BashTool));
+    }
     registry
 }
