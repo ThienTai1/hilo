@@ -48,11 +48,11 @@ impl WebSearchTool {
 
 #[async_trait]
 impl Tool for WebSearchTool {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "web_search"
     }
 
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         "Search the public web and return a short list of result titles, URLs, and snippets."
     }
 
@@ -148,11 +148,11 @@ pub struct WebFetchTool;
 
 #[async_trait]
 impl Tool for WebFetchTool {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "web_fetch"
     }
 
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         "Fetch an HTTP or HTTPS URL and return its content. HTML is converted to Markdown by default; use format \"text\" for plain text or \"html\" for the raw response body."
     }
 
