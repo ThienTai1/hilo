@@ -449,7 +449,7 @@ Hilo exposes seven built-in tools in direct mode:
 | `write` | Create or overwrite a file in the repository | Repository write |
 | `edit` | Replace an exact string in a file | Repository write |
 | `bash` | Run a shell command | Shell or destructive |
-| `web_search` | Search the public web (DuckDuckGo HTML results) | Read-only |
+| `web_search` | Search the public web with TinyFish TinySearch | Read-only |
 | `web_fetch` | Fetch an HTTP(S) URL, converting HTML to Markdown by default | Read-only |
 
 `ask_user` accepts up to five questions per call, each with 2–6 options and an

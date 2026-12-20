@@ -1,4 +1,4 @@
-use std::{collections::HashSet, time::Duration};
+use std::{env, time::Duration};
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -11,16 +11,17 @@ use serde_json::{Value, json};
 
 use super::types::{Tool, ToolContext, ToolOutcome};
 
-const DEFAULT_SEARCH_ENDPOINT: &str = "https://html.duckduckgo.com/html/";
+const DEFAULT_SEARCH_ENDPOINT: &str = "https://api.search.tinyfish.ai/";
 const USER_AGENT_VALUE: &str =
     "Mozilla/5.0 (compatible; Hilo/0.2; +https://github.com/ThienTai1/hilo)";
 const MAX_SEARCH_RESULTS: usize = 10;
 const MIN_RAW_FETCH_BYTES: usize = 256 * 1024;
 const MAX_RAW_FETCH_BYTES: usize = 2 * 1024 * 1024;
 
-/// Search the public web through DuckDuckGo's HTML results page.
+/// Search the public web through TinyFish TinySearch.
 pub struct WebSearchTool {
     endpoint: String,
+    api_key: Option<String>,
 }
 
 impl Default for WebSearchTool {
@@ -33,16 +34,22 @@ impl WebSearchTool {
     pub fn new() -> Self {
         Self {
             endpoint: DEFAULT_SEARCH_ENDPOINT.to_string(),
+            api_key: None,
         }
     }
 
-    /// Build a search tool against a custom HTML results endpoint. The
-    /// response must use DuckDuckGo-style `result__a` and `result__snippet`
-    /// markup. This keeps tests and local mirrors off the public network.
+    /// Build a search tool against a custom TinySearch-compatible endpoint.
     pub fn with_endpoint(endpoint: impl Into<String>) -> Self {
         Self {
             endpoint: endpoint.into(),
+            api_key: None,
         }
+    }
+
+    /// Override the API key, primarily for tests and explicit configuration.
+    pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(api_key.into());
+        self
     }
 }
 
@@ -87,11 +94,21 @@ impl Tool for WebSearchTool {
             .unwrap_or(5)
             .clamp(1, MAX_SEARCH_RESULTS);
 
+        let api_key = self
+            .api_key
+            .clone()
+            .or_else(|| env::var("TINYFISH_API_KEY").ok());
+        let Some(api_key) = api_key.filter(|key| !key.trim().is_empty()) else {
+            return ToolOutcome::error(
+                "web_search: TinyFish API key is not configured; set TINYFISH_API_KEY and restart Hilo",
+            );
+        };
+
         let mut endpoint = match validate_http_url(&self.endpoint) {
             Ok(url) => url,
             Err(error) => return ToolOutcome::error(format!("web_search: {error}")),
         };
-        endpoint.query_pairs_mut().append_pair("q", query);
+        endpoint.query_pairs_mut().append_pair("query", query);
 
         let client = match http_client(ctx.timeout) {
             Ok(client) => client,
@@ -99,7 +116,8 @@ impl Tool for WebSearchTool {
         };
         let response = match client
             .get(endpoint)
-            .header(ACCEPT, "text/html,application/xhtml+xml")
+            .header(ACCEPT, "application/json")
+            .header("X-API-Key", api_key)
             .send()
             .await
         {
@@ -119,22 +137,34 @@ impl Tool for WebSearchTool {
             Ok(body) => body,
             Err(error) => return ToolOutcome::error(format!("web_search: {error}")),
         };
-        let html = String::from_utf8_lossy(&body);
-        let results = parse_search_results(&html, max_results);
+        let payload: Value = match serde_json::from_slice(&body) {
+            Ok(payload) => payload,
+            Err(error) => {
+                return ToolOutcome::error(format!(
+                    "web_search: TinyFish returned invalid JSON: {error}"
+                ));
+            }
+        };
+        let Some(results) = payload.get("results").and_then(Value::as_array) else {
+            return ToolOutcome::error(
+                "web_search: TinyFish response is missing the results array",
+            );
+        };
         if results.is_empty() {
             return ToolOutcome::ok(format!("No web results found for '{query}'."));
         }
 
         let mut output = String::new();
-        for (index, result) in results.iter().enumerate() {
-            output.push_str(&format!(
-                "{}. {}\n{}\n",
-                index + 1,
-                result.title,
-                result.url
-            ));
-            if !result.snippet.is_empty() {
-                output.push_str(&result.snippet);
+        for (index, result) in results.iter().take(max_results).enumerate() {
+            let title = result
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Untitled result");
+            let url = result.get("url").and_then(Value::as_str).unwrap_or("");
+            let snippet = result.get("snippet").and_then(Value::as_str).unwrap_or("");
+            output.push_str(&format!("{}. {}\n{}\n", index + 1, title, url));
+            if !snippet.is_empty() {
+                output.push_str(snippet);
                 output.push('\n');
             }
             output.push('\n');
@@ -345,109 +375,6 @@ fn is_textual_content_type(content_type: &str) -> bool {
         )
         || mime.ends_with("+json")
         || mime.ends_with("+xml")
-}
-
-struct SearchResult {
-    title: String,
-    url: String,
-    snippet: String,
-}
-
-struct SnippetSpan {
-    start: usize,
-    text: String,
-}
-
-fn parse_search_results(html: &str, max_results: usize) -> Vec<SearchResult> {
-    let anchor_re = Regex::new(r"(?is)<a\b([^>]*)>(.*?)</a>").expect("valid anchor regex");
-    let snippet_re = Regex::new(r"(?is)<(?:a|div|td|span)\b([^>]*)>(.*?)</(?:a|div|td|span)>")
-        .expect("valid snippet regex");
-
-    let mut snippets = Vec::new();
-    for caps in snippet_re.captures_iter(html) {
-        let attrs = caps.get(1).map_or("", |m| m.as_str());
-        let class = extract_attr(attrs, "class").unwrap_or_default();
-        if class
-            .split_whitespace()
-            .any(|token| token == "result__snippet" || token == "result-snippet")
-        {
-            let start = caps.get(0).map_or(0, |m| m.start());
-            let text = clean_inline(caps.get(2).map_or("", |m| m.as_str()));
-            snippets.push(SnippetSpan { start, text });
-        }
-    }
-
-    let mut results = Vec::new();
-    let mut seen = HashSet::new();
-    for caps in anchor_re.captures_iter(html) {
-        let attrs = caps.get(1).map_or("", |m| m.as_str());
-        let class = extract_attr(attrs, "class").unwrap_or_default();
-        if !class
-            .split_whitespace()
-            .any(|token| token == "result__a" || token == "result-link")
-        {
-            continue;
-        }
-        let Some(href) = extract_attr(attrs, "href") else {
-            continue;
-        };
-        let Some(url) = resolve_search_url(&href) else {
-            continue;
-        };
-        if !seen.insert(url.clone()) {
-            continue;
-        }
-        let title = clean_inline(caps.get(2).map_or("", |m| m.as_str()));
-        if title.is_empty() {
-            continue;
-        }
-        let anchor_end = caps.get(0).map_or(0, |m| m.end());
-        let snippet = snippets
-            .iter()
-            .find(|snippet| snippet.start >= anchor_end)
-            .map(|snippet| snippet.text.clone())
-            .unwrap_or_default();
-        results.push(SearchResult {
-            title,
-            url,
-            snippet,
-        });
-        if results.len() >= max_results {
-            break;
-        }
-    }
-    results
-}
-
-fn resolve_search_url(href: &str) -> Option<String> {
-    let href = decode_entities(href.trim());
-    if href.is_empty()
-        || href.starts_with('#')
-        || href.to_ascii_lowercase().starts_with("javascript:")
-    {
-        return None;
-    }
-    let base = Url::parse("https://duckduckgo.com").ok()?;
-    let parsed = if href.starts_with("//") {
-        Url::parse(&format!("https:{href}")).ok()?
-    } else if href.starts_with('/') {
-        base.join(&href).ok()?
-    } else {
-        Url::parse(&href).ok()?
-    };
-    let is_duckduckgo = parsed
-        .host_str()
-        .is_some_and(|host| host == "duckduckgo.com" || host.ends_with(".duckduckgo.com"));
-    if is_duckduckgo && parsed.path().starts_with("/l/") {
-        let target = parsed
-            .query_pairs()
-            .find(|(key, _)| key == "uddg")
-            .map(|(_, value)| value.into_owned())?;
-        return validate_http_url(&target).ok().map(|url| url.to_string());
-    }
-    validate_http_url(parsed.as_str())
-        .ok()
-        .map(|url| url.to_string())
 }
 
 fn extract_attr(attrs: &str, name: &str) -> Option<String> {
@@ -797,26 +724,6 @@ mod tests {
         assert!(text.contains("Title"));
         assert!(text.contains("Hello world"));
         assert!(!text.contains("x()"));
-    }
-
-    #[test]
-    fn parses_duckduckgo_results_and_redirect_urls() {
-        let html = r#"
-            <div class="result">
-              <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&amp;rut=abc">Example <b>A</b></a>
-              <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa">First &amp; snippet</a>
-            </div>
-            <div class="result">
-              <a class="result__a" href="https://example.org/b">Second result</a>
-              <div class="result__snippet">Second snippet</div>
-            </div>"#;
-        let results = parse_search_results(html, 10);
-        assert_eq!(results.len(), 2);
-        assert_eq!(results[0].title, "Example A");
-        assert_eq!(results[0].url, "https://example.com/a");
-        assert_eq!(results[0].snippet, "First & snippet");
-        assert_eq!(results[1].url, "https://example.org/b");
-        assert_eq!(results[1].snippet, "Second snippet");
     }
 
     #[test]

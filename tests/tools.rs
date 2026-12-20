@@ -207,20 +207,16 @@ async fn bash_runs_and_reports_exit_status() {
 }
 
 #[tokio::test]
-async fn web_search_parses_html_results_from_a_local_endpoint() {
-    let html = r#"
-        <div class="result">
-          <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Frust&amp;rut=x">Rust <b>language</b></a>
-          <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Frust">A systems programming language</a>
-        </div>
-        <div class="result">
-          <a class="result__a" href="https://example.org/docs">Rust docs</a>
-          <div class="result__snippet">Official documentation</div>
-        </div>"#;
-    let (endpoint, server) = serve_once(html, "text/html; charset=utf-8").await;
+async fn web_search_parses_tinyfish_json_from_a_local_endpoint() {
+    let json = r#"{"total_results":2,"page":0,"results":[
+        {"position":1,"title":"Rust language","url":"https://example.com/rust","snippet":"A systems programming language","site_name":"Example"},
+        {"position":2,"title":"Rust docs","url":"https://example.org/docs","snippet":"Official documentation","site_name":"Example Org"}
+    ]}"#;
+    let (endpoint, server) = serve_once(json, "application/json").await;
     let dir = tempfile::tempdir().unwrap();
     let ctx = context(dir.path());
     let outcome = WebSearchTool::with_endpoint(endpoint)
+        .with_api_key("test-key")
         .execute(&ctx, json!({ "query": "rust", "max_results": 2 }))
         .await;
     server.await.unwrap();
@@ -230,6 +226,21 @@ async fn web_search_parses_html_results_from_a_local_endpoint() {
     assert!(outcome.content.contains("https://example.com/rust"));
     assert!(outcome.content.contains("A systems programming language"));
     assert!(outcome.content.contains("https://example.org/docs"));
+}
+
+#[tokio::test]
+async fn web_search_reports_invalid_tinyfish_json() {
+    let (endpoint, server) = serve_once("not-json", "text/html; charset=utf-8").await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let outcome = WebSearchTool::with_endpoint(endpoint)
+        .with_api_key("test-key")
+        .execute(&ctx, json!({ "query": "neural network" }))
+        .await;
+    server.await.unwrap();
+
+    assert!(outcome.is_error);
+    assert!(outcome.content.contains("TinyFish returned invalid JSON"));
 }
 
 #[tokio::test]
