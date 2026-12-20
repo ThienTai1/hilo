@@ -18,6 +18,7 @@ pub struct ApprovalInfo {
     pub risk: String,
     pub summary: String,
     pub arguments: String,
+    pub ui_detail: Option<String>,
     pub working_dir: String,
 }
 
@@ -159,6 +160,7 @@ impl AgentUi for ChannelUi {
             summary: request.summary.clone(),
             arguments: serde_json::to_string_pretty(&request.arguments)
                 .unwrap_or_else(|_| request.arguments.to_string()),
+            ui_detail: request.ui_detail.clone(),
             working_dir: request.working_dir.display().to_string(),
         };
         if self.tx.send(UiEvent::Approval { info, respond }).is_err() {

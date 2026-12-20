@@ -12,7 +12,7 @@ use serde_json::json;
 
 use hilo::{
     agent::{Agent, AgentUi, Cancellation},
-    config::{Config, RuntimeConfig, ToolMode},
+    config::{Config, PermissionConfig, RuntimeConfig, ToolMode},
     context::ContextBuilder,
     error::HiloError,
     permission::{ApprovalDecision, ApprovalRequest, PermissionLayer},
@@ -117,6 +117,7 @@ struct TestUi {
     text: String,
     reasoning: String,
     approvals: Vec<String>,
+    previews: Vec<Option<String>>,
     closed: Vec<String>,
     results: Vec<(String, bool)>,
     decision: ApprovalDecision,
@@ -129,6 +130,7 @@ impl Default for TestUi {
             text: String::new(),
             reasoning: String::new(),
             approvals: Vec::new(),
+            previews: Vec::new(),
             closed: Vec::new(),
             results: Vec::new(),
             decision: ApprovalDecision::Allow,
@@ -159,6 +161,7 @@ impl AgentUi for TestUi {
 
     async fn approve(&mut self, request: &ApprovalRequest) -> ApprovalDecision {
         self.approvals.push(request.summary.clone());
+        self.previews.push(request.ui_detail.clone());
         if self.hang {
             pending::<()>().await;
         }
@@ -167,8 +170,18 @@ impl AgentUi for TestUi {
 }
 
 fn build_agent(provider: Arc<dyn Provider>, project: &Path, runtime: RuntimeConfig) -> Agent {
+    build_agent_with_permissions(provider, project, runtime, PermissionConfig::default())
+}
+
+fn build_agent_with_permissions(
+    provider: Arc<dyn Provider>,
+    project: &Path,
+    runtime: RuntimeConfig,
+    permissions: PermissionConfig,
+) -> Agent {
     let config = Config {
         runtime: runtime.clone(),
+        permissions,
         ..Config::default()
     };
     Agent::new(
@@ -335,6 +348,41 @@ async fn denied_tool_is_reported_as_error_result() {
 }
 
 #[tokio::test]
+async fn write_approval_request_includes_a_diff_preview() {
+    let (dir, store, mut session) = setup();
+    std::fs::write(dir.path().join("notes.txt"), "old line\n").unwrap();
+    let provider = Arc::new(MockProvider::new(vec![
+        response_with_tool(ToolCall {
+            id: "call_1".to_string(),
+            name: "write".to_string(),
+            arguments: json!({ "path": "notes.txt", "content": "new line\n" }),
+        }),
+        final_response("done"),
+    ]));
+    let permissions = PermissionConfig {
+        allow_repo_writes: false,
+        ..PermissionConfig::default()
+    };
+    let agent =
+        build_agent_with_permissions(provider, dir.path(), RuntimeConfig::default(), permissions);
+    let mut ui = TestUi::default();
+
+    agent
+        .run_turn(&store, &mut session, "update notes", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(ui.approvals.len(), 1);
+    let preview = ui.previews[0].as_deref().expect("write approval preview");
+    assert!(preview.contains("-old line"), "{preview}");
+    assert!(preview.contains("+new line"), "{preview}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+        "new line\n"
+    );
+}
+
+#[tokio::test]
 async fn always_allow_grants_future_calls_for_the_same_tool_and_risk() {
     let (dir, store, mut session) = setup();
     let provider = Arc::new(MockProvider::new(vec![
@@ -443,8 +491,8 @@ async fn stops_at_iteration_limit() {
     let (dir, store, mut session) = setup();
     let provider = Arc::new(MockProvider::new(vec![response_with_tool(ToolCall {
         id: "call_1".to_string(),
-        name: "ls".to_string(),
-        arguments: json!({}),
+        name: "read".to_string(),
+        arguments: json!({ "path": "missing.txt" }),
     })]));
     let runtime = RuntimeConfig {
         max_tool_iterations: 1,
@@ -566,7 +614,7 @@ async fn code_mode_advertises_one_documented_execute_tool() {
     let request = provider.requests.lock().unwrap()[0].clone();
     let description = &request.tools[0].description;
     assert!(description.contains("read(path)"));
-    assert!(description.contains("git_diff()"));
+    assert!(description.contains("web_fetch(url)"));
 }
 
 #[tokio::test]

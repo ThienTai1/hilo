@@ -31,6 +31,21 @@ impl Tool for WriteTool {
         Risk::RepositoryWrite
     }
 
+    fn approval_preview(&self, ctx: &ToolContext, args: &Value) -> Option<String> {
+        let raw_path = args.get("path")?.as_str()?;
+        let content = args.get("content")?.as_str()?;
+        let path = ctx.resolve_for_write(raw_path).ok()?;
+        if path.is_dir() {
+            return None;
+        }
+        let before = if path.exists() {
+            Some(std::fs::read_to_string(&path).ok()?)
+        } else {
+            None
+        };
+        Some(super::file_diff(raw_path, before.as_deref(), content))
+    }
+
     async fn execute(&self, ctx: &ToolContext, args: Value) -> ToolOutcome {
         let Some(raw_path) = args.get("path").and_then(Value::as_str) else {
             return ToolOutcome::error("write: missing required 'path' argument");

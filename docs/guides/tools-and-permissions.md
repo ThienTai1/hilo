@@ -23,20 +23,19 @@ each request.
 | `read` | `path`, `offset`, `limit` | Numbered lines, bounded range |
 | `write` | `path`, `content` | Create/overwrite, creates parent dirs |
 | `edit` | `path`, `old_string`, `new_string`, `replace_all` | Exact replacement; single match required by default |
-| `delete` | `path` | Delete a repository file; directories are rejected |
-| `ls` | `path` | Non-recursive directory listing |
-| `grep` | `pattern`, `path`, `include`, `max_results` | Regex search, skips build/vendor dirs |
-| `find` | `pattern`, `path`, `max_results` | Glob search |
 | `bash` | `command`, `timeout_secs` | `sh -c`, captured output, exit status |
-| `git_status` | — | Porcelain status + branch |
-| `git_diff` | `path`, `staged` | Current changes |
+| `web_search` | `query`, `max_results` | DuckDuckGo HTML search; returns titles, URLs, and snippets (max 10) |
+| `web_fetch` | `url`, `format`, `timeout_secs` | GET an HTTP(S) URL; HTML to `markdown` (default), `text`, or raw `html` |
 
 File tools resolve paths lexically and then canonically, so `..` and symlinks
 cannot escape the repository root. `allow_outside_repo` is reserved; the MVP file
 tools intentionally do not follow paths outside the root.
 
 Output is capped by `max_tool_output_bytes`; `read` is also capped by
-`read_limit_lines`. `grep`/`find` cap result counts.
+`read_limit_lines`. Web tools reject non-`http`/`https` URLs and embedded URL
+credentials, read at most a bounded raw response before conversion, and cap the
+final output. `web_fetch` rejects non-textual content types such as images and
+PDFs.
 
 ## Permissions
 
@@ -50,8 +49,9 @@ as one of:
 | `Shell` | Ask |
 | `Destructive` | Ask |
 
-`bash` is `Shell`; commands matching destructive patterns (for example
-`rm -rf`, `sudo`, `git reset --hard`, forced pushes) are `Destructive`.
+`ReadOnly` covers repository reads and public web search/fetch. `bash` is
+`Shell`; commands matching destructive patterns (for example `rm -rf`, `sudo`,
+`git reset --hard`, forced pushes) are `Destructive`.
 
 Approval flow:
 

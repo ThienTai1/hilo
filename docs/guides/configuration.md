@@ -110,7 +110,7 @@ persist in `config.toml` and are reloaded on startup.
 | `timeout_secs` | Request timeout |
 | `max_tokens` | Output cap for provider requests |
 | `thinking` | Request/display model reasoning (see below); defaults to `false` |
-| `context_window` | Optional model context-window size override; the TUI header shows `percentage/window`, e.g. `0.0%/131k`. Ollama models are detected automatically from `model_info` |
+| `context_window` | Optional model context-window size override; the TUI header shows `(percentage)used/window`, e.g. `(0.0%)0/131k`. Ollama models are detected automatically from `model_info` |
 
 ### Thinking mode
 
