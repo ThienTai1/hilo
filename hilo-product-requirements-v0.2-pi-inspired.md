@@ -434,15 +434,13 @@ The first useful tool set should include:
   `read`         Read a file or a bounded range
   `write`        Create or overwrite a file within allowed scope
   `edit`         Apply a bounded edit to an existing file
-  `grep`         Search text in repository files
-  `find`         Find files using glob patterns
-  `ls`           List directory contents
   `bash`         Execute a shell command under the approval policy
-  `git_status`   Inspect working-tree status
-  `git_diff`     Inspect current changes
+  `web_search`   Search the public web for relevant pages
+  `web_fetch`    Fetch an HTTP(S) URL and extract its content
 
 Tool schemas must be clear and validated before execution. File tools
-must enforce repository scope and reasonable size limits.
+must enforce repository scope and reasonable size limits. Web tools must
+accept only HTTP(S) URLs, bound response sizes, and enforce timeouts.
 
 **Priority:** MVP, staged by tool.
 
@@ -695,9 +693,8 @@ Agent Core
 Tool Registry
  |
  +--> read / write / edit
- +--> grep / find / ls
  +--> bash
- +--> Git inspection
+ +--> web_search / web_fetch
  |
  v
 Permission / Approval Layer
@@ -1029,7 +1026,7 @@ and status.
 
 ### Phase 3 --- Coding-agent essentials
 
--   Add grep, find, ls, and Git inspection tools.
+-   Add web_search and web_fetch tools.
 -   Add repository scope enforcement.
 -   Add output limits and timeouts.
 -   Improve CLI tool activity display.

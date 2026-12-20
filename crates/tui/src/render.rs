@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout},
 };
 
-pub fn draw(f: &mut Frame, s: &TuiState) {
+pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLayout {
     crate::theme::apply(s.settings.values.theme);
     let area = f.area();
     let input = components::composer::composer_height(s, area.width);
@@ -18,13 +18,15 @@ pub fn draw(f: &mut Frame, s: &TuiState) {
         ])
         .split(area);
     components::header::header(f, chunks[0], s);
-    components::transcript::transcript(f, chunks[1], s);
+    let transcript_layout = components::transcript::transcript(f, chunks[1], s);
     components::composer::composer(f, chunks[2], s);
     components::status_bar::footer(f, chunks[3], s);
     if let Some(p) = &s.pending {
         components::modals::approval(f, area, p);
     } else if let Some(p) = &s.auth_prompt {
         components::modals::auth_prompt(f, area, p);
+    } else if s.rename.is_some() {
+        components::modals::rename(f, area, s);
     } else if s.help_open {
         components::modals::help(f, area, s);
     } else if s.session_picker_open {
@@ -38,6 +40,7 @@ pub fn draw(f: &mut Frame, s: &TuiState) {
     } else if s.palette_visible() {
         components::modals::palette(f, chunks[2], s);
     }
+    transcript_layout
 }
 
 #[cfg(test)]
@@ -60,17 +63,17 @@ mod tests {
         state.context_window = Some(128_000);
         state.context_tokens = Some(8_200);
         let (label, style) = context_usage(&state);
-        assert_eq!(label, "6.4%/128k");
+        assert_eq!(label, "(6.4%)8.2k/128k");
         assert_eq!(style, Style::default().fg(Color::Green));
 
         state.context_tokens = Some(96_000);
         let (label, style) = context_usage(&state);
-        assert_eq!(label, "75.0%/128k");
+        assert_eq!(label, "(75.0%)96k/128k");
         assert_eq!(style, Style::default().fg(Color::Yellow));
 
         state.context_tokens = Some(120_000);
         let (label, style) = context_usage(&state);
-        assert_eq!(label, "93.8%/128k");
+        assert_eq!(label, "(93.8%)120k/128k");
         assert_eq!(style, Style::default().fg(Color::Red));
     }
 
@@ -79,7 +82,7 @@ mod tests {
         let mut state = state();
         assert_eq!(context_usage(&state).0, "ctx —");
         state.context_window = Some(100_000);
-        assert_eq!(context_usage(&state).0, "0.0%/100k");
+        assert_eq!(context_usage(&state).0, "(0.0%)0/100k");
         state.context_window = None;
         state.context_tokens = Some(4_200);
         assert_eq!(context_usage(&state).0, "4.2k tok");

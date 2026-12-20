@@ -10,9 +10,9 @@ Anthropic ("Code execution with MCP") independently showed large token savings
 by letting the model write code against a typed API instead of making one call
 per turn: the code loops and filters, and only its return value enters context.
 
-Hilo has nine tools, so definition bloat is small. The actual cost is result
-churn on loop-shaped work: `grep` → `read` → `read` → `edit` chains send every
-intermediate payload back through the model.
+Hilo has six tools, so definition bloat is small. The actual cost is result
+churn on loop-shaped work: `web_search` → `web_fetch` → `read` → `edit` chains
+send every intermediate payload back through the model.
 
 Constraints from this repository:
 
@@ -29,8 +29,9 @@ advertises a single `execute` tool.
   agent creates a fresh `Engine` per script and registers only the tool
   functions Hilo chooses, so the script has no filesystem, network, or clock of
   its own. `print`/`debug` are captured into the returned text.
-- Each registered tool is exposed as a function (`read(path)`, `grep(pattern)`,
-  `edit(path, old, new)`, …) plus a universal `tool(name, #{...})`. The tool
+- Each registered tool is exposed as a function (`read(path)`,
+  `web_search(query)`, `edit(path, old, new)`, …) plus a universal
+  `tool(name, #{...})`. The tool
   description is generated from the registry's names, and a test fails if a
   registered tool has no documented function.
 - The interpreter runs on `spawn_blocking`. Each tool call is posted over an

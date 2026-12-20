@@ -105,6 +105,12 @@ pub struct PendingAuthPrompt {
     pub selected: usize,
     pub respond: oneshot::Sender<hilo_core::Result<String>>,
 }
+/// Editable title shown by the `/rename` dialog.
+#[derive(Debug, Clone)]
+pub struct RenameState {
+    pub input: String,
+    pub cursor: usize,
+}
 pub enum Action {
     None,
     Quit,
@@ -478,6 +484,7 @@ pub struct TuiState {
     pub models_error: Option<String>,
     pub auth_prompt: Option<PendingAuthPrompt>,
     pub auth_busy: bool,
+    pub rename: Option<RenameState>,
     pub focused_entry: usize,
     pub transcript_focus: bool,
     /// Input tokens of the most recent model request (assembled context size).
@@ -546,6 +553,7 @@ impl TuiState {
             models_error: None,
             auth_prompt: None,
             auth_busy: false,
+            rename: None,
             focused_entry: 0,
             transcript_focus: false,
             context_tokens: None,
@@ -963,10 +971,7 @@ impl TuiState {
                 }
                 "rename" => {
                     let Some(title) = argument else {
-                        self.status = format!(
-                            "session title: {}",
-                            self.session_title.as_deref().unwrap_or("(untitled)")
-                        );
+                        self.open_rename(None);
                         return Action::None;
                     };
                     return Action::RenameSession(title);
@@ -1039,6 +1044,102 @@ impl TuiState {
         self.turn_elapsed = None;
         Action::Submit(prompt)
     }
+
+    fn open_rename(&mut self, initial: Option<String>) {
+        let title = initial
+            .or_else(|| self.session_title.clone())
+            .unwrap_or_default();
+        let cursor = title.chars().count();
+        self.rename = Some(RenameState {
+            input: title,
+            cursor,
+        });
+        self.palette_dismissed = true;
+    }
+
+    fn rename_key(&mut self, k: KeyEvent) -> Action {
+        if k.modifiers.contains(KeyModifiers::CONTROL)
+            && let Some(action) = crate::tui::keymap::global_action(k, self.running)
+        {
+            return action;
+        }
+        match k.code {
+            KeyCode::Esc => {
+                self.rename = None;
+                Action::None
+            }
+            KeyCode::Enter
+                if !k
+                    .modifiers
+                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+            {
+                let title = self
+                    .rename
+                    .as_ref()
+                    .map(|rename| rename.input.trim().to_string())
+                    .unwrap_or_default();
+                self.rename = None;
+                Action::RenameSession(title)
+            }
+            _ => {
+                let Some(rename) = self.rename.as_mut() else {
+                    return Action::None;
+                };
+                match k.code {
+                    KeyCode::Backspace if rename.cursor > 0 => {
+                        let index = rename
+                            .input
+                            .char_indices()
+                            .nth(rename.cursor - 1)
+                            .map(|(index, _)| index)
+                            .unwrap_or(0);
+                        let width = rename.input[index..]
+                            .chars()
+                            .next()
+                            .map_or(0, char::len_utf8);
+                        rename.input.replace_range(index..index + width, "");
+                        rename.cursor -= 1;
+                    }
+                    KeyCode::Delete if rename.cursor < rename.input.chars().count() => {
+                        let index = rename
+                            .input
+                            .char_indices()
+                            .nth(rename.cursor)
+                            .map(|(index, _)| index)
+                            .unwrap_or(rename.input.len());
+                        let width = rename.input[index..]
+                            .chars()
+                            .next()
+                            .map_or(0, char::len_utf8);
+                        rename.input.replace_range(index..index + width, "");
+                    }
+                    KeyCode::Left => rename.cursor = rename.cursor.saturating_sub(1),
+                    KeyCode::Right => {
+                        rename.cursor = (rename.cursor + 1).min(rename.input.chars().count());
+                    }
+                    KeyCode::Home => rename.cursor = 0,
+                    KeyCode::End => rename.cursor = rename.input.chars().count(),
+                    KeyCode::Char(character)
+                        if !k
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    {
+                        let index = rename
+                            .input
+                            .char_indices()
+                            .nth(rename.cursor)
+                            .map(|(index, _)| index)
+                            .unwrap_or(rename.input.len());
+                        rename.input.insert(index, character);
+                        rename.cursor += 1;
+                    }
+                    _ => {}
+                }
+                Action::None
+            }
+        }
+    }
+
     pub fn apply_event(&mut self, e: UiEvent) {
         match e {
             UiEvent::Reasoning(t) => self.push_reasoning(&t),
@@ -1141,6 +1242,7 @@ impl TuiState {
         p: &str,
         ui_detail: Option<String>,
     ) {
+        let has_detail = ui_detail.is_some();
         if let Some(e) = self
             .entries
             .iter_mut()
@@ -1150,6 +1252,9 @@ impl TuiState {
             e.tool_running = false;
             e.tool_error = err;
             e.ui_detail = ui_detail;
+            if has_detail {
+                e.expanded = true;
+            }
             if !p.is_empty() {
                 e.text.push('\n');
                 e.text.push_str(p);
@@ -1158,6 +1263,7 @@ impl TuiState {
             let mut e = TranscriptEntry::new(Speaker::Tool, format!("{n}\n{p}"));
             e.tool_error = err;
             e.ui_detail = ui_detail;
+            e.expanded = has_detail;
             e.tool_call_id = Some(id.to_string());
             self.entries.push(e);
         }
@@ -1268,6 +1374,9 @@ impl TuiState {
         }
         if self.auth_prompt.is_some() {
             return self.auth_prompt_key(k);
+        }
+        if self.rename.is_some() {
+            return self.rename_key(k);
         }
         if self.help_open {
             return match k.code {
@@ -2114,6 +2223,48 @@ mod model_picker_tests {
     }
 
     #[test]
+    fn rename_command_opens_an_editable_dialog() {
+        let mut state = state();
+        state.session_title = Some("old".into());
+        state.input = "/rename".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        let dialog = state.rename.as_ref().expect("rename dialog opens");
+        assert_eq!(dialog.input, "old");
+        assert_eq!(dialog.cursor, 3);
+
+        press(&mut state, KeyCode::Backspace);
+        press(&mut state, KeyCode::Backspace);
+        press(&mut state, KeyCode::Backspace);
+        for character in "new title".chars() {
+            press(&mut state, KeyCode::Char(character));
+        }
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::RenameSession(title) if title == "new title"
+        ));
+        assert!(state.rename.is_none());
+    }
+
+    #[test]
+    fn rename_dialog_can_be_cancelled_or_given_a_title_directly() {
+        let mut state = state();
+        state.session_title = Some("keep me".into());
+        state.input = "/rename".into();
+        press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::Char('x'));
+        press(&mut state, KeyCode::Esc);
+        assert!(state.rename.is_none());
+        assert_eq!(state.session_title.as_deref(), Some("keep me"));
+
+        state.input = "/rename direct title".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::RenameSession(title) if title == "direct title"
+        ));
+        assert!(state.rename.is_none());
+    }
+
+    #[test]
     fn compact_command_runs_and_renders_the_summary() {
         let mut state = state();
         state.input = "/compact keep auth notes".into();
@@ -2234,5 +2385,36 @@ mod model_picker_tests {
         state.endpoint = "cloud".into();
         state.sync_context_window();
         assert_eq!(state.context_window, Some(128_000));
+    }
+
+    #[test]
+    fn tool_results_with_diffs_auto_expand_their_card() {
+        let mut state = state();
+        state.start_tool("call_1", "edit", r#"{"path":"a.rs"}"#);
+        state.start_tool("call_2", "bash", r#"{"command":"echo hi"}"#);
+
+        state.finish_tool(
+            "call_1",
+            "edit",
+            false,
+            "Replaced 1 occurrence(s) in a.rs",
+            Some("--- a/a.rs\n+++ b/a.rs\n-old\n+new".into()),
+        );
+        state.finish_tool("call_2", "bash", false, "$ echo hi\n[exit 0]\nhi", None);
+
+        let edit = state
+            .entries
+            .iter()
+            .find(|entry| entry.tool_call_id.as_deref() == Some("call_1"))
+            .unwrap();
+        assert!(edit.expanded, "an edit with a diff opens automatically");
+        assert!(edit.ui_detail.as_deref().unwrap().contains("+new"));
+
+        let bash = state
+            .entries
+            .iter()
+            .find(|entry| entry.tool_call_id.as_deref() == Some("call_2"))
+            .unwrap();
+        assert!(!bash.expanded, "tools without a diff stay collapsed");
     }
 }

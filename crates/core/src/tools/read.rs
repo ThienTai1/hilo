@@ -39,10 +39,7 @@ impl Tool for ReadTool {
         };
 
         if path.is_dir() {
-            return ToolOutcome::error(format!(
-                "'{}' is a directory; use the ls tool instead",
-                raw_path
-            ));
+            return ToolOutcome::error(format!("'{}' is a directory", raw_path));
         }
 
         let content = match std::fs::read_to_string(&path) {

@@ -1,20 +1,17 @@
 pub mod bash;
-pub mod delete;
 pub mod edit;
-pub mod find;
-pub mod git;
-pub mod grep;
-pub mod ls;
 pub mod read;
 pub mod registry;
 pub mod types;
 pub mod util;
+pub mod web;
 pub mod write;
 
 use std::sync::Arc;
 
 pub use registry::ToolRegistry;
 pub use types::{Risk, Tool, ToolContext, ToolOutcome};
+pub use web::{WebFetchTool, WebSearchTool};
 
 /// Build a bounded unified diff for presentation in the TUI.
 pub(crate) fn file_diff(path: &str, before: Option<&str>, after: &str) -> String {
@@ -95,20 +92,14 @@ pub(crate) fn file_diff(path: &str, before: Option<&str>, after: &str) -> String
     result
 }
 
-/// Register the built-in coding tools.
+/// Register the enabled built-in tools.
 pub fn default_registry() -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(read::ReadTool));
     registry.register(Arc::new(write::WriteTool));
     registry.register(Arc::new(edit::EditTool));
-    // Temporarily disabled: keep the implementation, but don't expose delete
-    // to agents until its behavior is revisited.
-    // registry.register(Arc::new(delete::DeleteTool));
-    registry.register(Arc::new(ls::LsTool));
-    registry.register(Arc::new(grep::GrepTool));
-    registry.register(Arc::new(find::FindTool));
     registry.register(Arc::new(bash::BashTool));
-    registry.register(Arc::new(git::GitStatusTool));
-    registry.register(Arc::new(git::GitDiffTool));
+    registry.register(Arc::new(web::WebSearchTool::new()));
+    registry.register(Arc::new(web::WebFetchTool));
     registry
 }

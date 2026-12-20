@@ -1,14 +1,53 @@
 use std::path::Path;
 
 use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use hilo::{
     config::RuntimeConfig,
-    tools::{ToolContext, default_registry},
+    tools::{Tool, ToolContext, WebSearchTool, default_registry},
 };
 
 fn context(root: &Path) -> ToolContext {
     ToolContext::new(root.canonicalize().unwrap(), &RuntimeConfig::default())
+}
+
+async fn serve_once(
+    body: &'static str,
+    content_type: &'static str,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        loop {
+            let read = socket.read(&mut buf).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..read]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    });
+    (format!("http://{addr}/"), handle)
+}
+
+#[test]
+fn default_registry_exposes_only_the_enabled_tool_set() {
+    let tools = default_registry();
+    assert_eq!(
+        tools.names(),
+        vec!["bash", "edit", "read", "web_fetch", "web_search", "write"]
+    );
 }
 
 #[tokio::test]
@@ -46,9 +85,48 @@ async fn write_read_edit_round_trip() {
         .await;
     assert!(read.content.contains("rust"));
     assert!(!read.content.contains("world"));
+}
 
-    let listed = tools.execute(&ctx, "ls", json!({})).await;
-    assert!(listed.content.contains("notes.txt"));
+#[tokio::test]
+async fn edit_and_write_expose_unified_diff_previews_before_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "hello\nworld\n").unwrap();
+    let ctx = context(dir.path());
+    let tools = default_registry();
+
+    let edit = tools.get("edit").unwrap();
+    let edit_preview = edit
+        .approval_preview(
+            &ctx,
+            &json!({ "path": "notes.txt", "old_string": "world", "new_string": "rust" }),
+        )
+        .expect("edit preview");
+    assert!(edit_preview.contains("--- a/notes.txt"), "{edit_preview}");
+    assert!(edit_preview.contains("-world"), "{edit_preview}");
+    assert!(edit_preview.contains("+rust"), "{edit_preview}");
+
+    let write = tools.get("write").unwrap();
+    let create_preview = write
+        .approval_preview(&ctx, &json!({ "path": "new.txt", "content": "fresh\n" }))
+        .expect("write preview");
+    assert!(create_preview.contains("--- /dev/null"), "{create_preview}");
+    assert!(create_preview.contains("+++ b/new.txt"), "{create_preview}");
+    assert!(create_preview.contains("+fresh"), "{create_preview}");
+
+    let overwrite_preview = write
+        .approval_preview(
+            &ctx,
+            &json!({ "path": "notes.txt", "content": "hello\nrust\n" }),
+        )
+        .expect("overwrite preview");
+    assert!(overwrite_preview.contains("-world"), "{overwrite_preview}");
+    assert!(overwrite_preview.contains("+rust"), "{overwrite_preview}");
+
+    assert!(
+        std::fs::read_to_string(dir.path().join("notes.txt")).unwrap() == "hello\nworld\n",
+        "previews must not modify files"
+    );
+    assert!(!dir.path().join("new.txt").exists());
 }
 
 #[tokio::test]
@@ -98,38 +176,6 @@ async fn file_tools_reject_paths_outside_repository() {
 }
 
 #[tokio::test]
-async fn grep_and_find_scan_repository_files() {
-    let dir = tempfile::tempdir().unwrap();
-    let ctx = context(dir.path());
-    let tools = default_registry();
-
-    std::fs::create_dir_all(dir.path().join("src")).unwrap();
-    std::fs::write(
-        dir.path().join("src/main.rs"),
-        "fn main() { /* needle */ }\n",
-    )
-    .unwrap();
-    std::fs::write(dir.path().join("README.md"), "needle in docs\n").unwrap();
-
-    let grep = tools
-        .execute(
-            &ctx,
-            "grep",
-            json!({ "pattern": "needle", "include": "*.rs" }),
-        )
-        .await;
-    assert!(!grep.is_error);
-    assert!(grep.content.contains("src/main.rs"));
-    assert!(!grep.content.contains("README.md"));
-
-    let find = tools
-        .execute(&ctx, "find", json!({ "pattern": "**/*.rs" }))
-        .await;
-    assert!(!find.is_error);
-    assert!(find.content.contains("src/main.rs"));
-}
-
-#[tokio::test]
 async fn bash_runs_and_reports_exit_status() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = context(dir.path());
@@ -141,4 +187,77 @@ async fn bash_runs_and_reports_exit_status() {
     assert!(!result.is_error, "{}", result.content);
     assert!(result.content.contains("hilo"));
     assert!(result.content.contains("[exit 0]"));
+}
+
+#[tokio::test]
+async fn web_search_parses_html_results_from_a_local_endpoint() {
+    let html = r#"
+        <div class="result">
+          <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Frust&amp;rut=x">Rust <b>language</b></a>
+          <a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Frust">A systems programming language</a>
+        </div>
+        <div class="result">
+          <a class="result__a" href="https://example.org/docs">Rust docs</a>
+          <div class="result__snippet">Official documentation</div>
+        </div>"#;
+    let (endpoint, server) = serve_once(html, "text/html; charset=utf-8").await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let outcome = WebSearchTool::with_endpoint(endpoint)
+        .execute(&ctx, json!({ "query": "rust", "max_results": 2 }))
+        .await;
+    server.await.unwrap();
+
+    assert!(!outcome.is_error, "{}", outcome.content);
+    assert!(outcome.content.contains("1. Rust language"));
+    assert!(outcome.content.contains("https://example.com/rust"));
+    assert!(outcome.content.contains("A systems programming language"));
+    assert!(outcome.content.contains("https://example.org/docs"));
+}
+
+#[tokio::test]
+async fn web_fetch_converts_html_to_markdown_from_a_local_server() {
+    let html = r#"<!doctype html>
+        <html><head><title>Test page</title><style>body { color: red; }</style></head>
+        <body>
+          <h1>Test page</h1>
+          <p>Hello <a href="https://example.com/more">world</a>.</p>
+          <script>alert("bad")</script>
+        </body></html>"#;
+    let (endpoint, server) = serve_once(html, "text/html; charset=utf-8").await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let tools = default_registry();
+    let outcome = tools
+        .execute(&ctx, "web_fetch", json!({ "url": endpoint }))
+        .await;
+    server.await.unwrap();
+
+    assert!(!outcome.is_error, "{}", outcome.content);
+    assert!(
+        outcome.content.contains("# Test page"),
+        "{}",
+        outcome.content
+    );
+    assert!(
+        outcome
+            .content
+            .contains("[world](https://example.com/more)"),
+        "{}",
+        outcome.content
+    );
+    assert!(!outcome.content.contains("alert"));
+    assert!(!outcome.content.contains("color: red"));
+}
+
+#[tokio::test]
+async fn web_fetch_rejects_non_http_urls() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let tools = default_registry();
+    let outcome = tools
+        .execute(&ctx, "web_fetch", json!({ "url": "file:///etc/passwd" }))
+        .await;
+    assert!(outcome.is_error);
+    assert!(outcome.content.contains("only http and https"));
 }

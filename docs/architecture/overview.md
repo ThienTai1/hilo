@@ -45,7 +45,7 @@ Agent core
 | Provider contract | `src/provider/types.rs` | `Provider`, requests, stream events, model listing |
 | Adapters | `src/provider/{ollama,openai,openrouter,anthropic,openai_codex,google,github_copilot}.rs` | Protocol, auth headers, streaming, model lists |
 | Tool registry | `src/tools/registry.rs` | Enabled tools and their schemas |
-| Built-in tools | `src/tools/*.rs` | File, search, shell, Git capabilities |
+| Built-in tools | `src/tools/*.rs` | File, shell, and web capabilities |
 | Permission layer | `src/permission/policy.rs` | Allow/ask decisions plus session grants |
 | Project info | `src/project/mod.rs` | Read-only project name, Git branch/worktree |
 | Code Mode | `src/program/mod.rs` | Sandboxed script interpreter and its tool bridge |
@@ -76,6 +76,8 @@ Both interfaces are clients of `App` and `AgentUi`:
   inline palette completes commands, endpoint names, and provider IDs.
 - Tool activity has an explicit lifecycle: Pending, Running, Completed, Failed,
   and Cancelled. The TUI renders both a transcript row and an activity panel.
+  `edit`/`write` results include a bounded unified diff: the approval prompt
+  previews it, and the tool card expands automatically once the call finishes.
 - `Ctrl+C`/`Esc` request cooperative cancellation while a turn runs. The agent
   observes cancellation during streaming, approval, and tool execution, persists
   cancelled tool results so history stays valid, and returns
@@ -88,7 +90,11 @@ Both interfaces are clients of `App` and `AgentUi`:
 
 ## The agent loop
 
-For each user turn:
+For the full walkthrough of the current implementation—including context
+replay, tool approval, cancellation, limits, Code Mode, and compaction—see
+[the agent loop guide](./agent-loop.md).
+
+In short, for each user turn:
 
 1. Append the user message to the session.
 2. Build messages from the system prompt, project instructions, and history.

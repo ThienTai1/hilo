@@ -130,6 +130,13 @@ pub trait Tool: Send + Sync {
     fn description(&self) -> &'static str;
     fn parameters(&self) -> Value;
 
+    /// Build a presentation-only preview shown in an approval prompt before
+    /// the tool runs (for example a unified diff). Implementations must not
+    /// modify files or perform other side effects.
+    fn approval_preview(&self, _ctx: &ToolContext, _args: &Value) -> Option<String> {
+        None
+    }
+
     /// Classify the risk of this specific invocation.
     fn risk(&self, _args: &Value) -> Risk {
         Risk::ReadOnly

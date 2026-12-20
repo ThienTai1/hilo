@@ -138,7 +138,11 @@ pub(crate) fn context_usage(s: &TuiState) -> (String, Style) {
         Style::default().fg(theme::assistant())
     };
     (
-        format!("{percent:.1}%/{}", format_tokens(window as u64)),
+        format!(
+            "({percent:.1}%){}/{}",
+            format_tokens(tokens),
+            format_tokens(window as u64)
+        ),
         style,
     )
 }
