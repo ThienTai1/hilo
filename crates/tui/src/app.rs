@@ -318,8 +318,17 @@ async fn run_loop(
                                         state.sync_context_window();
                                         spawn_context_lookup(&app, &ui_tx, &state);
                                     }
+                                    state.models_loading = true;
+                                    state.models_error = None;
+                                    let app_task = Arc::clone(&app);
+                                    let tx = ui_tx.clone();
+                                    let endpoint_name = summary.name.clone();
+                                    tokio::spawn(async move {
+                                        let result = app_task.list_models(&endpoint_name).await;
+                                        let _ = tx.send(UiEvent::Models(result));
+                                    });
                                     state.status = format!(
-                                        "added Ollama server '{}' ({})",
+                                        "added Ollama server '{}' ({}); checking connection…",
                                         summary.name, base_url
                                     );
                                 }
