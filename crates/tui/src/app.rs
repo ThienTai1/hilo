@@ -302,15 +302,25 @@ async fn run_loop(
                             }
                         }
                         Some(TuiCommand::SaveSettings(settings)) => {
-                            match app.save_settings(&current_session.meta.endpoint, &settings) {
+                            let endpoint = current_session.meta.endpoint.clone();
+                            match app.save_settings(&endpoint, &settings) {
                                 Ok(path) => {
-                                    state.settings.saved = settings;
-                                    state.settings.values = settings;
-                                    state.show_reasoning = settings.show_reasoning;
+                                    let saved = app.settings(&endpoint);
+                                    state.endpoints = app.endpoints();
+                                    state.settings.saved = saved.clone();
+                                    state.settings.values = saved;
+                                    state.settings.editing = None;
+                                    state.settings.status = None;
+                                    state.show_reasoning = state.settings.values.show_reasoning;
+                                    state.context_window = None;
+                                    state.sync_context_window();
+                                    spawn_context_lookup(&app, &ui_tx, &state);
                                     state.status = format!("settings saved to {}", path.display());
                                 }
                                 Err(error) => {
-                                    state.status = format!("settings save failed: {error}");
+                                    let message = format!("settings save failed: {error}");
+                                    state.settings.status = Some(message.clone());
+                                    state.status = message;
                                 }
                             }
                         }

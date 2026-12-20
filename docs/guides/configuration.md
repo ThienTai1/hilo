@@ -111,9 +111,16 @@ Hilo does not discover servers automatically or change remote server settings.
 The TUI's `/settings` screen edits display preferences (`theme`,
 `show_reasoning`, `show_context_usage`, `auto_scroll`), `runtime.tool_mode`
 (`direct` or `code`), runtime limits (both turn/tool and code-mode budgets),
-permission flags, and the active endpoint's `thinking` flag. Saving validates first and writes the TOML file atomically to
-the path shown in the pane: the explicit `--config` file when one was passed,
-otherwise the platform default (`~/.config/hilo/config.toml` on Linux/macOS). `/model <endpoint>` switches the
+permission flags, and the active endpoint's `base_url` (shown as `server URL /
+IP (endpoint)`) and `thinking` flag. To point Ollama at another device, select
+that row, press Enter, type an address such as `192.168.1.50`,
+`gpu-box.local:11434`, or `http://192.168.1.50:11434`, press Enter to finish
+the field, then `s` to save. Bare Ollama values are normalized to
+`http://host:11434` when no port is present. Saving validates first, reports
+validation errors in the modal without changing the file, and writes the TOML
+file atomically to the path shown in the pane: the explicit `--config` file
+when one was passed, otherwise the platform default
+(`~/.config/hilo/config.toml` on Linux/macOS). `/model <endpoint>` switches the
 current session's endpoint without changing `default_endpoint`; `/model` with
 no argument opens a picker of models fetched from the active endpoint and
 updates only the session's model. Logging in from the TUI refreshes that model
@@ -132,7 +139,7 @@ persist in `config.toml` and are reloaded on startup.
 |-------|---------|
 | `name` | Unique endpoint name used by `--endpoint` and sessions |
 | `provider` | `ollama`, `openai`, `openrouter`, `anthropic`, `openai-codex`, `google`, or `github-copilot` (protocol compatibility mode; aliases `codex`/`chatgpt`, `gemini`, `copilot` are accepted) |
-| `base_url` | API root; optional because each provider has a default (`http://localhost:11434`, `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.anthropic.com`, `https://chatgpt.com/backend-api`, `https://generativelanguage.googleapis.com`, Copilot proxy endpoint). For remote Ollama use a reachable `http(s)://host:port` (bare Ollama `host:port` is normalized); for custom OpenAI-compatible servers include `/v1`. Invalid schemes, missing hosts, credentials in URLs, and duplicate endpoint names are rejected |
+| `base_url` | API root; optional because each provider has a default (`http://localhost:11434`, `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.anthropic.com`, `https://chatgpt.com/backend-api`, `https://generativelanguage.googleapis.com`, Copilot proxy endpoint). For remote Ollama use a reachable `http(s)://host:port` or a bare Ollama address (normalized to `http://host:11434`, preserving an explicit port); for custom OpenAI-compatible servers include `/v1`. Invalid schemes, missing hosts, credentials in URLs, and duplicate endpoint names are rejected |
 | `model` | Model identifier |
 | `api_key_env` | Optional env var holding the credential; checked before provider default env vars and `auth.json`. For Ollama it is sent as a bearer token for an authenticating reverse proxy |
 | `timeout_secs` | Request timeout |

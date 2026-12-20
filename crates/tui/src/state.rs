@@ -256,6 +256,7 @@ pub enum SettingKind {
     Bool,
     Number,
     Choice,
+    Text,
 }
 
 #[derive(Debug, Clone)]
@@ -268,6 +269,7 @@ pub struct SettingRow {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
+    BaseUrl,
     Thinking,
     ToolMode,
     Theme,
@@ -290,7 +292,8 @@ enum Field {
 }
 
 impl Field {
-    const ALL: [Field; 19] = [
+    const ALL: [Field; 20] = [
+        Field::BaseUrl,
         Field::Thinking,
         Field::ToolMode,
         Field::Theme,
@@ -314,7 +317,7 @@ impl Field {
 
     fn section(self) -> &'static str {
         match self {
-            Field::Thinking => "Active endpoint",
+            Field::BaseUrl | Field::Thinking => "Active endpoint",
             Field::ToolMode => "Tools",
             Field::Theme | Field::ShowReasoning | Field::ShowContextUsage | Field::AutoScroll => {
                 "Display"
@@ -337,6 +340,7 @@ impl Field {
 
     fn kind(self) -> SettingKind {
         match self {
+            Field::BaseUrl => SettingKind::Text,
             Field::Thinking
             | Field::ShowReasoning
             | Field::ShowContextUsage
@@ -352,6 +356,7 @@ impl Field {
 
     fn label(self) -> &'static str {
         match self {
+            Field::BaseUrl => "server URL / IP (endpoint)",
             Field::Thinking => "thinking mode (endpoint)",
             Field::ToolMode => "tool mode",
             Field::Theme => "theme",
@@ -379,6 +384,7 @@ impl Field {
             if value { "on" } else { "off" }.to_string()
         }
         match self {
+            Field::BaseUrl => values.base_url.clone(),
             Field::Thinking => toggle(values.thinking),
             Field::ToolMode => values.tool_mode.as_str().to_string(),
             Field::Theme => values.theme.label().to_string(),
@@ -437,6 +443,12 @@ impl Field {
         }
     }
 
+    fn set_text(self, values: &mut EditableSettings, value: String) {
+        if self == Field::BaseUrl {
+            values.base_url = value;
+        }
+    }
+
     fn set_number(self, values: &mut EditableSettings, value: u64) {
         match self {
             Field::MaxToolIterations => values.max_tool_iterations = value as usize,
@@ -467,7 +479,7 @@ impl SettingsState {
     fn new(values: EditableSettings) -> Self {
         Self {
             open: false,
-            values,
+            values: values.clone(),
             saved: values,
             selected: 0,
             editing: None,
@@ -513,6 +525,12 @@ impl SettingsState {
                 self.editing = Some(field.value(&self.values));
                 self.status = None;
             }
+            SettingKind::Text => {
+                // URLs are replaced as a whole; prefill nothing so a LAN IP
+                // can be typed immediately. Esc cancels without changing it.
+                self.editing = Some(String::new());
+                self.status = None;
+            }
         }
     }
 
@@ -524,22 +542,41 @@ impl SettingsState {
         }
     }
 
-    /// Commit the in-progress numeric edit. Returns false and keeps editing
-    /// active when the buffer is not a whole number.
+    /// Commit the in-progress edit. Returns false and keeps editing active
+    /// when a numeric field is not a whole number or text is empty.
     fn commit(&mut self) -> bool {
         let Some(raw) = self.editing.as_ref() else {
             return true;
         };
-        match raw.trim().parse::<u64>() {
-            Ok(value) => {
-                self.field().set_number(&mut self.values, value);
+        let field = self.field();
+        match field.kind() {
+            SettingKind::Text => {
+                let value = raw.trim();
+                if value.is_empty() {
+                    self.status = Some("enter a server URL or IP address".into());
+                    return false;
+                }
+                field.set_text(&mut self.values, value.to_string());
                 self.editing = None;
                 self.status = None;
                 true
             }
-            Err(_) => {
-                self.status = Some("enter a whole number".into());
-                false
+            SettingKind::Number => match raw.trim().parse::<u64>() {
+                Ok(value) => {
+                    field.set_number(&mut self.values, value);
+                    self.editing = None;
+                    self.status = None;
+                    true
+                }
+                Err(_) => {
+                    self.status = Some("enter a whole number".into());
+                    false
+                }
+            },
+            SettingKind::Bool | SettingKind::Choice => {
+                self.editing = None;
+                self.status = None;
+                true
             }
         }
     }
@@ -703,9 +740,9 @@ impl TuiState {
         endpoints: Vec<hilo_core::app::EndpointSummary>,
         settings: EditableSettings,
     ) {
+        self.show_reasoning = settings.show_reasoning;
         self.endpoints = endpoints;
         self.settings = SettingsState::new(settings);
-        self.show_reasoning = settings.show_reasoning;
         self.sync_context_window();
     }
 
@@ -1716,11 +1753,18 @@ impl TuiState {
             if let Some(action) = crate::tui::keymap::global_action(k, self.running) {
                 return action;
             }
+            if self.settings.open && self.settings.editing.is_some() && k.code == KeyCode::Char('u')
+            {
+                if let Some(v) = &mut self.settings.editing {
+                    v.clear();
+                }
+                return Action::None;
+            }
             if self.settings.open && k.code == KeyCode::Char('s') {
                 if self.settings.editing.is_some() && !self.settings.commit() {
                     return Action::None;
                 }
-                return Action::SaveSettings(self.settings.values);
+                return Action::SaveSettings(self.settings.values.clone());
             }
             return match k.code {
                 KeyCode::Char('j') => {
@@ -1783,7 +1827,7 @@ impl TuiState {
             }
             KeyCode::Enter if !self.running => self.submit_or_command(),
             KeyCode::Char('s') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                Action::SaveSettings(self.settings.values)
+                Action::SaveSettings(self.settings.values.clone())
             }
             KeyCode::Char(c) => {
                 let i = self
@@ -2110,8 +2154,18 @@ impl TuiState {
                         v.pop();
                     }
                 }
-                KeyCode::Char(c) if c.is_ascii_digit() => {
+                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(v) = &mut self.settings.editing {
+                        v.clear();
+                    }
+                }
+                KeyCode::Char(c) => {
+                    let allowed = match self.settings.field().kind() {
+                        SettingKind::Number => c.is_ascii_digit(),
+                        SettingKind::Text => !c.is_control(),
+                        SettingKind::Bool | SettingKind::Choice => false,
+                    };
+                    if allowed && let Some(v) = &mut self.settings.editing {
                         v.push(c);
                     }
                 }
@@ -2120,11 +2174,11 @@ impl TuiState {
             return Action::None;
         }
         if k.code == KeyCode::Char('s') {
-            return Action::SaveSettings(self.settings.values);
+            return Action::SaveSettings(self.settings.values.clone());
         }
         match k.code {
             KeyCode::Esc => {
-                self.settings.values = self.settings.saved;
+                self.settings.values = self.settings.saved.clone();
                 self.settings.open = false;
                 self.settings.editing = None;
                 self.settings.status = None;
@@ -2188,7 +2242,7 @@ mod model_picker_tests {
                     context_window: None,
                 },
             ],
-            state.settings.values,
+            state.settings.values.clone(),
         );
         state.models = vec!["qwen2.5".into(), "llama3".into()];
         state
@@ -2438,8 +2492,10 @@ mod model_picker_tests {
         state.input = "/settings".into();
         assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
         assert!(state.settings.open);
-        assert_eq!(state.settings.rows().len(), 19);
+        assert_eq!(state.settings.rows().len(), 20);
+        assert_eq!(state.settings.rows()[0].kind, SettingKind::Text);
 
+        press(&mut state, KeyCode::Down);
         assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
         assert!(state.settings.values.thinking);
         press(&mut state, KeyCode::Down);
@@ -2456,10 +2512,59 @@ mod model_picker_tests {
     }
 
     #[test]
+    fn text_setting_accepts_remote_ollama_ip_and_rejects_empty_value() {
+        let mut state = state();
+        state.input = "/settings".into();
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.settings.selected, 0);
+        assert_eq!(state.settings.rows()[0].label, "server URL / IP (endpoint)");
+
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert_eq!(state.settings.editing.as_deref(), Some(""));
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert!(state.settings.editing.is_some());
+        assert!(state.settings.status.is_some());
+
+        for character in "192.168.1.50".chars() {
+            press(&mut state, KeyCode::Char(character));
+        }
+        assert_eq!(state.settings.editing.as_deref(), Some("192.168.1.50"));
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert!(state.settings.editing.is_none());
+        assert_eq!(state.settings.values.base_url, "192.168.1.50");
+
+        // Ctrl+S while editing commits the URL before returning the snapshot.
+        press(&mut state, KeyCode::Enter);
+        for character in "http://gpu.local:11434".chars() {
+            press(&mut state, KeyCode::Char(character));
+        }
+        let saved = state.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert!(matches!(
+            saved,
+            Action::SaveSettings(values) if values.base_url == "http://gpu.local:11434"
+        ));
+
+        // Esc cancels the field edit and leaves the committed URL untouched.
+        press(&mut state, KeyCode::Enter);
+        for character in "10.0.0.1".chars() {
+            press(&mut state, KeyCode::Char(character));
+        }
+        press(&mut state, KeyCode::Esc);
+        assert!(state.settings.editing.is_none());
+        assert_eq!(state.settings.values.base_url, "http://gpu.local:11434");
+
+        // Ctrl+U clears an in-progress edit.
+        press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::Char('1'));
+        let _ = state.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(state.settings.editing.as_deref(), Some(""));
+    }
+
+    #[test]
     fn numeric_setting_edit_validates_before_committing() {
         let mut state = state();
         state.settings.open = true;
-        state.settings.selected = 10;
+        state.settings.selected = 11;
         press(&mut state, KeyCode::Enter);
         assert_eq!(state.settings.editing.as_deref(), Some("20"));
         state.settings.editing = Some("nope".into());
@@ -2669,7 +2774,7 @@ mod model_picker_tests {
                 thinking: false,
                 context_window: Some(128_000),
             }],
-            state.settings.values,
+            state.settings.values.clone(),
         );
         assert_eq!(state.context_window, None);
         state.endpoint = "cloud".into();

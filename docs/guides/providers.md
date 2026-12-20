@@ -138,14 +138,27 @@ model = "llama3.2"
 ```
 
 `https://` URLs, IPv6 literals such as `http://[fd00::10]:11434`, and bare
-Ollama `host:port` values (normalized to `http://host:port`) are accepted.
-Trailing slashes are removed. Invalid schemes, missing hosts, embedded
-credentials, and duplicate endpoint names are rejected at startup.
+Ollama addresses are accepted. Bare values get `http://`; when no port is
+given (for example `192.168.1.50` or `studio.local`), Ollama's default port
+`11434` is appended. Trailing slashes are removed. Invalid schemes, missing
+hosts, embedded credentials, query/fragment URLs, and duplicate endpoint names
+are rejected at startup.
 
 Select a server for a run with `hilo --endpoint gpu-box --tui`, or switch the
 current TUI session with `/model gpu-box`. Pressing Enter on `/model` lists
 models fetched from whichever endpoint is active; select a model to keep using
 that server for the session. The choice is remembered for new sessions.
+
+You can also configure the address from inside the TUI. Open `/settings`,
+select the `server URL / IP (endpoint)` row, press Enter to edit, type an
+address such as `192.168.1.50`, `gpu-box.local:11434`, or
+`http://192.168.1.50:11434`, press Enter to commit the field, then `s` to save.
+Hilo normalizes and validates the URL, atomically rewrites the config, and
+rebuilds the active provider. Invalid addresses keep the modal open with an
+error and leave the config unchanged. Clearing the field cancels the edit;
+saving an empty address is rejected. In the config file itself, an omitted or
+empty `base_url` still falls back to the provider default
+(`http://localhost:11434` for Ollama).
 
 ### Authenticated remote Ollama
 

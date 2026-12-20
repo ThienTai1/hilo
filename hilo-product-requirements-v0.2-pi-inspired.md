@@ -403,9 +403,12 @@ remote device (for example `http://192.168.1.50:11434`,
 `http://gpu-box.local:11434`, or an HTTPS reverse proxy). - An Ollama
 endpoint may optionally reference an environment variable containing a
 bearer token (`api_key_env`) for servers protected by a reverse proxy.
-- Endpoint URLs are validated and normalized at startup; a bare
-Ollama `host:port` is treated as `http://host:port`. - Switching
-between configured endpoints updates only the current session.
+- Endpoint URLs are validated and normalized at startup; a bare Ollama
+IP/hostname/`host:port` is treated as `http://host:11434` (or the explicit
+port). - The TUI settings screen can edit the active endpoint's server
+URL / IP and persist it to the config file, with validation errors shown
+before saving. - Switching between configured endpoints updates only the
+current session.
 
 Hilo runs on one primary machine; inference may occur on another
 machine. This is remote model inference, not distributed execution of
@@ -852,7 +855,10 @@ Capability flags such as streaming and tool calling.
     configured as separate named endpoints.
 -   Hilo sends requests to configured endpoints over the network using
     their HTTP(S) `base_url`. LAN addresses, hostnames, and IPv6 literals
-    are valid; a bare Ollama `host:port` is normalized to `http://host:port`.
+    are valid; a bare Ollama IP/hostname/`host:port` is normalized to
+    `http://host:11434` or `http://host:port`. The TUI `/settings` screen
+    exposes the active endpoint's server URL / IP for direct editing and
+    writes validated changes to the local config file.
 -   Remote Ollama uses the same `/api/chat`, `/api/tags`, and `/api/show`
     protocol as local Ollama. Model listing and manual endpoint/model
     selection work the same way.

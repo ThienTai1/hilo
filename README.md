@@ -169,12 +169,19 @@ model = "qwen2.5"
 ```
 
 Hostnames such as `http://gpu-box.local:11434`, IPv6 URLs such as
-`http://[fd00::10]:11434`, and bare Ollama `host:port` values are accepted.
+`http://[fd00::10]:11434`, and bare Ollama addresses are accepted. A bare
+address such as `192.168.1.50`, `192.168.1.50:11434`, or `gpu-box.local`
+defaults to `http://` and port `11434` when no port is given.
+
 Select the server per launch with `hilo --endpoint gpu-box --tui`, or switch the
 current TUI session with `/model gpu-box`. `/model` (without an argument) lists
-models from the active server. To use a TLS/authenticating reverse proxy in
-front of Ollama, set `base_url` to the proxy URL and add `api_key_env = "MY_TOKEN"`
-to the endpoint; Hilo sends its value as `Authorization: Bearer ...`.
+models from the active server. You can also enter the server address directly
+in the TUI: run `/settings`, select **server URL / IP (endpoint)**, press
+`Enter`, type the IP/host/URL, press `Enter`, then `s` to save. This updates the
+active endpoint's `base_url` in `config.toml` and refreshes the provider. To use
+a TLS/authenticating reverse proxy in front of Ollama, set `base_url` to the
+proxy URL and add `api_key_env = "MY_TOKEN"` to the endpoint; Hilo sends its
+value as `Authorization: Bearer ...`.
 
 > **Security:** Ollama has no built-in user authentication. Only expose it on
 > trusted networks, bind it to a VPN/LAN interface, or put it behind an
@@ -371,7 +378,7 @@ names, and `/login `/`/logout ` filter provider IDs.
 | `/model <endpoint>` | Switch this session to another configured endpoint |
 | `/login [provider]` | Log in through an interactive prompt |
 | `/logout [provider]` | Remove a stored credential |
-| `/settings` | Edit runtime, permission, and display settings |
+| `/settings` | Edit runtime, permissions, display, and the active endpoint's server URL / IP |
 | `/new` | Start a new session |
 | `/sessions` | Open the saved-session picker |
 | `/resume [id]` | Restore by id/prefix, or open the picker |
@@ -387,9 +394,10 @@ names, and `/login `/`/logout ` filter provider IDs.
 | `/quit` | Exit Hilo |
 
 `/settings` is a scrollable editor for display preferences, tool mode, runtime
-limits, permission flags, and the active endpoint's `thinking` flag. Saving
-validates first, writes the TOML config atomically, and applies the new values
-to later turns.
+limits, permission flags, and the active endpoint's server URL / IP and
+`thinking` flag. Edit the server address to point Ollama at another device,
+then save; validation reports invalid URLs before writing the TOML config
+atomically, and the new values apply immediately to later turns.
 
 The interactive CLI supports a smaller command set: `/help`, `/session`,
 `/sessions`, `/new`, `/resume`, `/rename`, `/export`, `/import`, `/fork`,

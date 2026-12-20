@@ -394,19 +394,7 @@ impl Config {
         }
 
         for endpoint in &mut self.endpoints {
-            let raw = endpoint.base_url.trim();
-            if raw.is_empty() {
-                endpoint.base_url = endpoint.provider.default_base_url().to_string();
-                continue;
-            }
-            // A bare `host:port` is accepted for Ollama so a server on another
-            // device can be written as `192.168.1.50:11434` or `gpu.local:11434`.
-            let candidate = if endpoint.provider == ProviderKind::Ollama && !raw.contains("://") {
-                format!("http://{raw}")
-            } else {
-                raw.to_string()
-            };
-            endpoint.base_url = candidate.trim_end_matches('/').to_string();
+            endpoint.base_url = normalize_endpoint_base_url(endpoint.provider, &endpoint.base_url);
         }
 
         if self.default_endpoint.is_none() {
@@ -495,8 +483,10 @@ impl Config {
 /// The configuration values the TUI settings screen can edit. This is a
 /// presentation-neutral snapshot: Agent Core still owns validation and
 /// persistence through [`Config`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditableSettings {
+    /// Base URL of the active endpoint; editable to point Ollama at another device.
+    pub base_url: String,
     pub thinking: bool,
     pub tool_mode: ToolMode,
     pub theme: Theme,
@@ -522,6 +512,7 @@ pub struct EditableSettings {
 impl Default for EditableSettings {
     fn default() -> Self {
         Self {
+            base_url: "http://localhost:11434".to_string(),
             thinking: false,
             tool_mode: ToolMode::Direct,
             theme: Theme::Dark,
@@ -550,6 +541,9 @@ impl EditableSettings {
     pub fn from_config(config: &Config, endpoint: &str) -> Self {
         let endpoint = config.endpoint(endpoint);
         Self {
+            base_url: endpoint
+                .map(|endpoint| endpoint.base_url.clone())
+                .unwrap_or_else(|| "http://localhost:11434".to_string()),
             thinking: endpoint.map(|endpoint| endpoint.thinking).unwrap_or(false),
             tool_mode: config.runtime.tool_mode,
             theme: config.settings.theme,
@@ -631,10 +625,43 @@ impl EditableSettings {
         let Some(endpoint_config) = endpoint_config else {
             return Err(HiloError::Config(format!("unknown endpoint '{endpoint}'")));
         };
+        endpoint_config.base_url =
+            normalize_endpoint_base_url(endpoint_config.provider, &self.base_url);
         endpoint_config.thinking = self.thinking;
 
         config.validate()
     }
+}
+
+/// Normalize a configured base URL. Empty values fall back to the provider
+/// default. For Ollama, a bare `host`, `host:port`, IPv4 address, or IPv6
+/// literal gets `http://` and the default Ollama port `11434` when no port is
+/// present, so a remote device can be entered simply as `192.168.1.50`.
+fn normalize_endpoint_base_url(provider: ProviderKind, raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return provider.default_base_url().to_string();
+    }
+    let candidate = if provider == ProviderKind::Ollama && !raw.contains("://") {
+        let authority = if raw.starts_with('[') {
+            if raw.contains("]:") {
+                raw.to_string()
+            } else {
+                format!("{raw}:11434")
+            }
+        } else {
+            match raw.matches(':').count() {
+                0 => format!("{raw}:11434"),
+                1 => raw.to_string(),
+                // Unbracketed IPv6 literal.
+                _ => format!("[{raw}]:11434"),
+            }
+        };
+        format!("http://{authority}")
+    } else {
+        raw.to_string()
+    };
+    candidate.trim_end_matches('/').to_string()
 }
 
 /// Validate an endpoint's HTTP(S) root. Remote Ollama servers use the same
@@ -774,14 +801,54 @@ model = "qwen2.5"
         assert!(!config.settings.auto_scroll);
 
         let mut editable = EditableSettings::from_config(&config, "local");
+        editable.base_url = "192.168.1.50".to_string();
         editable.theme = Theme::Light;
         editable.tool_mode = ToolMode::Code;
         editable.apply(&mut config, "local").unwrap();
+        assert_eq!(
+            config.endpoint("local").unwrap().base_url,
+            "http://192.168.1.50:11434"
+        );
         let encoded = toml::to_string_pretty(&config).unwrap();
         let decoded: Config = toml::from_str(&encoded).unwrap();
         assert_eq!(decoded.settings.theme, Theme::Light);
         assert_eq!(decoded.runtime.tool_mode, ToolMode::Code);
+        assert_eq!(
+            decoded.endpoint("local").unwrap().base_url,
+            "http://192.168.1.50:11434"
+        );
         assert!(decoded.settings.show_reasoning);
+    }
+
+    #[test]
+    fn editable_settings_normalize_ollama_ip_and_reject_invalid_urls() {
+        let raw = r#"
+default_endpoint = "local"
+
+[[endpoints]]
+name = "local"
+provider = "ollama"
+base_url = "http://localhost:11434"
+model = "qwen2.5"
+"#;
+        let mut config: Config = toml::from_str(raw).unwrap();
+        config.ensure_defaults();
+        let mut settings = EditableSettings::from_config(&config, "local");
+        for (input, normalized) in [
+            ("192.168.1.50", "http://192.168.1.50:11434"),
+            ("192.168.1.50:1234", "http://192.168.1.50:1234"),
+            ("gpu.local", "http://gpu.local:11434"),
+            ("[fd00::10]", "http://[fd00::10]:11434"),
+            ("fd00::10", "http://[fd00::10]:11434"),
+            ("", "http://localhost:11434"),
+        ] {
+            settings.base_url = input.to_string();
+            settings.apply(&mut config, "local").unwrap();
+            assert_eq!(config.endpoint("local").unwrap().base_url, normalized);
+        }
+
+        settings.base_url = "ftp://192.168.1.50:11434".to_string();
+        assert!(settings.apply(&mut config, "local").is_err());
     }
 
     #[test]
@@ -896,11 +963,17 @@ name = "ipv6"
 provider = "ollama"
 base_url = "[fd00::10]:11434"
 model = "qwen2.5"
+
+[[endpoints]]
+name = "ip-only"
+provider = "ollama"
+base_url = "192.168.1.51"
+model = "qwen2.5"
 "#;
         let mut config: Config = toml::from_str(raw).unwrap();
         config.ensure_defaults();
         config.validate().unwrap();
-        assert_eq!(config.endpoints.len(), 3);
+        assert_eq!(config.endpoints.len(), 4);
         assert_eq!(
             config.endpoint("gpu").unwrap().base_url,
             "http://192.168.1.50:11434"
@@ -912,6 +985,10 @@ model = "qwen2.5"
         assert_eq!(
             config.endpoint("ipv6").unwrap().base_url,
             "http://[fd00::10]:11434"
+        );
+        assert_eq!(
+            config.endpoint("ip-only").unwrap().base_url,
+            "http://192.168.1.51:11434"
         );
         assert_eq!(config.default_endpoint().name, "gpu");
     }

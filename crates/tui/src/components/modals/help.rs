@@ -46,7 +46,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "App",
         &[
-            ("/settings", "edit runtime and permission settings"),
+            (
+                "/settings",
+                "edit runtime, permissions, and server URL / IP",
+            ),
             ("/help", "show this help"),
             ("/quit", "exit Hilo"),
         ],

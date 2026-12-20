@@ -73,7 +73,9 @@ max_tokens = 4096
 # Start the remote server reachable from this machine, e.g.
 #   OLLAMA_HOST=0.0.0.0:11434 ollama serve
 # Use `hilo --endpoint gpu-box` or the TUI `/model gpu-box` to switch.
-# A bare `host:port` is normalized to `http://host:port`.
+# In the TUI, `/settings` also lets you edit the active server URL / IP directly.
+# A bare Ollama IP/host (or `host:port`) is normalized to `http://host:11434`
+# (or `http://host:port`).
 # [[endpoints]]
 # name = "gpu-box"
 # provider = "ollama"

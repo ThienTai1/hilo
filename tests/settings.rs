@@ -253,3 +253,63 @@ sessions_dir = "{}"
     assert_eq!(session.meta.endpoint, "gpu-box");
     assert_eq!(session.meta.model, "llama3.2:3b");
 }
+
+#[tokio::test]
+async fn tui_settings_can_point_ollama_at_a_remote_ip() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = r#"{"models":[{"name":"qwen2.5"},{"name":"remote-model"}]}"#;
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 2048];
+        let read = socket.read(&mut request).await.unwrap();
+        let request = String::from_utf8_lossy(&request[..read]);
+        assert!(
+            request.starts_with("GET /api/tags "),
+            "unexpected request: {request}"
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().canonicalize().unwrap();
+    let config_path = write_config(dir.path());
+    let app = App::bootstrap(
+        Some(project),
+        Some(config_path.clone()),
+        Some("local".into()),
+    )
+    .unwrap();
+
+    let mut settings = app.settings("local");
+    settings.base_url = "ftp://127.0.0.1:11434".into();
+    assert!(app.save_settings("local", &settings).is_err());
+    assert_eq!(
+        app.settings("local").base_url,
+        "http://localhost:11434",
+        "failed validation must not alter the active endpoint"
+    );
+    let on_disk = Config::from_file(&config_path).unwrap();
+    assert_eq!(
+        on_disk.endpoint("local").unwrap().base_url,
+        "http://localhost:11434"
+    );
+
+    settings.base_url = format!("127.0.0.1:{}", addr.port());
+    app.save_settings("local", &settings).unwrap();
+    let normalized = format!("http://127.0.0.1:{}", addr.port());
+    assert_eq!(app.settings("local").base_url, normalized);
+    let reloaded = Config::from_file(&config_path).unwrap();
+    assert_eq!(reloaded.endpoint("local").unwrap().base_url, normalized);
+    assert_eq!(
+        app.list_models("local").await.unwrap(),
+        vec!["qwen2.5", "remote-model"]
+    );
+    server.await.unwrap();
+}
