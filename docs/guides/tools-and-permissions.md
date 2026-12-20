@@ -27,7 +27,7 @@ each request.
 | `write` | `path`, `content` | Create/overwrite, creates parent dirs |
 | `edit` | `path`, `old_string`, `new_string`, `replace_all` | Exact replacement; single match required by default |
 | `bash` | `command`, `timeout_secs` | `sh -c`, captured output, exit status |
-| `web_search` | `query`, `max_results` | DuckDuckGo HTML search; returns titles, URLs, and snippets (max 10) |
+| `web_search` | `query`, `max_results` | TinyFish TinySearch; returns titles, URLs, and snippets (max 10). Set `TINYFISH_API_KEY` in the environment. |
 | `web_fetch` | `url`, `format`, `timeout_secs` | GET an HTTP(S) URL; HTML to `markdown` (default), `text`, or raw `html` |
 | `ask_user` | `questions` (1–5 each with 2–6 `options`, optional `multi_select` / `allow_custom`) | Prompt the user for choices and an optional custom/follow-up answer; returns structured JSON |
 
