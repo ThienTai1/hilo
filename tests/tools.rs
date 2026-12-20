@@ -51,10 +51,20 @@ fn default_registry_exposes_only_the_enabled_tool_set() {
             "bash",
             "edit",
             "read",
+            "subagent",
             "web_fetch",
             "web_search",
             "write"
         ]
+    );
+
+    assert_eq!(
+        hilo_core::tools::subagent_registry(true).names(),
+        vec!["read", "web_fetch", "web_search"]
+    );
+    assert_eq!(
+        hilo_core::tools::subagent_registry(false).names(),
+        vec!["bash", "edit", "read", "web_fetch", "web_search", "write"]
     );
 }
 

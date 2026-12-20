@@ -127,6 +127,24 @@ impl Agent {
         &self.tools
     }
 
+    pub fn with_subagent_runner(
+        mut self,
+        runner: Arc<dyn crate::tools::types::SubagentRunner>,
+    ) -> Self {
+        self.tool_context = self.tool_context.with_subagent_runner(runner);
+        self
+    }
+
+    pub fn with_tools(mut self, tools: ToolRegistry) -> Self {
+        self.tools = Arc::new(tools);
+        self
+    }
+
+    pub fn with_max_iterations(mut self, max_iterations: usize) -> Self {
+        self.runtime.max_tool_iterations = max_iterations;
+        self
+    }
+
     /// Tools advertised to the model for the active tool mode.
     fn tool_definitions(&self) -> Vec<ToolDefinition> {
         match self.runtime.tool_mode {

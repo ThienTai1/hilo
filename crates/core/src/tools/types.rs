@@ -1,5 +1,6 @@
 use std::{
     path::{Component, Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -9,6 +10,21 @@ use serde_json::{Value, json};
 use crate::interaction::QuestionRequest;
 use crate::provider::ToolDefinition;
 
+/// Request passed from `SubagentTool` to the host `SubagentRunner`.
+#[derive(Debug, Clone)]
+pub struct SubagentRequest {
+    pub prompt: String,
+    pub endpoint: Option<String>,
+    pub read_only: bool,
+    pub max_iterations: usize,
+}
+
+/// Host capability that executes an isolated child agent turn.
+#[async_trait]
+pub trait SubagentRunner: Send + Sync + std::fmt::Debug {
+    async fn run(&self, request: SubagentRequest) -> std::result::Result<String, String>;
+}
+
 /// Per-execution context. Tools never reach for global state.
 #[derive(Debug, Clone)]
 pub struct ToolContext {
@@ -16,6 +32,7 @@ pub struct ToolContext {
     pub timeout: Duration,
     pub max_output_bytes: usize,
     pub read_limit_lines: usize,
+    pub subagent_runner: Option<Arc<dyn SubagentRunner>>,
 }
 
 impl ToolContext {
@@ -28,7 +45,13 @@ impl ToolContext {
             timeout: Duration::from_secs(runtime.tool_timeout_secs),
             max_output_bytes: runtime.max_tool_output_bytes,
             read_limit_lines: runtime.read_limit_lines,
+            subagent_runner: None,
         }
+    }
+
+    pub fn with_subagent_runner(mut self, runner: Arc<dyn SubagentRunner>) -> Self {
+        self.subagent_runner = Some(runner);
+        self
     }
 
     /// Lexically resolve a path and require it to stay inside the repository.
@@ -207,6 +230,7 @@ mod tests {
             timeout: Duration::from_secs(1),
             max_output_bytes: 100,
             read_limit_lines: 10,
+            subagent_runner: None,
         };
         assert!(ctx.resolve("src/main.rs").is_ok());
         assert!(ctx.resolve("../etc/passwd").is_err());

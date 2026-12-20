@@ -509,12 +509,21 @@ impl App {
     ) -> Result<TurnOutcome> {
         let config = self.config();
         let provider = self.provider_for_session(&config, session)?;
+        let runner = Arc::new(AppSubagentRunner {
+            config: config.clone(),
+            project_dir: self.project_dir.clone(),
+            permission_grants: Arc::clone(&self.permission_grants),
+            default_endpoint: session.meta.endpoint.clone(),
+            instructions: self.resources.instructions.clone(),
+            cancellation: cancellation.clone(),
+        });
         let agent = Agent::from_config_with_grants(
             provider,
             &config,
             self.project_dir.clone(),
             Arc::clone(&self.permission_grants),
-        );
+        )
+        .with_subagent_runner(runner);
         agent
             .run_turn_with_cancel(
                 &self.store,
@@ -549,12 +558,21 @@ impl App {
         self.ensure_project_session(session)?;
         let config = self.config();
         let provider = self.provider_for_session(&config, session)?;
+        let runner = Arc::new(AppSubagentRunner {
+            config: config.clone(),
+            project_dir: self.project_dir.clone(),
+            permission_grants: Arc::clone(&self.permission_grants),
+            default_endpoint: session.meta.endpoint.clone(),
+            instructions: self.resources.instructions.clone(),
+            cancellation: cancellation.clone(),
+        });
         let agent = Agent::from_config_with_grants(
             provider,
             &config,
             self.project_dir.clone(),
             Arc::clone(&self.permission_grants),
-        );
+        )
+        .with_subagent_runner(runner);
         agent
             .compact_with_cancel(&self.store, session, instructions, cancellation)
             .await
@@ -685,4 +703,98 @@ fn expand_tilde(path: &Path) -> PathBuf {
         return home.join(rest);
     }
     path.to_path_buf()
+}
+
+struct AppSubagentRunner {
+    config: Config,
+    project_dir: PathBuf,
+    permission_grants: Arc<std::sync::Mutex<crate::permission::PermissionGrants>>,
+    default_endpoint: String,
+    instructions: Option<String>,
+    cancellation: Cancellation,
+}
+
+impl std::fmt::Debug for AppSubagentRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppSubagentRunner")
+            .field("default_endpoint", &self.default_endpoint)
+            .finish()
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::tools::types::SubagentRunner for AppSubagentRunner {
+    async fn run(
+        &self,
+        request: crate::tools::types::SubagentRequest,
+    ) -> std::result::Result<String, String> {
+        let endpoint_name = request
+            .endpoint
+            .as_deref()
+            .unwrap_or(&self.default_endpoint);
+        let endpoint = self
+            .config
+            .endpoint(endpoint_name)
+            .ok_or_else(|| format!("unknown endpoint '{endpoint_name}'"))?;
+        let provider = crate::provider::build_provider(endpoint).map_err(|e| e.to_string())?;
+
+        let store_dir = std::env::temp_dir().join("hilo-subagents");
+        let store = SessionStore::new(store_dir);
+        let mut child_session = Session::new(SessionMeta::new(
+            self.project_dir.clone(),
+            endpoint.name.clone(),
+            endpoint.model.clone(),
+        ));
+        let agent = Agent::from_config_with_grants(
+            provider,
+            &self.config,
+            self.project_dir.clone(),
+            Arc::clone(&self.permission_grants),
+        )
+        .with_tools(crate::tools::subagent_registry(request.read_only))
+        .with_max_iterations(request.max_iterations);
+
+        let mut ui = SubagentUi::default();
+        agent
+            .run_turn_with_cancel(
+                &store,
+                &mut child_session,
+                &request.prompt,
+                self.instructions.as_deref(),
+                &mut ui,
+                &self.cancellation,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+        Ok(ui.output)
+    }
+}
+
+#[derive(Default)]
+struct SubagentUi {
+    output: String,
+}
+
+#[async_trait::async_trait]
+impl AgentUi for SubagentUi {
+    fn on_text(&mut self, text: &str) {
+        self.output.push_str(text);
+    }
+
+    fn on_tool_start(&mut self, _call: &crate::provider::ToolCall) {}
+
+    fn on_tool_result(
+        &mut self,
+        _call: &crate::provider::ToolCall,
+        _outcome: &crate::tools::ToolOutcome,
+    ) {
+    }
+
+    async fn approve(
+        &mut self,
+        _request: &crate::permission::ApprovalRequest,
+    ) -> crate::permission::ApprovalDecision {
+        crate::permission::ApprovalDecision::Allow
+    }
 }
