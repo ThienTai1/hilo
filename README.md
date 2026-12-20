@@ -1,71 +1,146 @@
-# Hilo 🦀
+# Hilo
 
-Hilo is a personal, **Pi-inspired AI coding agent** written in Rust. It runs in
-the terminal, connects to OpenAI-compatible or Ollama-compatible endpoints, and
-works through a small, understandable model/tool loop.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
+[![Rust](https://img.shields.io/badge/rust-edition%202024-orange.svg)](https://www.rust-lang.org/)
 
-Hilo is intentionally **not** an agent framework. It is a modular monolith with
-explicit interfaces for providers, tools, context, permissions, and sessions, so
-the runtime stays readable and debuggable.
+**A personal, Pi-inspired AI coding agent for the terminal.**
 
-> Design source of truth: [`hilo-product-requirements-v0.2-pi-inspired.md`](./hilo-product-requirements-v0.2-pi-inspired.md)
+Hilo is a small, inspectable coding agent written in Rust. It connects to local
+Ollama servers and hosted model APIs, works inside your repository through a
+narrow set of tools, asks before doing anything risky, and keeps every session
+on disk in a readable format.
+
+It is intentionally **not** an agent framework. Hilo is a modular monolith with
+explicit boundaries between the agent loop, providers, tools, permissions,
+sessions, and terminal clients. The goal is a runtime you can read, debug, and
+extend without learning a framework first.
+
+> Hilo is an early-stage project. The interfaces and behavior documented here
+> are implemented today; planned work is listed in the [roadmap](#roadmap).
 
 ---
 
-## Status
+## Contents
 
-The project was rebuilt from the v0.2 PRD. The foundation and a working
-single-agent tool loop are in place:
+- [Features](#features)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Providers](#providers)
+- [Authentication](#authentication)
+- [Using Hilo](#using-hilo)
+- [Sessions](#sessions)
+- [Tools and permissions](#tools-and-permissions)
+- [Code Mode](#code-mode)
+- [Architecture](#architecture)
+- [Development](#development)
+- [Evaluation](#evaluation)
+- [Roadmap](#roadmap)
+- [Documentation](#documentation)
+- [Contributing](#contributing)
+- [Security](#security)
+- [License](#license)
 
-- ✅ CLI chat loop with streamed output, tool activity, and approvals
-- ✅ Full-screen **Ratatui TUI** (`--tui`) with streaming transcript, Markdown,
-  multiline input, activity panel, approval modal, project/status bars, slash
-  commands (`/model`, `/settings`, `/sessions`, …), and editable settings that
-  persist to TOML; the last-used endpoint/model is remembered across launches
-- ✅ Provider trait with **Ollama**, **OpenAI-compatible**, **OpenRouter**,
-  **Anthropic**, **Google Gemini**, **OpenAI Codex**, and **GitHub Copilot**
-  adapters (streaming, tool calls, model listing)
-- ✅ Pi-style provider authentication: `auth login` / `auth logout` / `auth status`
-  for API-key and subscription OAuth providers (Claude Pro/Max, ChatGPT Plus/Pro,
-  Google AI Ultra, GitHub Copilot, OpenRouter), credentials stored in
-  `~/.config/hilo/auth.json` (mode `0600`)
-- ✅ **Thinking/reasoning mode**: provider reasoning stream, Ollama `think`,
-  prompt guidance, and a separate display channel
-- ✅ Agent loop with tool calling, iteration/time limits, and structured results
-- ✅ Built-in tools: `read`, `write`, `edit`, `bash`, `web_search`, `web_fetch`
-- ✅ Central risk-based permission policy with interactive approval
-- ✅ **Code Mode** (`--code-mode` or `runtime.tool_mode = "code"`): one
-  `execute` tool runs a Rhai script that calls the other tools as functions, so
-  loops and filtering stay out of the model context
-- ✅ Persistent local sessions (JSON metadata + append-only JSONL entries) with
-  rename, restore/picker, JSON import/export, and fork; `/compact` appends a
-  summary note so older history is no longer replayed to the model
-- ✅ Project instruction loading (`AGENTS.md`, `.hilo/AGENTS.md`)
-- ✅ Unit + integration tests with a mocked provider (no live API required)
+---
 
-Not yet implemented (by design, see the roadmap): automatic context
-compaction, skills, executable extensions, sandboxing, subagents.
+## Features
+
+- **Two terminal clients.** A line-based CLI and a full-screen
+  [Ratatui](https://ratatui.rs) TUI share the same runtime and session format.
+- **Provider-agnostic.** Ollama, OpenAI-compatible servers, OpenRouter,
+  Anthropic, OpenAI Codex, Google Gemini, and GitHub Copilot adapters all
+  implement one streaming provider contract.
+- **Pi-style authentication.** API keys and subscription OAuth flows
+  (Claude Pro/Max, ChatGPT Plus/Pro, Google AI Ultra, GitHub Copilot,
+  OpenRouter) are stored in a single `auth.json` file.
+- **Approval-first tools.** Every tool call passes through a central
+  risk-based permission layer. File tools are restricted to the repository;
+  destructive shell commands ask separately.
+- **Persistent local sessions.** Metadata and append-only JSONL history,
+  rename, resume, fork, import/export, and manual context compaction.
+- **Reasoning-aware streaming.** Provider reasoning is kept on a separate
+  display channel and never replayed as assistant text.
+- **Code Mode.** Optionally replace the tool list with one `execute` tool that
+  runs a Rhai script, keeping loops and intermediate output out of the model
+  context.
+- **Testable by default.** Unit and integration tests use a mock provider and
+  temporary directories; the default suite never calls a live model.
+
+---
+
+## Requirements
+
+- **Rust 1.85 or newer** (Hilo uses the 2024 edition).
+- **A model endpoint.** Either a local Ollama server or a supported hosted
+  provider with an API key or OAuth login.
+- **A UTF-8 terminal.** The TUI requires a terminal that supports alternate
+  screens and common key sequences.
+
+No Node.js, Python, or other runtime is required.
+
+---
+
+## Installation
+
+Build from source:
+
+```bash
+git clone https://github.com/ThienTai1/hilo.git
+cd hilo
+cargo build --release
+```
+
+The binary is written to `target/release/hilo`. To install it on your `PATH`:
+
+```bash
+cargo install --path .
+```
+
+Verify the installation:
+
+```bash
+hilo --version
+hilo --help
+```
 
 ---
 
 ## Quick start
 
-### 1. Build
+If you already run Ollama locally, Hilo works without a configuration file. It
+defaults to `http://localhost:11434` with the `qwen2.5` model.
 
 ```bash
-cargo build
-cargo test
+# Terminal 1: make sure Ollama is running and the model is available
+ollama serve
+ollama pull qwen2.5
+
+# Terminal 2: start Hilo in the current repository
+hilo --tui
 ```
 
-### 2. Configure a provider
+Press `Enter` to send a message, `/` to open the command palette, and `Ctrl+C`
+to interrupt a turn or quit when idle.
 
-Create a config at the platform config path (or pass `--config`):
+To use another endpoint, create a configuration file or pass one explicitly:
 
-- Linux: `~/.config/hilo/config.toml`
-- macOS: `~/Library/Application Support/hilo/config.toml`
+```bash
+cp config.example.toml config.toml
+hilo --config config.toml --tui
+```
 
-See [`config.example.toml`](./config.example.toml) for a full example. Minimal
-Ollama setup:
+---
+
+## Configuration
+
+Hilo reads TOML configuration from the platform config directory:
+
+- **Linux:** `~/.config/hilo/config.toml`
+- **macOS:** `~/Library/Application Support/hilo/config.toml`
+
+Override the path with `--config <file>`. A complete example lives in
+[`config.example.toml`](./config.example.toml).
 
 ```toml
 default_endpoint = "ollama"
@@ -75,386 +150,382 @@ name = "ollama"
 provider = "ollama"
 base_url = "http://localhost:11434"
 model = "qwen2.5"
+timeout_secs = 60
+max_tokens = 4096
+# thinking = true          # enable reasoning for thinking-capable models
+# context_window = 131072  # optional; used by the TUI context meter
 ```
 
-If you prefer environment variables, copy [`.env.example`](./.env.example) to
-`.env`; Hilo will add an Ollama endpoint automatically when none is configured.
+Environment variables can override parts of the configuration and are useful
+for local development. Hilo loads a `.env` file from the working directory.
+[`.env.example`](./.env.example) lists the supported Ollama variables
+(`OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECS`, `OLLAMA_THINK`) and
+`HILO_DEFAULT_ENDPOINT`.
 
-For hosted providers, log in once instead of putting keys in config:
+Configuration is validated at startup. Runtime limits, permission defaults,
+tool output caps, session storage, and TUI preferences are grouped under
+`[runtime]`, `[permissions]`, `[storage]`, and `[settings]`. See the
+[configuration guide](./docs/guides/configuration.md) for the full reference.
+
+Credentials do **not** belong in `config.toml`. Use `hilo auth login` or an
+environment variable referenced by `api_key_env` instead.
+
+---
+
+## Providers
+
+Each entry in `[[endpoints]]` selects a provider with `name` and `provider`.
+Endpoint names are local labels; the provider decides the protocol.
+
+| Provider | Protocol | Authentication |
+|----------|----------|----------------|
+| `ollama` | Ollama `/api/chat`, `/api/tags`, `/api/show` | None (local or remote URL) |
+| `openai` | OpenAI-compatible `/chat/completions` and `/models` | API key |
+| `openrouter` | OpenRouter (OpenAI-compatible with app headers) | API key or OAuth |
+| `anthropic` | Anthropic Messages API | API key or Claude Pro/Max OAuth |
+| `openai-codex` | OpenAI Codex Responses API | ChatGPT Plus/Pro OAuth |
+| `google` | Gemini Generative Language API | Gemini API key or Google AI Ultra OAuth |
+| `github-copilot` | Copilot catalog and proxy (Claude models routed to Anthropic) | GitHub token or device OAuth |
+
+All adapters support streaming text, streamed tool calls, usage reporting,
+timeouts, model listing for the TUI `/model` picker, and reasoning events when
+the endpoint emits them.
+
+A hosted endpoint can be as small as this:
+
+```toml
+[[endpoints]]
+name = "anthropic"
+provider = "anthropic"
+model = "claude-sonnet-4-5"
+```
+
+Provider-specific setup notes and authentication details are in the
+[provider guide](./docs/guides/providers.md).
+
+---
+
+## Authentication
+
+Credentials are stored in a Pi-compatible `auth.json` at
+`~/.config/hilo/auth.json` (override with `HILO_AUTH_FILE`). Writes are atomic
+and the file is created with mode `0600` on Unix. Hilo does not use an OS
+keychain.
 
 ```bash
+hilo auth login                    # interactive provider picker
 hilo auth login anthropic          # Claude Pro/Max or an Anthropic API key
 hilo auth login openai-codex       # ChatGPT Plus/Pro
 hilo auth login google             # Gemini API key or Google AI Ultra
 hilo auth login github-copilot     # GitHub Copilot
-hilo auth login openrouter         # API key or OpenRouter OAuth
-hilo auth status                   # show sources and token expiry
+hilo auth login openrouter         # OpenRouter API key or OAuth
+hilo auth status                   # credential source and expiry
+hilo auth logout [provider]
 ```
 
-See the [provider guide](./docs/guides/providers.md) for provider-specific
-notes and [`config.example.toml`](./config.example.toml) for endpoint examples.
+Provider IDs and aliases:
 
-### 3. Enable thinking (optional)
+| Provider ID | Aliases | Login methods |
+|-------------|---------|---------------|
+| `anthropic` | `claude` | API key, Claude Pro/Max OAuth |
+| `openai` | — | API key |
+| `openai-codex` | `codex`, `chatgpt` | ChatGPT Plus/Pro OAuth |
+| `google` | `gemini` | Gemini API key, Google AI Ultra OAuth |
+| `github-copilot` | `copilot` | GitHub token, device OAuth |
+| `openrouter` | — | API key, OAuth |
 
-Set `thinking = true` on an endpoint to turn on reasoning support:
+For each request, credentials are resolved in this order:
 
-```toml
-[[endpoints]]
-name = "ollama"
-provider = "ollama"
-base_url = "http://localhost:11434"
-model = "deepseek-r1:8b"
-thinking = true
-```
+1. The endpoint's explicit `api_key_env`, when set and non-empty.
+2. The provider's conventional environment variable (for example
+   `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`,
+   `COPILOT_GITHUB_TOKEN`, `OPENROUTER_API_KEY`).
+3. The stored credential in `auth.json`.
 
-For Ollama this sends `think: true`; the model's `thinking` stream is shown
-separately from the answer. For OpenAI-compatible servers, Hilo reads
-`reasoning_content` when the server emits it (DeepSeek-style), and also adds
-step-by-step guidance to the system prompt. Reasoning is stored as display-only
-history and is never replayed to the model as an assistant answer.
-
-### 4. Run
-
-```bash
-# Interactive session in the current repository (line-based CLI)
-cargo run
-
-# Full-screen Ratatui interface
-cargo run -- --tui
-
-# Choose a project and endpoint
-cargo run -- --project ~/code/my-app --endpoint openai
-
-# Continue the most recent session for the project
-cargo run -- --continue
-
-# One-shot, non-interactive prompt
-cargo run -- --print "Explain the module layout in src/"
-```
-
-Inside the interactive session, use `/help`, `/session`, `/sessions`, `/new`,
-`/resume <id>`, `/rename [title]`, `/export [path]`, `/import <path>`,
-`/fork [title]`, `/compact [instructions]`, `/login [provider]`,
-`/logout [provider]`, and `/quit` (or `/exit`).
+OAuth credentials refresh automatically under a process-wide lock when they are
+within five minutes of expiry. Google AI Ultra login requires a Desktop OAuth
+client supplied through `HILO_GOOGLE_CLIENT_ID` and
+`HILO_GOOGLE_CLIENT_SECRET` (or `GOOGLE_*`); see the
+[provider guide](./docs/guides/providers.md#google-ai-ultra-setup).
 
 ---
 
-## CLI
+## Using Hilo
+
+### CLI
+
+```bash
+hilo                                  # interactive line-based session
+hilo --tui                            # full-screen interface
+hilo -C ~/code/my-app -e openai       # choose project and endpoint
+hilo --continue                       # continue this project's latest session
+hilo --session <ID>                   # resume a specific session
+hilo --print "Summarize this repo"    # one-shot, non-interactive
+hilo --code-mode                      # advertise the execute tool instead
+```
 
 | Flag | Description |
 |------|-------------|
-| `-C, --project <DIR>` | Repository to operate in (defaults to cwd) |
+| `-C, --project <DIR>` | Repository to operate in (defaults to the current directory) |
 | `--config <FILE>` | Path to a `config.toml` |
-| `-e, --endpoint <NAME>` | Configured endpoint for a new session |
-| `--session <ID>` | Resume a specific session |
+| `-e, --endpoint <NAME>` | Configured endpoint to use for a new session |
+| `--session <ID>` | Resume a session by id or unique id prefix |
 | `--continue` | Continue the latest session for this project |
 | `-p, --print <PROMPT>` | Run one prompt non-interactively, then exit |
 | `-t, --tui` | Launch the full-screen Ratatui interface |
-| `--code-mode` | Advertise one `execute` tool that runs scripts (see below) |
+| `--code-mode` | Advertise one `execute` tool that runs scripts |
 | `--list-sessions` | List sessions for this project, then exit |
 | `-v, --verbose` | Enable debug logging |
 
-Non-interactive runs cannot answer approval prompts, so risky operations are
-denied automatically and reported to the model.
-
-### Provider authentication
-
-Hilo stores credentials in a Pi-compatible `auth.json` at
-`~/.config/hilo/auth.json` (override with `HILO_AUTH_FILE`). The file is written
-atomically with mode `0600` on Unix. No OS keychain is used.
-
-| Command | Action |
-|---------|--------|
-| `hilo auth login [provider]` | Interactive login picker, or log in to a specific provider |
-| `hilo auth login <provider> --api-key` | Force API-key login where both methods exist |
-| `hilo auth login <provider> --no-browser` | Do not try to open a browser |
-| `hilo auth logout [provider]` | Remove the stored credential |
-| `hilo auth status [provider]` | Show credential source, account, and expiry |
-
-Provider IDs and aliases: `anthropic` (`claude`), `openai`, `openai-codex`
-(`codex`, `chatgpt`), `google` (`gemini`), `github-copilot` (`copilot`), and
-`openrouter`. Login methods:
-
-- **API keys**: Anthropic, OpenAI, Google Gemini, GitHub Copilot, OpenRouter.
-- **Subscription OAuth**: Claude Pro/Max, ChatGPT Plus/Pro, Google AI Ultra,
-  GitHub Copilot, and OpenRouter.
-- OAuth tokens refresh automatically under a shared lock when they are within
-  five minutes of expiry.
-- Environment variables still take precedence: an endpoint's explicit
-  `api_key_env`, then the provider's conventional variable (`ANTHROPIC_API_KEY`,
-  `OPENAI_API_KEY`, `GEMINI_API_KEY`, `COPILOT_GITHUB_TOKEN`,
-  `OPENROUTER_API_KEY`), then the stored credential.
-- Google AI Ultra login requires a Desktop OAuth client supplied through
-  `HILO_GOOGLE_CLIENT_ID` and `HILO_GOOGLE_CLIENT_SECRET` (or `GOOGLE_*`).
-
-### Sessions
-
-Sessions are stored per project as `<id>.json` metadata plus an append-only
-`<id>.jsonl` entry log. Prompts, assistant replies, tool calls/results, and
-reasoning entries are written as the turn runs.
-
-```bash
-hilo --list-sessions                     # or: hilo session list
-hilo --session <ID>                      # resume by id or unique id prefix
-hilo --continue                          # continue the latest session for the project
-hilo session rename <ID> "Fix login"     # set the title (omit the title to clear it)
-hilo session export <ID> [path]          # write a portable JSON archive
-hilo session import <archive.json>       # copy an archive in as a new session
-hilo session delete <ID>                 # delete a session and its history
-hilo session fork <ID> [title]           # copy history into a new session
-hilo session fork <ID> --at <N> [title]  # fork through message N (1-based)
-```
-
-Exports are JSON archives (`version = 1`) containing metadata and all entries.
-Imports always create a fresh session id bound to the current project, so they
-never overwrite an existing session. In the interactive CLI, `/resume` without
-an id lists sessions; `/resume <id>` restores one; `/rename`, `/export`,
-`/import`, `/fork`, and `/fork --at <n>` are available too.
-
-New sessions reuse the endpoint and model last selected in a session (saved in
-a sibling `.state.json` next to the config file), rather than resetting to the
-configured default on every launch. Configuration changes saved from the TUI
-settings screen persist to the config file and are loaded on restart.
+Non-interactive runs cannot answer approval prompts, so operations that require
+approval are denied automatically and reported to the model.
 
 ### TUI keys
 
 | Key | Action |
 |-----|--------|
 | `Enter` | Send the message |
-| `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | Insert a newline |
-| `Up` / `Down` | Move between lines, then browse input history |
+| `Shift+Enter`, `Alt+Enter`, `Ctrl+J` | Insert a newline |
+| `Up` / `Down` | Focus and move between tool cards when the input is empty |
+| `Enter` / `Space` | Expand or collapse the focused tool card |
 | `PageUp` / `PageDown` | Scroll the transcript |
-| `Esc` | Cancel the edit, or interrupt the running turn |
+| `Esc` | Close a modal, clear the input, or reject an approval |
 | `Ctrl+C` | Interrupt the running turn; quit when idle |
 | `Ctrl+L` | Refresh the screen |
-| `Ctrl+T` | Toggle the separate reasoning view |
-| `Ctrl+D` | Quit when the input is empty; otherwise delete forward |
 | `y` / `Enter` | Allow an approval |
 | `a` | Always allow this tool and risk for the session |
 | `n` / `Esc` | Reject an approval |
-| `q` | Shortcut for `/quit` |
 
-### TUI slash commands
+The TUI renders streamed Markdown, separate reasoning, tool activity, and
+approval prompts. `edit` and `write` approval requests include a unified diff
+preview, and their tool cards expand automatically when the call finishes.
 
-Commands are handled by the TUI and never sent to the model.
+### TUI commands
+
+Commands are handled by the TUI and are never sent to the model. Typing `/`
+opens an inline palette that filters command names; `/model ` filters endpoint
+names, and `/login `/`/logout ` filter provider IDs.
 
 | Command | Action |
 |---------|--------|
-| `/help` | Open the grouped command reference (`↑`/`↓` scroll, `Esc` close) |
-| `/model` | Open a picker of models available to the active endpoint |
-| `/model <name>` | Switch this session to another configured endpoint |
-| `/login [provider]` | Log in to a provider through an interactive prompt |
-| `/logout [provider]` | Remove a stored provider credential |
-| `/settings` | Open the editable settings screen |
+| `/help` | Open the grouped command reference |
+| `/model` | Pick a model for the active endpoint |
+| `/model <endpoint>` | Switch this session to another configured endpoint |
+| `/login [provider]` | Log in through an interactive prompt |
+| `/logout [provider]` | Remove a stored credential |
+| `/settings` | Edit runtime, permission, and display settings |
 | `/new` | Start a new session |
 | `/sessions` | Open the saved-session picker |
-| `/resume [id]` | Restore a session by id/prefix, or open the picker |
-| `/rename [title]` | Open the title dialog (or set it directly when a title is provided) |
-| `/export [path]` | Export the current session as a JSON archive |
+| `/resume [id]` | Restore by id/prefix, or open the picker |
+| `/rename [title]` | Edit the title in a dialog, or set it directly |
+| `/export [path]` | Export the session as a JSON archive |
 | `/import <path>` | Import an archive as a new session |
-| `/fork` | Open the message picker and fork through the selected message |
-| `/fork <title>` | Fork at the latest message with an explicit title |
+| `/fork` | Pick a message to fork from |
+| `/fork <title>` | Fork at the latest message with a title |
 | `/fork --at <n> [title]` | Fork through message `n` (1-based) |
-| `/clear` | Clear the transcript and activity panel (history on disk is kept) |
-| `/reasoning` | Toggle the reasoning view (same as `Ctrl+T`) |
+| `/compact [instructions]` | Summarize active context into an appended note |
+| `/clear` | Clear the visible transcript (history on disk is kept) |
+| `/reasoning` | Toggle the reasoning view |
 | `/quit` | Exit Hilo |
 
-`/fork` opens a scrollable picker of the session's persisted entries (user,
-assistant, tool results, reasoning) with the latest preselected. `Enter` forks
-through the selected message; if it is an assistant tool-call message, its
-matching tool results are included so the new history stays valid.
+`/settings` is a scrollable editor for display preferences, tool mode, runtime
+limits, permission flags, and the active endpoint's `thinking` flag. Saving
+validates first, writes the TOML config atomically, and applies the new values
+to later turns.
 
-Typing `/` opens an inline palette that filters command names; `/model ` filters
-endpoint names and `/login `/`/logout ` filter provider IDs. Use `Up`/`Down` to
-choose, `Tab` to complete, `Enter` to complete a partial command (or run an
-exact one), and `Esc` to dismiss. `/model` lists the active endpoint's models
-from the provider (Ollama tags, `/models` catalogs, or the Copilot catalog;
-Codex reports its configured model); selecting one updates only the current
-session. After TUI login, the model list for a matching active endpoint is
-refreshed automatically.
-
-`/settings` is a grouped, scrollable editor for display preferences (theme,
-startup reasoning view, header context usage, auto-scroll), tool mode (`direct`
-or `code`), runtime and code-mode limits, permission flags, and the active
-endpoint's `thinking` flag. `Up`/`Down` selects, `Enter` toggles a boolean,
-cycles a choice, or edits a number, `Left`/`Right` cycle a choice, `s` (or
-`Ctrl+S`) saves, and `Esc` discards unsaved edits and closes. Saving validates first, writes the TOML config
-atomically to the file shown in the pane, and applies the new values to
-subsequent turns. `/model` changes only the current session's endpoint/model and
-remembers that choice for new sessions on the next launch; the config file's
-`default_endpoint` is left unchanged.
-
-`/sessions` (or `/resume` with no id) opens a picker listing saved sessions for
-this project with their title, short id, endpoint, and model. `Up`/`Down`
-selects, `Enter` restores the session and its transcript, and `Esc` closes.
-Press `d` or `Delete` in the picker to delete the selected session; press `y`
-to confirm. The active session cannot be deleted until you switch away. The
-header shows the session title (or short id) beside the project path.
-
-The TUI is a client of the same runtime as the CLI: streaming text, tool
-activity, approvals, and session persistence behave identically. Tool calls are
-tracked as Pending, Running, Completed, Failed, or Cancelled activities. The
-header shows the project and Git branch on the left, and the active
-`endpoint / model` with context-window usage on the right (`(6.4%)8.2k/128k`).
-Usage turns yellow at 70% and red at 90%. For Ollama, Hilo reads the model's
-native maximum from `/api/show` automatically, so the header can show
-`(0.0%)0/131k` before the first request and `(6.4%)8.2k/131k` once tokens are reported.
-Other providers can set `context_window` on the endpoint (for example
-`131072`); without either source Hilo shows the last request's input tokens
-(`8.2k tok`). The footer shows
-status plus live runtime while a turn is running, and the CLI prints tool count,
-in/out tokens, and elapsed time after each turn.
-
-### Thinking / reasoning
-
-Thinking mode has three cooperating parts:
-
-1. **Provider stream** — adapters emit `StreamEvent::Reasoning` for Ollama
-   `message.thinking` and OpenAI-compatible `reasoning_content`.
-2. **Request opt-in** — `thinking = true` sends Ollama's `think: true`; some
-   OpenAI-compatible servers decide this server-side.
-3. **Prompt guidance** — the system prompt asks the model to reason step by step
-   and keep private chain-of-thought out of the final answer.
-
-The CLI prints reasoning dimmed. The TUI keeps reasoning hidden behind a
-separate view toggled with `Ctrl+T`, so private chain-of-thought never appears as
-ordinary assistant text. The TUI status bar shows `think:on` when the active
-endpoint has thinking enabled and `think:off` otherwise, plus `reason:on/off`
-for the reasoning view. Reasoning is persisted as a `reasoning` session entry
-for replay but is excluded from the model context, so thoughts never masquerade
-as answers.
+The interactive CLI supports a smaller command set: `/help`, `/session`,
+`/sessions`, `/new`, `/resume`, `/rename`, `/export`, `/import`, `/fork`,
+`/compact`, `/login`, `/logout`, and `/quit` (or `/exit`).
 
 ---
 
-## Tools
+## Sessions
 
-| Tool | Purpose | Default risk |
-|------|---------|--------------|
-| `read` | Read a file or bounded line range | read-only |
-| `write` | Create/overwrite a file in the repo | repository write |
-| `edit` | Replace an exact string in a file | repository write |
-| `bash` | Run a shell command | shell (asks) / destructive (asks) |
-| `web_search` | Search the public web (DuckDuckGo HTML results) | read-only |
-| `web_fetch` | Fetch an HTTP(S) URL; HTML becomes Markdown by default | read-only |
+Sessions are stored locally as `<id>.json` metadata plus an append-only
+`<id>.jsonl` entry log. Prompts, assistant replies, tool calls, tool results,
+and reasoning entries are appended as a turn runs.
 
-File tools enforce repository scope (including symlink checks). Web tools only
-allow `http`/`https` URLs (no embedded credentials), cap the raw response before
-conversion, and truncate the returned output. `bash` runs with your OS
-permissions and is **not** sandboxed.
+```bash
+hilo --list-sessions                     # or: hilo session list
+hilo --session <ID>                      # resume by id or unique prefix
+hilo --continue                          # continue the latest session
+hilo session rename <ID> "Fix login"     # omit the title to clear it
+hilo session export <ID> [path]          # portable JSON archive
+hilo session import <archive.json>       # import as a new session
+hilo session delete <ID>                 # delete metadata and history
+hilo session fork <ID> [title]           # copy history into a new session
+hilo session fork <ID> --at <N> [title]  # fork through message N
+```
 
-Approval policy lives in one place (`src/permission/`):
+Exports are versioned JSON archives containing metadata and all entries.
+Imports always create a fresh session id bound to the current project, so they
+never overwrite existing history.
 
-- Repository reads/writes and web reads: allowed
-- `bash`: asks, unless `permissions.auto_approve_shell = true`
-- Destructive shell patterns: asks separately
+`/compact` asks the model to summarize the active context and appends that
+summary as a new session entry. The context builder then replays the latest
+summary plus later entries, so older history is no longer sent to the model.
+Compaction does not rewrite or delete the log.
+
+The endpoint and model last selected in a session are remembered in a sibling
+`.state.json` next to the config file, so new sessions do not reset to the
+configured default on every launch.
+
+---
+
+## Tools and permissions
+
+Hilo exposes six built-in tools in direct mode:
+
+| Tool | Purpose | Risk |
+|------|---------|------|
+| `read` | Read a file or bounded line range | Read-only |
+| `write` | Create or overwrite a file in the repository | Repository write |
+| `edit` | Replace an exact string in a file | Repository write |
+| `bash` | Run a shell command | Shell or destructive |
+| `web_search` | Search the public web (DuckDuckGo HTML results) | Read-only |
+| `web_fetch` | Fetch an HTTP(S) URL, converting HTML to Markdown by default | Read-only |
+
+File tools resolve paths inside the repository root and reject paths that
+escape it, including through symlinks. Web tools accept only `http`/`https`
+URLs without embedded credentials, cap the raw response before conversion, and
+truncate the output returned to the model.
+
+Approval policy lives in one place and applies to both clients:
+
+- Repository reads, repository writes, and web reads are allowed by default
+  according to `[permissions]`.
+- `bash` asks unless `permissions.auto_approve_shell = true`.
+- Destructive shell patterns ask separately.
+- `AlwaysAllow` grants future calls for the same tool and risk for the current
+  session only; policy `Deny` still wins.
+
+> `bash` runs with your operating-system permissions. Hilo does **not** sandbox
+> shell commands. Review approvals rather than treating the agent as a security
+> boundary.
+
+Project instructions are loaded from `AGENTS.md` and `.hilo/AGENTS.md` in the
+repository and included in the request context. Executable project resources
+are intentionally not loaded.
+
+See the [tools and permissions guide](./docs/guides/tools-and-permissions.md)
+for the full policy and instructions on adding a tool.
+
+---
 
 ## Code Mode
 
-`--code-mode` (or `runtime.tool_mode = "code"`) replaces the tool list with a
-single `execute` tool. The model writes a short [Rhai](https://rhai.rs) script
-and calls the tools as functions:
+Code Mode is an optional alternative to direct tool calling. Enable it with
+`--code-mode` or `runtime.tool_mode = "code"`. The model sees one `execute`
+tool instead of six, writes a short [Rhai](https://rhai.rs) script, and calls
+the built-in tools as functions:
 
 ```rhai
-// Search the web and inspect the returned lines.
+// Search the web and inspect the result lines.
 let results = web_search("rust async book");
 let lines = results.split("\n");
 print(`${lines.len()} result lines`);
 lines
 ```
 
-The script loops, filters, and joins inside the interpreter, so intermediate
-tool output never enters the model context. Only what it prints and returns
-comes back.
+The loop, filtering, and joining happen inside the interpreter. Only printed
+output and the script's return value enter the model context, so intermediate
+tool payloads stop round-tripping through the context window.
 
-- Every nested call goes through the same permission layer and appears as its
+- Every nested call still passes through the permission layer and appears as its
   own tool call in the CLI and TUI. `bash` still asks.
-- `execute` itself is read-only: the script has no filesystem, network, or
-  clock of its own, so its only effects are the calls it makes.
-- Budgets come from `program_timeout_secs` (wall clock, excluding time inside
-  tool calls), `program_max_tool_calls`, and `program_max_output_bytes`.
-  Cancelling the turn stops the interpreter at its next step.
-- Tool failures throw. Use `try`/`catch` in the script to continue past them.
-- Direct mode stays the default: Code Mode changes what the model sees, not
+- `execute` is read-only: the script has no filesystem, network, or clock access
+  of its own. Its only effects are permission-checked tool calls.
+- Budgets are controlled by `program_timeout_secs`, `program_max_tool_calls`,
+  and `program_max_output_bytes`. Cancelling the turn stops the interpreter at
+  its next step.
+- Tool failures throw; use `try`/`catch` in the script to continue past them.
+- Direct mode remains the default. Code Mode changes what the model sees, not
   what it is allowed to do.
 
 ---
 
 ## Architecture
 
-```text
-CLI (src/cli.rs)          TUI (src/tui)
-      │                       │
-      └───────────┬───────────┘
-                  ▼
-Application / Session runtime (src/app.rs)
-      │
-      ├──────────────┐
-      ▼              ▼
-Agent Core        Session Manager
-(src/agent)       (src/session)
-      │
-      ├── Context builder (src/context)
-      ▼
-Provider adapters (src/provider: ollama, openai, openrouter, anthropic,
-                  google, openai_codex, github_copilot)
-      │  auth resolution + OAuth refresh (src/auth)
-      ▼
-Model endpoint
+Hilo is a modular monolith. Both terminal clients drive the same application
+runtime, agent loop, and tool registry.
 
-Agent Core
-      │
-      ▼
-Tool registry (src/tools)
-      │
-      ▼
-Permission layer (src/permission)
+```text
+CLI (src/cli.rs)                 TUI (crates/tui)
+      │                               │
+      └──────────────┬────────────────┘
+                     ▼
+        App / session runtime (crates/core/src/app.rs)
+                     │
+        ┌────────────┼─────────────┐
+        ▼            ▼             ▼
+   Agent core   Session store   Auth manager
+        │
+        ├── Context builder (system prompt + project instructions + history)
+        ├── Provider adapter (streaming, tool calls, model listing)
+        └── Tool registry
+                 │
+                 ▼
+            Permission layer
+                 │
+                 ▼
+              Tool execution
 ```
 
 Key boundaries:
 
-- `agent` never renders to the terminal; it talks to an `AgentUi` trait.
-- CLI and TUI are interchangeable clients; the TUI receives agent events over a
-  channel and answers approvals with a oneshot.
-- Provider adapters never orchestrate the loop; credentials and OAuth refresh
-  live in `src/auth/` and are resolved per request.
+- The agent core never renders to the terminal; it talks to the `AgentUi`
+  trait.
+- CLI and TUI are interchangeable clients. The TUI receives agent events over a
+  channel and answers approvals through a `oneshot`.
+- Provider adapters never orchestrate the loop. Credentials and OAuth refresh
+  live in the auth module and are resolved per request.
 - Tools never call the model.
 - Every tool call passes through the permission layer before execution.
-- Sessions are append-only JSONL so history is never destructively rewritten.
+- Sessions are append-only; compaction appends a summary instead of rewriting
+  history.
+- Reasoning stays on a display-only channel and is never replayed as assistant
+  content.
 
 ### Project layout
 
 ```text
 hilo/
-├── Cargo.toml
+├── src/                     # binary facade: CLI entry point and telemetry
+├── crates/
+│   ├── core/                # presentation-independent runtime and agent core
+│   │   └── src/
+│   │       ├── agent/       # model/tool loop and AgentUi boundary
+│   │       ├── auth/        # auth.json store, login/logout, OAuth flows
+│   │       ├── config/      # configuration loading and validation
+│   │       ├── context/     # request assembly
+│   │       ├── permission/  # risk-based approval policy
+│   │       ├── program/     # Code Mode interpreter and tool bridge
+│   │       ├── project/     # read-only project and Git snapshot
+│   │       ├── provider/    # provider contract and protocol adapters
+│   │       ├── resources/   # project instruction discovery
+│   │       ├── session/     # session model and JSONL store
+│   │       └── tools/       # tool trait, registry, built-ins
+│   └── tui/                 # Ratatui client
+│       └── src/
+│           ├── components/  # transcript, composer, header, modals
+│           ├── widgets/     # Markdown, diffs, scrolling
+│           ├── state.rs     # presentation state and key handling
+│           └── app.rs       # terminal event loop
+├── tests/                   # integration tests with a mock provider
+├── eval/                    # real-model evaluation harness
+├── examples/eval.rs
 ├── config.example.toml
-├── AGENTS.md
-├── src/
-│   ├── main.rs            # entry point
-│   ├── lib.rs             # crate surface
-│   ├── cli.rs             # line-based terminal client
-│   ├── app.rs             # application/session runtime wiring
-│   ├── config.rs          # configuration loading/validation
-│   ├── error.rs           # shared error type
-│   ├── telemetry.rs       # structured logging init
-│   ├── agent/             # model/tool loop + UI boundary
-│   ├── auth/              # auth.json store, login/logout, OAuth refresh flows
-│   ├── context/           # request assembly
-│   ├── provider/          # provider trait + protocol adapters
-│   ├── tools/             # tool trait, registry, built-ins
-│   ├── permission/        # risk-based approval policy
-│   ├── project/           # read-only project + Git snapshot
-│   ├── session/           # session model + JSONL store
-│   ├── resources/         # project instructions discovery
-│   └── tui/               # Ratatui client (state, commands, Markdown, render)
-├── tests/                 # integration tests (mock provider, temp dirs)
 └── docs/
-    ├── architecture/overview.md
-    ├── architecture/agent-loop.md
-    ├── guides/configuration.md
-    ├── guides/providers.md
-    ├── guides/tools-and-permissions.md
-    └── development/README.md
+    ├── adr/                 # architecture decision records
+    ├── architecture/        # runtime and agent-loop design
+    ├── guides/              # configuration, providers, tools
+    └── development/         # contributor notes
 ```
+
+For a component-by-component description, start with the
+[architecture overview](./docs/architecture/overview.md). For a detailed
+walkthrough of a turn, tool approvals, cancellation, limits, Code Mode, and
+compaction, read the [agent loop guide](./docs/architecture/agent-loop.md).
 
 ---
 
@@ -462,46 +533,130 @@ hilo/
 
 ```bash
 cargo fmt
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-Logging uses `tracing`; set `RUST_LOG` (for example `RUST_LOG=hilo=debug`) or
-pass `--verbose`. Secrets are never logged. Credentials belong in
-`auth.json` (or environment variables), not in `config.toml`.
+Project rules:
 
-Live API calls are not part of the default test suite. Provider streaming and
-tool behaviour are covered with unit tests and a mocked provider.
+- Keep the agent core independent of the CLI. Presentation features belong
+  behind `AgentUi`, not inside the agent loop.
+- Keep the TUI presentation-only. It must not change agent, provider, session,
+  or tool behavior.
+- Keep provider-specific logic inside the provider adapters.
+- Return recoverable tool failures as `ToolOutcome::error` so the model can
+  recover.
+- Add a test for every new tool in `tests/tools.rs` and register it in
+  `tools::default_registry()`.
+- Never call live model endpoints in the default test suite.
 
-To measure a real model, use the evaluation dataset in [`eval/`](./eval/README.md).
-It runs the same tasks in direct mode and Code Mode so a change can be judged by
-pass rate and cost instead of by impression:
+The default tests use a mock provider, temporary directories, and local mock
+HTTP servers for provider and auth behavior. See
+[`docs/development/README.md`](./docs/development/README.md) for testing and
+extension notes, and [`docs/adr/`](./docs/adr/README.md) for the design
+decisions behind the current structure.
+
+Logging uses `tracing`. Set `RUST_LOG` or pass `--verbose`:
 
 ```bash
-cargo run --release --example eval -- --check   # validate the dataset
-sh eval/selftest.sh                             # validate its oracles
+RUST_LOG=hilo=debug hilo --print "hello"
+```
+
+API keys, authorization headers, and full source files are not logged by
+default.
+
+---
+
+## Evaluation
+
+The repository includes a small evaluation harness for real-model runs. It
+measures task pass rate and cost so changes can be compared over time rather
+than judged by impression.
+
+```bash
+cargo run --release --example eval -- --check          # validate the dataset
+sh eval/selftest.sh                                    # validate the oracles
 cargo run --release --example eval -- --mode both --trials 3
 ```
+
+Each case runs in a fresh temporary repository and is graded on its end state
+plus recorded tool calls, not on the model's prose. See
+[`eval/README.md`](./eval/README.md) for case format, metrics, and comparison
+workflow.
 
 ---
 
 ## Roadmap
 
-Following the PRD phases:
+Hilo is built in phases. The foundation, agent loop, tools, permissions,
+sessions, TUI, and Code Mode are implemented. Planned work includes:
 
-1. **Foundation** — done
-2. **Minimal agent loop** — done
-3. **Tool calling** — done (built-ins + permissions)
-4. **Persistent sessions and project context** — core done; branching later
-5. **Extensibility** — skills, prompt templates, custom tool registration
-6. **Polish** — compaction, cancellation UX, richer TUI, optional sandbox
+- Automatic context compaction (manual `/compact` is available today).
+- Skills, prompt templates, and project-local extensions.
+- Custom tool registration as an extension point.
+- Optional sandboxing for shell commands.
+- Subagents and more advanced orchestration.
+- Additional polish for cancellation, approvals, and terminal rendering.
 
-See [`docs/architecture/overview.md`](./docs/architecture/overview.md) for the
-design and boundary rules, and
-[`docs/architecture/agent-loop.md`](./docs/architecture/agent-loop.md) for how
-a turn, its model requests, tool calls, cancellation, and compaction actually
-run.
+The [architecture decision records](./docs/adr/README.md) and the product
+requirements document
+([`hilo-product-requirements-v0.2-pi-inspired.md`](./hilo-product-requirements-v0.2-pi-inspired.md))
+describe the longer-term design.
+
+---
+
+## Documentation
+
+- [Architecture overview](./docs/architecture/overview.md)
+- [Agent loop](./docs/architecture/agent-loop.md)
+- [Configuration guide](./docs/guides/configuration.md)
+- [Provider guide](./docs/guides/providers.md)
+- [Tools and permissions](./docs/guides/tools-and-permissions.md)
+- [Development notes](./docs/development/README.md)
+- [Architecture decision records](./docs/adr/README.md)
+- [Evaluation harness](./eval/README.md)
+- [Example configuration](./config.example.toml)
+
+---
+
+## Contributing
+
+Contributions are welcome. Before opening a pull request:
+
+1. Open an issue for substantial changes so the design can be discussed first.
+2. Keep changes focused and consistent with the module boundaries above.
+3. Run `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`,
+   and `cargo test --workspace`.
+4. Add tests for behavior changes, especially tools, providers, permissions,
+   and session handling.
+5. Describe the user-visible behavior and any trade-offs in the pull request.
+
+Please do not include credentials, private repository content, or generated
+build artifacts in commits.
+
+---
+
+## Security
+
+Hilo can read repository files, write files, and execute shell commands on your
+machine. It is a coding assistant, not a sandbox.
+
+- Review approval prompts, especially for `bash` and destructive commands.
+- File tools are restricted to the repository root; shell commands are not.
+- Provider credentials are stored locally in `auth.json` with mode `0600`.
+- Avoid running Hilo with credentials or repository access you would not grant
+  to a local process.
+
+If you find a security issue, please report it privately to the maintainer
+rather than opening a public issue with reproduction details.
+
+---
 
 ## License
 
-MIT
+MIT. See [`LICENSE`](./LICENSE) and the `license` field in
+[`Cargo.toml`](./Cargo.toml).
+
+Hilo is inspired by Pi. It is an independent project and is not affiliated with
+or endorsed by the Pi project.
