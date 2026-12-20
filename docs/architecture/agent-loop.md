@@ -285,31 +285,34 @@ handoff.
 ## 6. Code Mode: still the same loop
 
 With `runtime.tool_mode = "code"`, the model sees only one tool, `execute`,
-whose argument is a Rhai script. The outer turn loop is unchanged: the model
-calls `execute`, the agent records one assistant tool call and one tool result.
+whose argument is a JavaScript (ES2020) script. The outer turn loop is
+unchanged: the model calls `execute`, the agent records one assistant tool call
+and one tool result.
 
 Inside that single call, `run_program`:
 
-1. Runs the Rhai interpreter on a `spawn_blocking` thread with no filesystem,
-   network, or clock APIs of its own.
+1. Runs the script in embedded QuickJS inside the standalone `hilo-program`
+   crate on a `spawn_blocking` thread, with no filesystem, network, or clock
+   APIs of its own (`Date` is removed and no Node.js or QuickJS modules are
+   loaded).
 2. The script calls functions such as `read("src/lib.rs")`, `bash("cargo test")`,
-   `web_search("...")`, or the generic `tool("name", #{ ... })`.
+   `web_search("...")`, or the generic `tool("name", { ... })`.
 3. Each script call sends a `HostCall` back to the agent task over a Tokio
    channel.
 4. The agent task creates a nested `ToolCall` and awaits `execute_call` for it.
    That means the nested call goes through the **same** unknown-tool check, risk
    classification, approval prompt, timeout, UI events, and result handling as a
    direct call.
-5. The result is sent back through a reply channel. A tool error becomes a Rhai
-   runtime error, which the script can catch with `try`/`catch`.
+5. The result is sent back through a reply channel. A tool error becomes a
+   JavaScript error, which the script can catch with `try`/`catch`.
 6. The script's printed output and final return value become the single
    `execute` tool result appended to the session.
 
 Only the outer `execute` call and its result are replayed to the model on the
 next round; intermediate nested results stay inside the script's runtime.
 Script budgets independently cap wall-clock time (excluding time blocked in
-tool calls), tool call count, interpreter operations, and output bytes. The
-script cannot call `execute` recursively.
+tool calls), tool call count, QuickJS heap size, and output bytes. The script
+cannot call `execute` recursively.
 
 ## 7. Limits and defaults
 
@@ -372,7 +375,8 @@ the next turn still has a valid conversation.
 | Session entries and store | `crates/core/src/session/{model,store}.rs` |
 | Risk policy and session grants | `crates/core/src/permission/policy.rs` |
 | Tool contract, registry, built-in tools | `crates/core/src/tools/` |
-| Code Mode interpreter and bridge | `crates/core/src/program/mod.rs` |
+| Code Mode interpreter and bridge | `crates/program/src/lib.rs` |
+| Code Mode core adapter | `crates/core/src/program.rs` |
 | Shared provider contract and stream events | `crates/core/src/provider/types.rs` |
 | App wiring, provider selection, shared grants | `crates/core/src/app.rs` |
 | TUI channel UI and turn task | `crates/tui/src/{channel,app}.rs` |

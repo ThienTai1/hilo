@@ -131,9 +131,13 @@ assistant content.
 
 `tool_mode = "direct"` (the default) advertises every tool and executes one call
 per model turn. `tool_mode = "code"`, or the `--code-mode` flag, advertises a
-single `execute` tool instead: the model writes a Rhai script that calls the
-other tools as functions, so loops and filtering happen outside the context
-window. Only the script's printed lines and return value come back.
+single `execute` tool instead: the model writes a JavaScript (ES2020) script
+that calls the other tools as functions, so loops and filtering happen outside
+the context window. Only the script's printed lines and return value come back.
+
+The script runs in embedded QuickJS with no filesystem, network, or clock access
+of its own (`Date` is removed). Tool failures throw JavaScript errors that the
+script can catch with `try`/`catch`.
 
 Nested calls go through the same permission layer and may prompt for approval
 while the script is paused. The script itself has no filesystem, network, or

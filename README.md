@@ -62,8 +62,8 @@ extend without learning a framework first.
 - **Reasoning-aware streaming.** Provider reasoning is kept on a separate
   display channel and never replayed as assistant text.
 - **Code Mode.** Optionally replace the tool list with one `execute` tool that
-  runs a Rhai script, keeping loops and intermediate output out of the model
-  context.
+  runs a sandboxed JavaScript script in an embedded QuickJS engine, keeping
+  loops and intermediate output out of the model context.
 - **Testable by default.** Unit and integration tests use a mock provider and
   temporary directories; the default suite never calls a live model.
 
@@ -416,31 +416,37 @@ for the full policy and instructions on adding a tool.
 
 Code Mode is an optional alternative to direct tool calling. Enable it with
 `--code-mode` or `runtime.tool_mode = "code"`. The model sees one `execute`
-tool instead of six, writes a short [Rhai](https://rhai.rs) script, and calls
-the built-in tools as functions:
+tool instead of six, writes a short JavaScript (ES2020) script, and calls the
+built-in tools as functions:
 
-```rhai
+```js
 // Search the web and inspect the result lines.
-let results = web_search("rust async book");
-let lines = results.split("\n");
-print(`${lines.len()} result lines`);
-lines
+const results = web_search("rust async book");
+const lines = results.split("\n");
+print(`${lines.length} result lines`);
+return lines;
 ```
 
-The loop, filtering, and joining happen inside the interpreter. Only printed
-output and the script's return value enter the model context, so intermediate
-tool payloads stop round-tripping through the context window.
+The loop, filtering, and joining happen inside the embedded QuickJS
+interpreter. Only printed output and the script's return value enter the model
+context, so intermediate tool payloads stop round-tripping through the context
+window.
 
 - Every nested call still passes through the permission layer and appears as its
   own tool call in the CLI and TUI. `bash` still asks.
 - `execute` is read-only: the script has no filesystem, network, or clock access
-  of its own. Its only effects are permission-checked tool calls.
+  of its own. `Date` is removed and no Node.js or QuickJS `std`/`os` modules are
+  loaded; its only effects are permission-checked tool calls.
 - Budgets are controlled by `program_timeout_secs`, `program_max_tool_calls`,
-  and `program_max_output_bytes`. Cancelling the turn stops the interpreter at
-  its next step.
-- Tool failures throw; use `try`/`catch` in the script to continue past them.
+  and `program_max_output_bytes`, plus a fixed 64 MiB QuickJS heap cap.
+  Cancelling the turn stops the interpreter at its next step.
+- Tool failures throw a JavaScript error; use `try`/`catch` in the script to
+  continue past them. Helpers also accept one JSON object with named arguments
+  (`read({ path: "notes.txt", limit: 40 })`).
 - Direct mode remains the default. Code Mode changes what the model sees, not
   what it is allowed to do.
+- The interpreter and host bridge live in the standalone `hilo-program` crate;
+  `hilo-core` adapts configuration, provider definitions, and permissions.
 
 ---
 
@@ -499,12 +505,13 @@ hilo/
 │   │       ├── config/      # configuration loading and validation
 │   │       ├── context/     # request assembly
 │   │       ├── permission/  # risk-based approval policy
-│   │       ├── program/     # Code Mode interpreter and tool bridge
+│   │       ├── program.rs   # adapter to the Code Mode interpreter crate
 │   │       ├── project/     # read-only project and Git snapshot
 │   │       ├── provider/    # provider contract and protocol adapters
 │   │       ├── resources/   # project instruction discovery
 │   │       ├── session/     # session model and JSONL store
 │   │       └── tools/       # tool trait, registry, built-ins
+│   ├── program/             # standalone Code Mode interpreter (QuickJS)
 │   └── tui/                 # Ratatui client
 │       └── src/
 │           ├── components/  # transcript, composer, header, modals

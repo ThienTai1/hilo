@@ -572,7 +572,7 @@ impl Agent {
         };
         let code = code.to_string();
 
-        let limits = program::Limits::from_runtime(&self.runtime);
+        let limits = program::limits(&self.runtime);
         let names = self.tools.names();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<program::HostCall>();
         let script_cancel = cancellation.clone();

@@ -697,7 +697,7 @@ async fn code_mode_nested_calls_go_through_permission() {
 async fn code_mode_script_observes_cancellation() {
     let (dir, store, mut session) = setup();
     let provider = Arc::new(MockProvider::new(vec![
-        response_with_tool(execute_call("let i = 0; while true { i += 1; }")),
+        response_with_tool(execute_call("let i = 0; while (true) { i += 1; }")),
         final_response("unreachable"),
     ]));
     let agent = build_agent(provider, dir.path(), code_runtime());

@@ -48,7 +48,7 @@ Agent core
 | Built-in tools | `src/tools/*.rs` | File, shell, and web capabilities |
 | Permission layer | `src/permission/policy.rs` | Allow/ask decisions plus session grants |
 | Project info | `src/project/mod.rs` | Read-only project name, Git branch/worktree |
-| Code Mode | `src/program/mod.rs` | Sandboxed script interpreter and its tool bridge |
+| Code Mode | `crates/program/src/lib.rs` (interpreter) and `crates/core/src/program.rs` (adapter) | Sandboxed QuickJS JavaScript interpreter, host bridge, and core adapter |
 | Session store | `src/session/store.rs` | JSON metadata + append-only JSONL |
 | Resources | `src/resources/mod.rs` | Project instruction discovery |
 
@@ -116,13 +116,15 @@ approval timeouts, and output byte caps.
 ### Code Mode
 
 `runtime.tool_mode = "code"` advertises one `execute` tool instead of the list.
-The model writes a Rhai script; the interpreter runs on a blocking thread and
-calls back into the agent task for each tool, reusing the same `execute_call`
-path, so risk classification, approval, activity events, and cancellation behave
+The model writes a sandboxed JavaScript (ES2020) script; the standalone
+`hilo-program` crate runs it in embedded QuickJS on a blocking thread and calls
+back into the agent task for each tool, reusing the same `execute_call` path,
+so risk classification, approval, activity events, and cancellation behave
 exactly as in direct mode.
 
-- The script has no filesystem, network, or clock. Its only effects are the
-  tool calls it makes, and each one is approved on its own.
+- The script has no filesystem, network, or clock (`Date` is removed and no
+  Node.js or QuickJS modules are loaded). Its only effects are the tool calls
+  it makes, and each one is approved on its own.
 - A nested call blocks the interpreter; an approval prompt therefore pauses the
   script rather than failing it. Time spent waiting is excluded from
   `program_timeout_secs`.

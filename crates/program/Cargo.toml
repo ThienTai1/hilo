@@ -1,0 +1,13 @@
+[package]
+name = "hilo-program"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+rquickjs = "0.15.0"
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
