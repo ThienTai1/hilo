@@ -3,7 +3,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Padding, Paragraph, Wrap},
 };
 
 use super::super::state::{Speaker, TuiState};
@@ -20,23 +20,35 @@ pub fn sidebar(f: &mut Frame, area: Rect, s: &TuiState) {
     lines.push(Line::from(Span::styled(
         "Servers",
         Style::default()
-            .add_modifier(Modifier::BOLD)
-            .add_modifier(Modifier::UNDERLINED),
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD),
     )));
     if s.endpoints.is_empty() {
-        lines.push(Line::from(Span::styled("  (none)", theme::muted())));
+        lines.push(Line::from(Span::styled(
+            "  (none)",
+            Style::default().fg(theme::muted()),
+        )));
     } else {
         for ep in &s.endpoints {
             let active = ep.name == s.endpoint;
-            let marker = if active { "● " } else { "  " };
-            let style = if active {
-                Style::default().add_modifier(Modifier::BOLD)
+            let (marker, marker_style, name_style) = if active {
+                (
+                    "● ",
+                    Style::default().fg(theme::accent()),
+                    Style::default()
+                        .fg(theme::body())
+                        .add_modifier(Modifier::BOLD),
+                )
             } else {
-                Style::default().fg(theme::muted())
+                (
+                    "  ",
+                    Style::default().fg(theme::muted()),
+                    Style::default().fg(theme::muted()),
+                )
             };
             lines.push(Line::from(vec![
-                Span::styled(marker, style),
-                Span::styled(ep.name.clone(), style),
+                Span::styled(marker, marker_style),
+                Span::styled(ep.name.clone(), name_style),
             ]));
         }
     }
@@ -46,8 +58,8 @@ pub fn sidebar(f: &mut Frame, area: Rect, s: &TuiState) {
     lines.push(Line::from(Span::styled(
         "Context",
         Style::default()
-            .add_modifier(Modifier::BOLD)
-            .add_modifier(Modifier::UNDERLINED),
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD),
     )));
     let usage = match (s.context_tokens, s.context_window) {
         (Some(used), Some(win)) if win > 0 => {
@@ -57,35 +69,50 @@ pub fn sidebar(f: &mut Frame, area: Rect, s: &TuiState) {
         (Some(used), _) => format!("  {used} tokens"),
         _ => "  —".to_string(),
     };
-    lines.push(Line::from(Span::styled(usage, theme::muted())));
+    lines.push(Line::from(Span::styled(
+        usage,
+        Style::default().fg(theme::body()),
+    )));
     lines.push(Line::default());
 
     // 3. Recent Sessions
     lines.push(Line::from(Span::styled(
         "Sessions",
         Style::default()
-            .add_modifier(Modifier::BOLD)
-            .add_modifier(Modifier::UNDERLINED),
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD),
     )));
     if s.sessions.is_empty() {
-        lines.push(Line::from(Span::styled("  (current)", theme::muted())));
+        lines.push(Line::from(Span::styled(
+            "  (current)",
+            Style::default().fg(theme::muted()),
+        )));
     } else {
         for meta in s.sessions.iter().take(5) {
             let active = s.session_id == meta.id;
-            let marker = if active { "● " } else { "  " };
             let label = meta
                 .title
                 .as_deref()
                 .filter(|t| !t.trim().is_empty())
                 .unwrap_or_else(|| meta.id.get(..8).unwrap_or(&meta.id));
-            let style = if active {
-                Style::default().add_modifier(Modifier::BOLD)
+            let (marker, marker_style, name_style) = if active {
+                (
+                    "● ",
+                    Style::default().fg(theme::accent()),
+                    Style::default()
+                        .fg(theme::body())
+                        .add_modifier(Modifier::BOLD),
+                )
             } else {
-                Style::default().fg(theme::muted())
+                (
+                    "  ",
+                    Style::default().fg(theme::muted()),
+                    Style::default().fg(theme::muted()),
+                )
             };
             lines.push(Line::from(vec![
-                Span::styled(marker, style),
-                Span::styled(label.to_string(), style),
+                Span::styled(marker, marker_style),
+                Span::styled(label.to_string(), name_style),
             ]));
         }
     }
@@ -111,8 +138,8 @@ pub fn sidebar(f: &mut Frame, area: Rect, s: &TuiState) {
         lines.push(Line::from(Span::styled(
             "Files",
             Style::default()
-                .add_modifier(Modifier::BOLD)
-                .add_modifier(Modifier::UNDERLINED),
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD),
         )));
         for path in files.iter().take(8) {
             lines.push(Line::from(Span::styled(
@@ -124,8 +151,12 @@ pub fn sidebar(f: &mut Frame, area: Rect, s: &TuiState) {
 
     let block = Block::default()
         .borders(Borders::LEFT)
-        .border_style(theme::muted())
-        .title(Span::styled(" Ctrl+B ", theme::muted()));
+        .border_style(Style::default().fg(theme::muted()))
+        .padding(Padding::horizontal(1))
+        .title(Span::styled(
+            " Ctrl+B ",
+            Style::default().fg(theme::muted()),
+        ));
     let paragraph = Paragraph::new(lines)
         .block(block)
         .wrap(Wrap { trim: false });
