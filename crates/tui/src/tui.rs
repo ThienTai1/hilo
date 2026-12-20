@@ -2,6 +2,8 @@
 pub mod app;
 #[path = "channel.rs"]
 pub mod channel;
+#[path = "clipboard.rs"]
+pub mod clipboard;
 #[path = "command.rs"]
 pub mod command;
 #[path = "components/mod.rs"]

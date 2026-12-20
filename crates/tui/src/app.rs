@@ -4,7 +4,7 @@ use super::{
     command::TuiCommand,
     state::TuiState,
 };
-use crate::tui::{event, keymap};
+use crate::tui::{clipboard, event, keymap};
 use hilo_core::{
     agent::Cancellation,
     app::App,
@@ -514,6 +514,18 @@ async fn run_loop(
                                 Err(error) => {
                                     state.status = format!("fork failed: {error}");
                                 }
+                            }
+                        }
+                        Some(TuiCommand::Copy(text)) => {
+                            match clipboard::copy_text(&text) {
+                                Ok(()) => {
+                                    state.status = format!(
+                                        "copied {} char{} to clipboard",
+                                        text.chars().count(),
+                                        if text.chars().count() == 1 { "" } else { "s" }
+                                    );
+                                }
+                                Err(error) => state.status = format!("copy failed: {error}"),
                             }
                         }
                         Some(TuiCommand::Compact(instructions)) => {
