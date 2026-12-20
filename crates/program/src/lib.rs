@@ -128,6 +128,11 @@ const SIGNATURES: &[(&str, &str, &str)] = &[
         "web_fetch(url) / web_fetch(url, format)",
         "fetch a URL as markdown, text, or html",
     ),
+    (
+        "ask_user",
+        "ask_user({ questions: [...] })",
+        "ask the user structured choice questions",
+    ),
 ];
 
 /// Budgets for one script run.

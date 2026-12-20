@@ -12,7 +12,13 @@ const SPINNER: [&str; 4] = ["·", "⠋", "⠙", "⠸"];
 pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
     let hint = footer_hint(s);
     let (marker, marker_style) = footer_marker(s);
-    let mut status = if s.pending.is_some() {
+    let mut status = if let Some(question) = &s.question {
+        format!(
+            "question {}/{}",
+            question.index + 1,
+            question.request.questions.len()
+        )
+    } else if s.pending.is_some() {
         "approval needed".to_string()
     } else if s.auth_prompt.is_some() {
         "login".to_string()
@@ -47,7 +53,15 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
 }
 
 fn footer_hint(s: &TuiState) -> &'static str {
-    if s.pending.is_some() {
+    if let Some(question) = &s.question {
+        if question.editing {
+            "type answer · enter save · esc back"
+        } else if question.current().multi_select {
+            "↑/↓ move · space toggle · → next · esc dismiss"
+        } else {
+            "↑/↓ move · enter choose · esc dismiss"
+        }
+    } else if s.pending.is_some() {
         "y allow · a always · n reject"
     } else if let Some(prompt) = &s.auth_prompt {
         if matches!(prompt.prompt, AuthPrompt::Select { .. }) {
@@ -75,7 +89,9 @@ fn footer_hint(s: &TuiState) -> &'static str {
 }
 
 fn footer_marker(s: &TuiState) -> (&'static str, Style) {
-    if s.pending.is_some() {
+    if s.question.is_some() {
+        ("?", Style::default().fg(theme::accent()))
+    } else if s.pending.is_some() {
         ("!", Style::default().fg(theme::warning()))
     } else if s.auth_prompt.is_some() || s.help_open {
         ("?", Style::default().fg(theme::accent()))

@@ -12,6 +12,7 @@ use crate::auth::{
     AuthEvent, AuthInteraction, AuthManager, AuthOption, AuthPrompt, LoginOptions, PROVIDERS,
 };
 use crate::error::{HiloError, Result};
+use crate::interaction::{QuestionAnswer, QuestionRequest, QuestionResponse, UserQuestion};
 use crate::permission::ApprovalRequest;
 use crate::provider::ToolCall;
 use crate::session::Session;
@@ -827,6 +828,143 @@ impl AgentUi for CliUi {
             _ => crate::permission::ApprovalDecision::Reject,
         }
     }
+
+    async fn ask_user(&mut self, request: &QuestionRequest) -> Option<QuestionResponse> {
+        ask_user_cli(request)
+    }
+}
+
+fn ask_user_cli(request: &QuestionRequest) -> Option<QuestionResponse> {
+    let mut answers = Vec::with_capacity(request.questions.len());
+    for question in &request.questions {
+        eprintln!("\n? {}", question.question);
+        if question.multi_select {
+            eprintln!("  (select one or more)");
+        }
+        for (index, option) in question.options.iter().enumerate() {
+            match &option.description {
+                Some(description) if !description.is_empty() => {
+                    eprintln!("  {}. {} — {}", index + 1, option.label, description)
+                }
+                _ => eprintln!("  {}. {}", index + 1, option.label),
+            }
+        }
+        let answer = loop {
+            let prompt = if question.multi_select {
+                if question.allow_custom {
+                    "Select 1-N (comma-separated) or type a custom answer [empty cancels]: "
+                } else {
+                    "Select 1-N (comma-separated) [empty cancels]: "
+                }
+            } else if question.allow_custom {
+                "Select 1-N or type a custom answer [empty cancels]: "
+            } else {
+                "Select 1-N [empty cancels]: "
+            };
+            print!("{prompt}");
+            let _ = io::stdout().flush();
+            let line = read_cli_line()?;
+            if line.is_empty() {
+                return None;
+            }
+            if question.multi_select {
+                if let Some(indices) = parse_multi_selection(&line, question.options.len()) {
+                    let selected = indices
+                        .into_iter()
+                        .map(|index| question.options[index].label.clone())
+                        .collect();
+                    let custom = if question.allow_custom {
+                        print!("Optional follow-up (leave blank for none): ");
+                        let _ = io::stdout().flush();
+                        let follow_up = read_cli_line()?;
+                        (!follow_up.trim().is_empty()).then(|| follow_up.trim().to_string())
+                    } else {
+                        None
+                    };
+                    break QuestionAnswer {
+                        header: question.header.clone(),
+                        question: question.question.clone(),
+                        selected,
+                        custom,
+                    };
+                }
+                if question.allow_custom {
+                    break QuestionAnswer {
+                        header: question.header.clone(),
+                        question: question.question.clone(),
+                        selected: Vec::new(),
+                        custom: Some(line),
+                    };
+                }
+                eprintln!(
+                    "invalid selection; enter numbers from 1 to {}",
+                    question.options.len()
+                );
+            } else {
+                if let Some(label) = parse_single_selection(&line, question) {
+                    break QuestionAnswer {
+                        header: question.header.clone(),
+                        question: question.question.clone(),
+                        selected: vec![label],
+                        custom: None,
+                    };
+                }
+                if question.allow_custom {
+                    break QuestionAnswer {
+                        header: question.header.clone(),
+                        question: question.question.clone(),
+                        selected: Vec::new(),
+                        custom: Some(line),
+                    };
+                }
+                eprintln!(
+                    "invalid selection; enter a number from 1 to {}",
+                    question.options.len()
+                );
+            }
+        };
+        answers.push(answer);
+    }
+    Some(QuestionResponse { answers })
+}
+
+fn read_cli_line() -> Option<String> {
+    let mut line = String::new();
+    match io::stdin().read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line.trim_end_matches(['\r', '\n']).trim().to_string()),
+    }
+}
+
+fn parse_single_selection(line: &str, question: &UserQuestion) -> Option<String> {
+    if let Ok(number) = line.parse::<usize>()
+        && (1..=question.options.len()).contains(&number)
+    {
+        return Some(question.options[number - 1].label.clone());
+    }
+    question
+        .options
+        .iter()
+        .find(|option| option.label.eq_ignore_ascii_case(line))
+        .map(|option| option.label.clone())
+}
+
+fn parse_multi_selection(line: &str, option_count: usize) -> Option<Vec<usize>> {
+    let mut indices = Vec::new();
+    for token in line.split(|character: char| character == ',' || character.is_whitespace()) {
+        if token.is_empty() {
+            continue;
+        }
+        let number = token.parse::<usize>().ok()?;
+        if !(1..=option_count).contains(&number) {
+            return None;
+        }
+        let index = number - 1;
+        if !indices.contains(&index) {
+            indices.push(index);
+        }
+    }
+    (!indices.is_empty()).then_some(indices)
 }
 
 fn compact(text: &str) -> String {
@@ -841,4 +979,51 @@ fn compact(text: &str) -> String {
 fn first_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or_default();
     compact(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interaction::QuestionOption;
+
+    fn question() -> UserQuestion {
+        UserQuestion {
+            header: "Database".into(),
+            question: "Which database?".into(),
+            options: vec![
+                QuestionOption {
+                    label: "SQLite".into(),
+                    description: None,
+                },
+                QuestionOption {
+                    label: "PostgreSQL".into(),
+                    description: None,
+                },
+            ],
+            multi_select: false,
+            allow_custom: true,
+        }
+    }
+
+    #[test]
+    fn cli_parses_single_by_number_or_label() {
+        let question = question();
+        assert_eq!(
+            parse_single_selection("1", &question).as_deref(),
+            Some("SQLite")
+        );
+        assert_eq!(
+            parse_single_selection("postgresql", &question).as_deref(),
+            Some("PostgreSQL")
+        );
+        assert_eq!(parse_single_selection("MySQL", &question), None);
+    }
+
+    #[test]
+    fn cli_parses_multi_selections_and_rejects_invalid_tokens() {
+        assert_eq!(parse_multi_selection("2, 1 2", 3), Some(vec![1, 0]));
+        assert_eq!(parse_multi_selection("1, 4", 3), None);
+        assert_eq!(parse_multi_selection("", 3), None);
+        assert_eq!(parse_multi_selection("custom answer", 3), None);
+    }
 }

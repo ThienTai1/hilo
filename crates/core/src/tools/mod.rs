@@ -1,3 +1,4 @@
+pub mod ask;
 pub mod bash;
 pub mod edit;
 pub mod read;
@@ -95,6 +96,7 @@ pub(crate) fn file_diff(path: &str, before: Option<&str>, after: &str) -> String
 /// Register the enabled built-in tools.
 pub fn default_registry() -> ToolRegistry {
     let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(ask::AskUserTool));
     registry.register(Arc::new(read::ReadTool));
     registry.register(Arc::new(write::WriteTool));
     registry.register(Arc::new(edit::EditTool));

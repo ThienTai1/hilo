@@ -8,6 +8,7 @@ use futures_util::StreamExt;
 use crate::config::{Config, ToolMode};
 use crate::context::ContextBuilder;
 use crate::error::{HiloError, Result};
+use crate::interaction::QuestionRequest;
 use crate::permission::{ApprovalDecision, ApprovalRequest, Decision, PermissionLayer};
 use crate::program;
 use crate::provider::{ChatRequest, Provider, StreamEvent, TokenUsage, ToolCall, ToolDefinition};
@@ -522,22 +523,31 @@ impl Agent {
         ui.on_tool_start(call);
         let outcome = match tool {
             Some(tool) => {
-                let timeout = self.tool_context.timeout + Duration::from_secs(5);
-                tokio::select! {
-                    _ = cancellation.cancelled() => {
-                        return Err(HiloError::Cancelled);
+                if let Some(question) = tool.question(&call.arguments) {
+                    match question {
+                        Ok(request) => self.ask_user(&request, ui, cancellation).await?,
+                        Err(message) => {
+                            ToolOutcome::error(format!("invalid ask_user arguments: {message}"))
+                        }
                     }
-                    result = tokio::time::timeout(
-                        timeout,
-                        tool.execute(&self.tool_context, call.arguments.clone()),
-                    ) => {
-                        match result {
-                            Ok(outcome) => outcome,
-                            Err(_) => ToolOutcome::error(format!(
-                                "tool '{}' exceeded its {} second execution budget",
-                                call.name,
-                                timeout.as_secs()
-                            )),
+                } else {
+                    let timeout = self.tool_context.timeout + Duration::from_secs(5);
+                    tokio::select! {
+                        _ = cancellation.cancelled() => {
+                            return Err(HiloError::Cancelled);
+                        }
+                        result = tokio::time::timeout(
+                            timeout,
+                            tool.execute(&self.tool_context, call.arguments.clone()),
+                        ) => {
+                            match result {
+                                Ok(outcome) => outcome,
+                                Err(_) => ToolOutcome::error(format!(
+                                    "tool '{}' exceeded its {} second execution budget",
+                                    call.name,
+                                    timeout.as_secs()
+                                )),
+                            }
                         }
                     }
                 }
@@ -547,6 +557,49 @@ impl Agent {
 
         ui.on_tool_result(call, &outcome);
         Ok(outcome)
+    }
+
+    /// Show interactive questions through the UI and turn the answers into a
+    /// structured tool result. Prompt time uses the approval timeout; dismissal
+    /// is a recoverable error result while turn cancellation stays fatal.
+    async fn ask_user<U: AgentUi>(
+        &self,
+        request: &QuestionRequest,
+        ui: &mut U,
+        cancellation: &Cancellation,
+    ) -> Result<ToolOutcome> {
+        let seconds = self.runtime.approval_timeout_secs;
+        let response = tokio::select! {
+            _ = cancellation.cancelled() => {
+                ui.on_question_closed(&request.id);
+                return Err(HiloError::Cancelled);
+            }
+            result = tokio::time::timeout(
+                Duration::from_secs(seconds),
+                ui.ask_user(request),
+            ) => result,
+        };
+        if cancellation.is_cancelled() {
+            ui.on_question_closed(&request.id);
+            return Err(HiloError::Cancelled);
+        }
+        match response {
+            Ok(Some(response)) => match serde_json::to_string_pretty(&response) {
+                Ok(text) => Ok(ToolOutcome::ok(text)),
+                Err(error) => Ok(ToolOutcome::error(format!(
+                    "failed to encode user answers: {error}"
+                ))),
+            },
+            Ok(None) => Ok(ToolOutcome::error(
+                "the user dismissed the questions; no answers were provided",
+            )),
+            Err(_) => {
+                ui.on_question_closed(&request.id);
+                Ok(ToolOutcome::error(format!(
+                    "the user did not answer within {seconds} seconds"
+                )))
+            }
+        }
     }
 
     /// Run one Code Mode script. The interpreter runs on a blocking thread; it

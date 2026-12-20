@@ -7,6 +7,7 @@ use hilo_core::{
     auth::{AuthEvent, AuthPrompt, LoginOutcome, PROVIDERS},
     config::EditableSettings,
     error::HiloError,
+    interaction::{QuestionAnswer, QuestionRequest, QuestionResponse, UserQuestion},
     permission::ApprovalDecision,
     provider::TokenUsage,
     session::{EntryKind, Session, SessionMeta},
@@ -99,6 +100,105 @@ pub struct PendingApproval {
     pub info: ApprovalInfo,
     pub respond: oneshot::Sender<ApprovalDecision>,
 }
+
+/// Active multi-question prompt. Questions are answered in order; a single
+/// question can be single-select or multi-select with an optional custom /
+/// follow-up answer.
+pub struct PendingQuestion {
+    pub request: QuestionRequest,
+    pub index: usize,
+    pub selected: usize,
+    pub checked: Vec<Vec<bool>>,
+    pub custom: Vec<Option<String>>,
+    pub editing: bool,
+    pub input: String,
+    pub cursor: usize,
+    pub notice: Option<String>,
+    pub respond: oneshot::Sender<Option<QuestionResponse>>,
+}
+
+impl PendingQuestion {
+    pub fn new(
+        request: QuestionRequest,
+        respond: oneshot::Sender<Option<QuestionResponse>>,
+    ) -> Self {
+        let checked = request
+            .questions
+            .iter()
+            .map(|question| vec![false; question.options.len()])
+            .collect();
+        let custom = vec![None; request.questions.len()];
+        Self {
+            request,
+            index: 0,
+            selected: 0,
+            checked,
+            custom,
+            editing: false,
+            input: String::new(),
+            cursor: 0,
+            notice: None,
+            respond,
+        }
+    }
+
+    pub fn current(&self) -> &UserQuestion {
+        &self.request.questions[self.index]
+    }
+
+    pub fn row_count(&self) -> usize {
+        let question = self.current();
+        question.options.len() + usize::from(question.allow_custom)
+    }
+
+    pub fn is_custom_row(&self) -> bool {
+        let question = self.current();
+        question.allow_custom && self.selected == question.options.len()
+    }
+
+    /// Move to the next question; true means this was the last question and
+    /// the response is ready to submit.
+    pub fn advance(&mut self) -> bool {
+        if self.index + 1 < self.request.questions.len() {
+            self.index += 1;
+            self.selected = 0;
+            self.editing = false;
+            self.input.clear();
+            self.cursor = 0;
+            self.notice = None;
+            false
+        } else {
+            true
+        }
+    }
+
+    pub fn answer(&self) -> QuestionResponse {
+        let answers = self
+            .request
+            .questions
+            .iter()
+            .enumerate()
+            .map(|(index, question)| {
+                let selected = question
+                    .options
+                    .iter()
+                    .zip(self.checked[index].iter())
+                    .filter(|(_, checked)| **checked)
+                    .map(|(option, _)| option.label.clone())
+                    .collect();
+                let custom = self.custom[index].clone();
+                QuestionAnswer {
+                    header: question.header.clone(),
+                    question: question.question.clone(),
+                    selected,
+                    custom,
+                }
+            })
+            .collect();
+        QuestionResponse { answers }
+    }
+}
+
 pub struct PendingAuthPrompt {
     pub prompt: AuthPrompt,
     pub input: String,
@@ -453,6 +553,7 @@ pub struct TuiState {
     pub cursor: usize,
     pub running: bool,
     pub pending: Option<PendingApproval>,
+    pub question: Option<PendingQuestion>,
     pub scroll_from_bottom: usize,
     pub tick: usize,
     pub status: String,
@@ -522,6 +623,7 @@ impl TuiState {
             cursor: 0,
             running: false,
             pending: None,
+            question: None,
             scroll_from_bottom: 0,
             tick: 0,
             status: "ready".into(),
@@ -678,6 +780,25 @@ impl TuiState {
             .map(|endpoint| endpoint.provider.as_str())
     }
 
+    pub fn open_question(
+        &mut self,
+        request: QuestionRequest,
+        respond: oneshot::Sender<Option<QuestionResponse>>,
+    ) {
+        self.question = Some(PendingQuestion::new(request, respond));
+        self.palette_dismissed = true;
+    }
+
+    pub fn close_question(&mut self, request_id: &str) {
+        if self
+            .question
+            .as_ref()
+            .is_some_and(|pending| pending.request.id == request_id)
+        {
+            self.question = None;
+        }
+    }
+
     pub fn open_auth_prompt(
         &mut self,
         prompt: AuthPrompt,
@@ -777,6 +898,7 @@ impl TuiState {
     pub fn suggestions(&self) -> Vec<Suggestion> {
         if self.settings.open
             || self.pending.is_some()
+            || self.question.is_some()
             || self.auth_prompt.is_some()
             || self.session_picker_open
             || self.fork_picker_open
@@ -1166,6 +1288,8 @@ impl TuiState {
             UiEvent::Approval { info, respond } => {
                 self.pending = Some(PendingApproval { info, respond })
             }
+            UiEvent::Question { request, respond } => self.open_question(request, respond),
+            UiEvent::QuestionClosed { request_id } => self.close_question(&request_id),
             UiEvent::Models(result) => self.models_loaded(result),
             UiEvent::ContextWindow {
                 endpoint,
@@ -1312,6 +1436,7 @@ impl TuiState {
         self.flush_stream();
         self.running = false;
         self.pending = None;
+        self.question = None;
         self.turn_elapsed = self.turn_started.take().map(|started| started.elapsed());
         self.status = match r {
             Ok(o) => {
@@ -1371,6 +1496,9 @@ impl TuiState {
                 request_id: id,
                 decision: d,
             };
+        }
+        if self.question.is_some() {
+            return self.question_key(k);
         }
         if self.auth_prompt.is_some() {
             return self.auth_prompt_key(k);
@@ -1716,6 +1844,168 @@ impl TuiState {
             _ => Action::None,
         }
     }
+    fn question_key(&mut self, k: KeyEvent) -> Action {
+        if k.modifiers.contains(KeyModifiers::CONTROL)
+            && let Some(action) = crate::tui::keymap::global_action(k, self.running)
+        {
+            return action;
+        }
+
+        let mut submit = false;
+        let mut dismiss = false;
+        {
+            let Some(p) = self.question.as_mut() else {
+                return Action::None;
+            };
+            let multi = p.current().multi_select;
+            let custom_row = p.is_custom_row();
+
+            if p.editing {
+                match k.code {
+                    KeyCode::Esc => {
+                        p.editing = false;
+                        p.input.clear();
+                        p.cursor = 0;
+                        p.notice = None;
+                    }
+                    KeyCode::Enter => {
+                        let text = p.input.trim().to_string();
+                        if text.is_empty() {
+                            if multi {
+                                p.custom[p.index] = None;
+                                p.editing = false;
+                                p.input.clear();
+                                p.cursor = 0;
+                                p.notice = None;
+                            } else {
+                                p.notice =
+                                    Some("type an answer or press Esc to choose an option".into());
+                            }
+                        } else {
+                            p.custom[p.index] = Some(text);
+                            p.editing = false;
+                            p.input.clear();
+                            p.cursor = 0;
+                            p.notice = None;
+                            if !multi && p.advance() {
+                                submit = true;
+                            }
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        if p.cursor > 0 {
+                            let index = p
+                                .input
+                                .char_indices()
+                                .nth(p.cursor - 1)
+                                .map(|(index, _)| index)
+                                .unwrap_or(0);
+                            let width = p.input[index..].chars().next().map_or(0, char::len_utf8);
+                            p.input.replace_range(index..index + width, "");
+                            p.cursor -= 1;
+                        }
+                    }
+                    KeyCode::Delete if p.cursor < p.input.chars().count() => {
+                        let index = p
+                            .input
+                            .char_indices()
+                            .nth(p.cursor)
+                            .map(|(index, _)| index)
+                            .unwrap_or(p.input.len());
+                        let width = p.input[index..].chars().next().map_or(0, char::len_utf8);
+                        p.input.replace_range(index..index + width, "");
+                    }
+                    KeyCode::Left => p.cursor = p.cursor.saturating_sub(1),
+                    KeyCode::Right => {
+                        p.cursor = (p.cursor + 1).min(p.input.chars().count());
+                    }
+                    KeyCode::Home => p.cursor = 0,
+                    KeyCode::End => p.cursor = p.input.chars().count(),
+                    KeyCode::Char(c)
+                        if !k
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                            && p.input.chars().count() < 500 =>
+                    {
+                        let index = p
+                            .input
+                            .char_indices()
+                            .nth(p.cursor)
+                            .map(|(index, _)| index)
+                            .unwrap_or(p.input.len());
+                        p.input.insert(index, c);
+                        p.cursor += 1;
+                        p.notice = None;
+                    }
+                    _ => {}
+                }
+            } else {
+                match k.code {
+                    KeyCode::Esc => dismiss = true,
+                    KeyCode::Up => {
+                        p.selected = p.selected.saturating_sub(1);
+                        p.notice = None;
+                    }
+                    KeyCode::Down => {
+                        p.selected = (p.selected + 1).min(p.row_count().saturating_sub(1));
+                        p.notice = None;
+                    }
+                    KeyCode::Char(' ') if multi && !custom_row => {
+                        if let Some(checked) = p.checked[p.index].get_mut(p.selected) {
+                            *checked = !*checked;
+                        }
+                        p.notice = None;
+                    }
+                    KeyCode::Enter if custom_row => {
+                        p.editing = true;
+                        p.input = p.custom[p.index].clone().unwrap_or_default();
+                        p.cursor = p.input.chars().count();
+                        p.notice = None;
+                    }
+                    KeyCode::Enter if multi => {
+                        if let Some(checked) = p.checked[p.index].get_mut(p.selected) {
+                            *checked = !*checked;
+                        }
+                        p.notice = None;
+                    }
+                    KeyCode::Enter => {
+                        for (index, checked) in p.checked[p.index].iter_mut().enumerate() {
+                            *checked = index == p.selected;
+                        }
+                        p.notice = None;
+                        if p.advance() {
+                            submit = true;
+                        }
+                    }
+                    KeyCode::Right | KeyCode::Tab if multi => {
+                        let answered = p.checked[p.index].iter().any(|checked| *checked)
+                            || p.custom[p.index].is_some();
+                        if !answered {
+                            p.notice =
+                                Some("select at least one option or add a custom answer".into());
+                        } else {
+                            p.notice = None;
+                            if p.advance() {
+                                submit = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if dismiss {
+            if let Some(pending) = self.question.take() {
+                let _ = pending.respond.send(None);
+            }
+        } else if submit && let Some(pending) = self.question.take() {
+            let response = pending.answer();
+            let _ = pending.respond.send(Some(response));
+        }
+        Action::None
+    }
+
     fn auth_prompt_key(&mut self, k: KeyEvent) -> Action {
         let is_select = matches!(
             self.auth_prompt.as_ref().map(|pending| &pending.prompt),
@@ -2416,5 +2706,152 @@ mod model_picker_tests {
             .find(|entry| entry.tool_call_id.as_deref() == Some("call_2"))
             .unwrap();
         assert!(!bash.expanded, "tools without a diff stay collapsed");
+    }
+
+    fn two_question_request() -> QuestionRequest {
+        use hilo_core::interaction::{QuestionOption, UserQuestion};
+        QuestionRequest::new(vec![
+            UserQuestion {
+                header: "Database".into(),
+                question: "Which database?".into(),
+                options: vec![
+                    QuestionOption {
+                        label: "SQLite".into(),
+                        description: None,
+                    },
+                    QuestionOption {
+                        label: "PostgreSQL".into(),
+                        description: None,
+                    },
+                ],
+                multi_select: false,
+                allow_custom: true,
+            },
+            UserQuestion {
+                header: "Features".into(),
+                question: "Which features?".into(),
+                options: vec![
+                    QuestionOption {
+                        label: "Auth".into(),
+                        description: None,
+                    },
+                    QuestionOption {
+                        label: "Billing".into(),
+                        description: None,
+                    },
+                ],
+                multi_select: true,
+                allow_custom: true,
+            },
+        ])
+    }
+
+    #[tokio::test]
+    async fn question_modal_answers_single_multi_and_custom_follow_up() {
+        let mut state = state();
+        let request = two_question_request();
+        let request_id = request.id.clone();
+        let (respond, rx) = oneshot::channel();
+        state.open_question(request, respond);
+        assert!(state.question.is_some());
+        assert!(
+            state.suggestions().is_empty(),
+            "other UI suggestions stay hidden behind the question modal"
+        );
+
+        // Question 1: choose SQLite with Enter, advancing to question 2.
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.question.as_ref().unwrap().index, 1);
+
+        // Question 2: toggle Billing with space, add a custom follow-up,
+        // then confirm with Right.
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Char(' '));
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Enter);
+        assert!(state.question.as_ref().unwrap().editing);
+        for ch in "keep it simple".chars() {
+            press(&mut state, KeyCode::Char(ch));
+        }
+        press(&mut state, KeyCode::Backspace);
+        for ch in "e".chars() {
+            press(&mut state, KeyCode::Char(ch));
+        }
+        press(&mut state, KeyCode::Enter);
+        assert!(!state.question.as_ref().unwrap().editing);
+        press(&mut state, KeyCode::Right);
+        assert!(state.question.is_none());
+
+        let response = rx.await.unwrap().expect("submitted response");
+        assert_eq!(response.answers[0].selected, vec!["SQLite"]);
+        assert_eq!(response.answers[0].custom, None);
+        assert_eq!(response.answers[1].selected, vec!["Billing"]);
+        assert_eq!(
+            response.answers[1].custom.as_deref(),
+            Some("keep it simple")
+        );
+        assert_ne!(request_id, "");
+    }
+
+    #[tokio::test]
+    async fn question_modal_supports_a_custom_only_answer() {
+        let mut state = state();
+        let request = QuestionRequest::new(vec![hilo_core::interaction::UserQuestion {
+            header: "Database".into(),
+            question: "Which database?".into(),
+            options: vec![
+                hilo_core::interaction::QuestionOption {
+                    label: "SQLite".into(),
+                    description: None,
+                },
+                hilo_core::interaction::QuestionOption {
+                    label: "PostgreSQL".into(),
+                    description: None,
+                },
+            ],
+            multi_select: false,
+            allow_custom: true,
+        }]);
+        let (respond, rx) = oneshot::channel();
+        state.open_question(request, respond);
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Enter);
+        for ch in "MySQL".chars() {
+            press(&mut state, KeyCode::Char(ch));
+        }
+        press(&mut state, KeyCode::Enter);
+        assert!(state.question.is_none());
+        let response = rx.await.unwrap().expect("submitted response");
+        assert!(response.answers[0].selected.is_empty());
+        assert_eq!(response.answers[0].custom.as_deref(), Some("MySQL"));
+    }
+
+    #[tokio::test]
+    async fn question_modal_escape_dismisses_and_question_closed_clears_it() {
+        let mut state = state();
+        let request = two_question_request();
+        let (respond, rx) = oneshot::channel();
+        state.open_question(request, respond);
+        press(&mut state, KeyCode::Esc);
+        assert!(state.question.is_none());
+        assert!(rx.await.unwrap().is_none());
+
+        let request = two_question_request();
+        let request_id = request.id.clone();
+        let (respond, _rx) = oneshot::channel();
+        state.open_question(request, respond);
+        state.apply_event(UiEvent::QuestionClosed { request_id });
+        assert!(state.question.is_none());
+    }
+
+    #[tokio::test]
+    async fn question_modal_ctrl_c_interrupts_the_turn() {
+        let mut state = state();
+        state.running = true;
+        let (respond, _rx) = oneshot::channel();
+        state.open_question(two_question_request(), respond);
+        let action = state.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(matches!(action, Action::Interrupt));
     }
 }

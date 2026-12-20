@@ -46,7 +46,15 @@ fn default_registry_exposes_only_the_enabled_tool_set() {
     let tools = default_registry();
     assert_eq!(
         tools.names(),
-        vec!["bash", "edit", "read", "web_fetch", "web_search", "write"]
+        vec![
+            "ask_user",
+            "bash",
+            "edit",
+            "read",
+            "web_fetch",
+            "web_search",
+            "write"
+        ]
     );
 }
 

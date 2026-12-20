@@ -21,7 +21,9 @@ pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLa
     let transcript_layout = components::transcript::transcript(f, chunks[1], s);
     components::composer::composer(f, chunks[2], s);
     components::status_bar::footer(f, chunks[3], s);
-    if let Some(p) = &s.pending {
+    if let Some(q) = &s.question {
+        components::modals::question(f, area, q);
+    } else if let Some(p) = &s.pending {
         components::modals::approval(f, area, p);
     } else if let Some(p) = &s.auth_prompt {
         components::modals::auth_prompt(f, area, p);

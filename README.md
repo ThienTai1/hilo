@@ -57,6 +57,10 @@ extend without learning a framework first.
 - **Approval-first tools.** Every tool call passes through a central
   risk-based permission layer. File tools are restricted to the repository;
   destructive shell commands ask separately.
+- **Interactive choices and follow-up prompts.** The model can call `ask_user`
+  to present single- or multi-select questions in the TUI or CLI, optionally
+  accepting a custom/free-text answer or follow-up. The structured answers are
+  returned as a normal permission-checked tool result.
 - **Persistent local sessions.** Metadata and append-only JSONL history,
   rename, resume, fork, import/export, and manual context compaction.
 - **Reasoning-aware streaming.** Provider reasoning is kept on a separate
@@ -277,8 +281,9 @@ hilo --code-mode                      # advertise the execute tool instead
 | `--list-sessions` | List sessions for this project, then exit |
 | `-v, --verbose` | Enable debug logging |
 
-Non-interactive runs cannot answer approval prompts, so operations that require
-approval are denied automatically and reported to the model.
+Non-interactive runs cannot answer approval or `ask_user` prompts, so operations
+that require approval are denied and questions are dismissed automatically and
+reported to the model.
 
 ### TUI keys
 
@@ -295,10 +300,16 @@ approval are denied automatically and reported to the model.
 | `y` / `Enter` | Allow an approval |
 | `a` | Always allow this tool and risk for the session |
 | `n` / `Esc` | Reject an approval |
+| `Up` / `Down` + `Enter` | Move through and choose an `ask_user` option |
+| `Space` | Toggle an option on a multi-select question |
+| `→` / `Tab` | Confirm a multi-select question |
+| `Enter` on "Other" | Type a custom answer or follow-up |
 
-The TUI renders streamed Markdown, separate reasoning, tool activity, and
-approval prompts. `edit` and `write` approval requests include a unified diff
-preview, and their tool cards expand automatically when the call finishes.
+The TUI renders streamed Markdown, separate reasoning, tool activity, approval
+prompts, and structured question modals. `edit` and `write` approval requests
+include a unified diff preview, and their tool cards expand automatically when
+the call finishes. `Esc` dismisses a question with no answers (returned to the
+model as an error result); `Ctrl+C` cancels the whole turn.
 
 ### TUI commands
 
@@ -374,16 +385,23 @@ configured default on every launch.
 
 ## Tools and permissions
 
-Hilo exposes six built-in tools in direct mode:
+Hilo exposes seven built-in tools in direct mode:
 
 | Tool | Purpose | Risk |
 |------|---------|------|
+| `ask_user` | Ask structured choice/follow-up questions and return the user's answers | Read-only |
 | `read` | Read a file or bounded line range | Read-only |
 | `write` | Create or overwrite a file in the repository | Repository write |
 | `edit` | Replace an exact string in a file | Repository write |
 | `bash` | Run a shell command | Shell or destructive |
 | `web_search` | Search the public web (DuckDuckGo HTML results) | Read-only |
 | `web_fetch` | Fetch an HTTP(S) URL, converting HTML to Markdown by default | Read-only |
+
+`ask_user` accepts up to five questions per call, each with 2–6 options and an
+optional custom/free-text answer. In the TUI it opens a modal; in the line CLI
+it prints numbered choices and reads selections from stdin. Question prompts are
+bounded by `approval_timeout_secs`; dismissing a prompt or timing out returns a
+recoverable error tool result rather than aborting the turn.
 
 File tools resolve paths inside the repository root and reject paths that
 escape it, including through symlinks. Web tools accept only `http`/`https`
@@ -416,8 +434,9 @@ for the full policy and instructions on adding a tool.
 
 Code Mode is an optional alternative to direct tool calling. Enable it with
 `--code-mode` or `runtime.tool_mode = "code"`. The model sees one `execute`
-tool instead of six, writes a short JavaScript (ES2020) script, and calls the
-built-in tools as functions:
+tool instead of the tool list, writes a short JavaScript (ES2020) script, and
+calls the built-in tools as functions. `ask_user` is available there too as
+`ask_user({ questions: [...] })`.
 
 ```js
 // Search the web and inspect the result lines.

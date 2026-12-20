@@ -45,7 +45,7 @@ Agent core
 | Provider contract | `src/provider/types.rs` | `Provider`, requests, stream events, model listing |
 | Adapters | `src/provider/{ollama,openai,openrouter,anthropic,openai_codex,google,github_copilot}.rs` | Protocol, auth headers, streaming, model lists |
 | Tool registry | `src/tools/registry.rs` | Enabled tools and their schemas |
-| Built-in tools | `src/tools/*.rs` | File, shell, and web capabilities |
+| Built-in tools | `src/tools/*.rs` | File, shell, web, and `ask_user` interactive question capability |
 | Permission layer | `src/permission/policy.rs` | Allow/ask decisions plus session grants |
 | Project info | `src/project/mod.rs` | Read-only project name, Git branch/worktree |
 | Code Mode | `crates/program/src/lib.rs` (interpreter) and `crates/core/src/program.rs` (adapter) | Sandboxed QuickJS JavaScript interpreter, host bridge, and core adapter |
@@ -59,9 +59,11 @@ Both interfaces are clients of `App` and `AgentUi`:
 - **CLI** awaits each turn directly and renders deltas inline.
 - **TUI** runs the turn in a Tokio task. A `ChannelUi` forwards agent events over
   an unbounded channel; approvals travel back through a `oneshot` carrying an
-  `ApprovalDecision` (`Allow`, `AlwaysAllow`, `Reject`). The event loop owns the
-  terminal and redraws on streamed reasoning/text, tool activity, approvals, and
-  a spinner tick.
+  `ApprovalDecision` (`Allow`, `AlwaysAllow`, `Reject`), and `ask_user`
+  questions travel through a `oneshot` carrying structured
+  `QuestionResponse` values (or `None` when dismissed). The event loop owns the
+  terminal and redraws on streamed reasoning/text, tool activity, approvals,
+  question modals, and a spinner tick.
 - The TUI keeps a typed `TuiCommand` boundary for key actions, and a typed
   `UiEvent` boundary for agent events. Input is multiline with history; the
   transcript supports basic Markdown and fenced code blocks.
@@ -79,9 +81,10 @@ Both interfaces are clients of `App` and `AgentUi`:
   `edit`/`write` results include a bounded unified diff: the approval prompt
   previews it, and the tool card expands automatically once the call finishes.
 - `Ctrl+C`/`Esc` request cooperative cancellation while a turn runs. The agent
-  observes cancellation during streaming, approval, and tool execution, persists
-  cancelled tool results so history stays valid, and returns
-  `HiloError::Cancelled`.
+  observes cancellation during streaming, approval, question prompts, and tool
+  execution, persists cancelled tool results so history stays valid, and
+  returns `HiloError::Cancelled`. `Esc` inside a question modal dismisses only
+  that question (an error tool result); `Ctrl+C` cancels the turn.
 - Quitting the TUI cancels and aborts the task; ordinary completion/error paths
   return the updated session to the event loop.
 - Reasoner output is hidden by default and can be opened with `Ctrl+T`.
@@ -104,11 +107,14 @@ In short, for each user turn:
    (including any tool calls). Reasoning is never replayed as assistant content.
 5. If there are no tool calls, finish the turn.
 6. For each call: resolve the tool, classify risk, ask for approval if needed,
-   execute with a timeout, and append a structured tool result. `AlwaysAllow`
-   adds a session-scoped grant for that tool and risk; policy `Deny` still wins.
+   execute with a timeout, and append a structured tool result. `ask_user`
+   instead blocks on `AgentUi::ask_user` (bounded by `approval_timeout_secs`)
+   and returns structured answers as the tool result. `AlwaysAllow` adds a
+   session-scoped grant for that tool and risk; policy `Deny` still wins.
 7. Repeat until the model answers without tools, a limit is hit, or a fatal
-   error occurs. Cancellation is observed during streaming, approval, and tool
-   execution; cancelled tool calls are appended as error results.
+   error occurs. Cancellation is observed during streaming, approval, question
+   prompts, and tool execution; cancelled tool calls are appended as error
+   results.
 
 Limits are explicit: `max_tool_iterations`, `max_turn_secs`, per-tool timeouts,
 approval timeouts, and output byte caps.

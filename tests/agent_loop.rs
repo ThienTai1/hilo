@@ -15,6 +15,7 @@ use hilo::{
     config::{Config, PermissionConfig, RuntimeConfig, ToolMode},
     context::ContextBuilder,
     error::HiloError,
+    interaction::{QuestionAnswer, QuestionRequest, QuestionResponse},
     permission::{ApprovalDecision, ApprovalRequest, PermissionLayer},
     provider::{
         ChatRequest, ChatResponse, Provider, ProviderStream, StreamEvent, TokenUsage, ToolCall,
@@ -122,6 +123,10 @@ struct TestUi {
     results: Vec<(String, bool)>,
     decision: ApprovalDecision,
     hang: bool,
+    question_response: Option<QuestionResponse>,
+    questions: Vec<QuestionRequest>,
+    questions_closed: Vec<String>,
+    hang_question: bool,
 }
 
 impl Default for TestUi {
@@ -135,6 +140,10 @@ impl Default for TestUi {
             results: Vec::new(),
             decision: ApprovalDecision::Allow,
             hang: false,
+            question_response: None,
+            questions: Vec::new(),
+            questions_closed: Vec::new(),
+            hang_question: false,
         }
     }
 }
@@ -157,6 +166,18 @@ impl AgentUi for TestUi {
 
     fn on_approval_closed(&mut self, request_id: &str) {
         self.closed.push(request_id.to_string());
+    }
+
+    fn on_question_closed(&mut self, request_id: &str) {
+        self.questions_closed.push(request_id.to_string());
+    }
+
+    async fn ask_user(&mut self, request: &QuestionRequest) -> Option<QuestionResponse> {
+        self.questions.push(request.clone());
+        if self.hang_question {
+            pending::<()>().await;
+        }
+        self.question_response.clone()
     }
 
     async fn approve(&mut self, request: &ApprovalRequest) -> ApprovalDecision {
@@ -224,6 +245,34 @@ fn bash_call(id: &str) -> ToolCall {
         id: id.to_string(),
         name: "bash".to_string(),
         arguments: json!({ "command": "echo hi" }),
+    }
+}
+
+fn ask_user_call(id: &str) -> ToolCall {
+    ToolCall {
+        id: id.to_string(),
+        name: "ask_user".to_string(),
+        arguments: json!({
+            "questions": [{
+                "header": "Database",
+                "question": "Which database should I use?",
+                "options": [
+                    { "label": "SQLite", "description": "Local and simple" },
+                    { "label": "PostgreSQL" }
+                ]
+            }]
+        }),
+    }
+}
+
+fn question_response() -> QuestionResponse {
+    QuestionResponse {
+        answers: vec![QuestionAnswer {
+            header: "Database".into(),
+            question: "Which database should I use?".into(),
+            selected: vec!["SQLite".into()],
+            custom: Some("Keep it simple".into()),
+        }],
     }
 }
 
@@ -345,6 +394,150 @@ async fn denied_tool_is_reported_as_error_result() {
         .expect("tool result entry");
     assert!(tool_result.1);
     assert!(tool_result.0.contains("denied"));
+}
+
+#[tokio::test]
+async fn ask_user_returns_structured_answers_and_persists_result() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(MockProvider::new(vec![
+        response_with_tool(ask_user_call("call_1")),
+        final_response("done"),
+    ]));
+    let agent = build_agent(provider, dir.path(), RuntimeConfig::default());
+    let mut ui = TestUi {
+        question_response: Some(question_response()),
+        ..TestUi::default()
+    };
+
+    let outcome = agent
+        .run_turn(&store, &mut session, "ask me", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.text, "done");
+    assert_eq!(outcome.tool_calls, 1);
+    assert_eq!(ui.questions.len(), 1);
+    assert!(
+        ui.approvals.is_empty(),
+        "read-only questions do not need approval"
+    );
+    assert_eq!(ui.results, vec![("ask_user".to_string(), false)]);
+    let tool_result = session
+        .entries
+        .iter()
+        .find_map(|entry| match &entry.kind {
+            hilo::session::EntryKind::ToolResult {
+                tool_name,
+                content,
+                is_error,
+                ..
+            } if tool_name == "ask_user" => Some((content.clone(), *is_error)),
+            _ => None,
+        })
+        .expect("ask_user result entry");
+    assert!(!tool_result.1);
+    assert!(tool_result.0.contains("SQLite"));
+    assert!(tool_result.0.contains("Keep it simple"));
+}
+
+#[tokio::test]
+async fn ask_user_dismissal_is_a_recoverable_error_result() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(MockProvider::new(vec![
+        response_with_tool(ask_user_call("call_1")),
+        final_response("continued"),
+    ]));
+    let agent = build_agent(provider, dir.path(), RuntimeConfig::default());
+    let mut ui = TestUi::default();
+
+    let outcome = agent
+        .run_turn(&store, &mut session, "ask me", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.text, "continued");
+    assert_eq!(ui.questions.len(), 1);
+    let result = session.entries.iter().find_map(|entry| match &entry.kind {
+        hilo::session::EntryKind::ToolResult {
+            tool_name,
+            content,
+            is_error,
+            ..
+        } if tool_name == "ask_user" => Some((content.clone(), *is_error)),
+        _ => None,
+    });
+    assert!(matches!(result, Some((ref content, true)) if content.contains("dismissed")));
+}
+
+#[tokio::test]
+async fn ask_user_timeout_closes_the_prompt_and_returns_an_error_result() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(MockProvider::new(vec![
+        response_with_tool(ask_user_call("call_1")),
+        final_response("continued"),
+    ]));
+    let runtime = RuntimeConfig {
+        approval_timeout_secs: 0,
+        ..RuntimeConfig::default()
+    };
+    let agent = build_agent(provider, dir.path(), runtime);
+    let mut ui = TestUi {
+        hang_question: true,
+        ..TestUi::default()
+    };
+
+    let outcome = agent
+        .run_turn(&store, &mut session, "ask me", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.text, "continued");
+    assert_eq!(ui.questions.len(), 1);
+    assert_eq!(ui.questions_closed.len(), 1);
+    let result = session.entries.iter().find_map(|entry| match &entry.kind {
+        hilo::session::EntryKind::ToolResult {
+            tool_name,
+            content,
+            is_error,
+            ..
+        } if tool_name == "ask_user" => Some((content.clone(), *is_error)),
+        _ => None,
+    });
+    assert!(matches!(result, Some((ref content, true)) if content.contains("did not answer")));
+}
+
+#[tokio::test]
+async fn cancellation_during_question_closes_prompt_and_cancels_turn() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(MockProvider::new(vec![
+        response_with_tool(ask_user_call("call_1")),
+        final_response("unreachable"),
+    ]));
+    let agent = build_agent(provider, dir.path(), RuntimeConfig::default());
+    let mut ui = TestUi {
+        hang_question: true,
+        ..TestUi::default()
+    };
+    let cancellation = Cancellation::new();
+    let cancel = cancellation.clone();
+
+    let handle = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        cancel.cancel();
+    });
+
+    let error = agent
+        .run_turn_with_cancel(&store, &mut session, "ask me", None, &mut ui, &cancellation)
+        .await
+        .unwrap_err();
+    handle.await.unwrap();
+
+    assert!(matches!(error, HiloError::Cancelled));
+    assert_eq!(ui.questions_closed.len(), 1);
+    assert!(session.entries.iter().any(|entry| matches!(
+        &entry.kind,
+        hilo::session::EntryKind::ToolResult { content, .. } if content.contains("cancelled")
+    )));
 }
 
 #[tokio::test]
@@ -691,6 +884,49 @@ async fn code_mode_nested_calls_go_through_permission() {
         .expect("execute result");
     assert!(result.1, "a rejected nested call fails the script");
     assert!(result.0.contains("permission denied"));
+}
+
+#[tokio::test]
+async fn code_mode_nested_ask_user_routes_through_the_ui() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(MockProvider::new(vec![
+        response_with_tool(execute_call(
+            "const answer = ask_user({ questions: [{ header: \"Database\", question: \"Which database should I use?\", options: [{ label: \"SQLite\" }, { label: \"PostgreSQL\" }] }] }); return answer;",
+        )),
+        final_response("done"),
+    ]));
+    let agent = build_agent(provider, dir.path(), code_runtime());
+    let mut ui = TestUi {
+        question_response: Some(question_response()),
+        ..TestUi::default()
+    };
+
+    let outcome = agent
+        .run_turn(&store, &mut session, "ask from code mode", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.text, "done");
+    assert_eq!(outcome.tool_calls, 1, "one top-level execute call");
+    assert_eq!(ui.questions.len(), 1);
+    assert!(ui.questions[0].id.starts_with("question_"));
+    let results: Vec<_> = session
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            hilo::session::EntryKind::ToolResult {
+                tool_name,
+                content,
+                is_error,
+                ..
+            } => Some((tool_name.clone(), content.clone(), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 1, "nested calls stay inside the script");
+    assert_eq!(results[0].0, "execute");
+    assert!(!results[0].2);
+    assert!(results[0].1.contains("SQLite"), "{}", results[0].1);
 }
 
 #[tokio::test]

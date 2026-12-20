@@ -26,6 +26,16 @@ each request.
 | `bash` | `command`, `timeout_secs` | `sh -c`, captured output, exit status |
 | `web_search` | `query`, `max_results` | DuckDuckGo HTML search; returns titles, URLs, and snippets (max 10) |
 | `web_fetch` | `url`, `format`, `timeout_secs` | GET an HTTP(S) URL; HTML to `markdown` (default), `text`, or raw `html` |
+| `ask_user` | `questions` (1–5 each with 2–6 `options`, optional `multi_select` / `allow_custom`) | Prompt the user for choices and an optional custom/follow-up answer; returns structured JSON |
+
+`ask_user` is read-only and handled by the agent through `AgentUi::ask_user`
+instead of doing I/O inside the tool. The TUI renders a modal with arrows/Enter,
+Space toggling and `Other` custom input; the CLI prints numbered choices. The
+default `AgentUi` implementation returns no answers, so non-interactive clients
+dismiss the question and the model receives a recoverable error result. A
+question prompt can be dismissed (`Esc`), timed out (using
+`approval_timeout_secs`), or interrupted with turn cancellation; timeout and
+cancellation close the modal through `on_question_closed`.
 
 File tools resolve paths lexically and then canonically, so `..` and symlinks
 cannot escape the repository root. `allow_outside_repo` is reserved; the MVP file
@@ -81,5 +91,7 @@ model is told so.
 
 1. Implement `Tool` in `src/tools/`.
 2. Register it in `tools::default_registry()`.
-3. Add schema, risk, and timeout handling.
+3. Add schema, risk, and timeout handling. Tools that need structured user
+   input can override `Tool::question` and let the agent route it through
+   `AgentUi::ask_user`.
 4. Add a test in `tests/tools.rs` using a temporary directory.

@@ -6,6 +6,7 @@ use std::{
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use crate::interaction::QuestionRequest;
 use crate::provider::ToolDefinition;
 
 /// Per-execution context. Tools never reach for global state.
@@ -134,6 +135,13 @@ pub trait Tool: Send + Sync {
     /// the tool runs (for example a unified diff). Implementations must not
     /// modify files or perform other side effects.
     fn approval_preview(&self, _ctx: &ToolContext, _args: &Value) -> Option<String> {
+        None
+    }
+
+    /// Return a structured user question when this tool needs interactive
+    /// input instead of executing directly. The agent validates nothing here:
+    /// a malformed request is returned as `Some(Err(message))` to the model.
+    fn question(&self, _args: &Value) -> Option<std::result::Result<QuestionRequest, String>> {
         None
     }
 
