@@ -397,12 +397,24 @@ capability declarations.
 
 Initial behavior: - The user can select a configured endpoint/model. - A
 sensible default can be configured. - Automatic routing is not required
-for the first MVP. - Remote Ollama endpoints are supported by
-configuring their reachable base URLs.
+for the first MVP. - Multiple Ollama servers may be configured as named
+endpoints, each with a reachable `base_url` pointing at a local or
+remote device (for example `http://192.168.1.50:11434`,
+`http://gpu-box.local:11434`, or an HTTPS reverse proxy). - An Ollama
+endpoint may optionally reference an environment variable containing a
+bearer token (`api_key_env`) for servers protected by a reverse proxy.
+- Endpoint URLs are validated and normalized at startup; a bare
+Ollama `host:port` is treated as `http://host:port`. - Switching
+between configured endpoints updates only the current session.
 
 Hilo runs on one primary machine; inference may occur on another
 machine. This is remote model inference, not distributed execution of
-Hilo.
+Hilo. Automatic discovery of Ollama servers, automatic routing/load
+balancing, and cross-machine session/configuration sync are not part
+of the initial scope. Remote Ollama servers must be reachable from the
+primary machine and should be restricted to trusted networks (or
+protected by TLS/authentication) because Ollama itself has no built-in
+user authentication.
 
 **Priority:** MVP for configuration and manual selection; automatic
 routing later.
@@ -836,10 +848,25 @@ Capability flags such as streaming and tool calling.
 ### 10.3 Remote inference topology
 
 -   Hilo runs on one primary machine.
--   Ollama may run locally or on other devices.
--   Hilo sends requests to configured endpoints over the network.
+-   Ollama may run locally or on other devices; multiple devices can be
+    configured as separate named endpoints.
+-   Hilo sends requests to configured endpoints over the network using
+    their HTTP(S) `base_url`. LAN addresses, hostnames, and IPv6 literals
+    are valid; a bare Ollama `host:port` is normalized to `http://host:port`.
+-   Remote Ollama uses the same `/api/chat`, `/api/tags`, and `/api/show`
+    protocol as local Ollama. Model listing and manual endpoint/model
+    selection work the same way.
+-   Optionally, `api_key_env` names an environment variable whose value
+    is sent as `Authorization: Bearer <token>` for a remote Ollama server
+    behind an authenticating reverse proxy. Standard unauthenticated
+    Ollama ignores or does not need this field.
 -   Each Hilo installation retains its own local configuration and
-    session data.
+    session data; no central server or automatic cross-device discovery,
+    routing, or synchronization is required.
+-   The Ollama server on the other device must listen on an interface
+    reachable from the primary machine, and host firewalls must allow
+    the chosen port on the trusted network. Hilo does not change remote
+    server settings.
 -   This is remote LLM inference, not distributed Hilo execution.
 
 ------------------------------------------------------------------------

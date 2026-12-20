@@ -92,18 +92,82 @@ model = "qwen2.5"
 timeout_secs = 60
 ```
 
-Remote Ollama is just a reachable base URL:
+### Ollama on another device
 
-```toml
-base_url = "http://192.168.1.20:11434"
-```
+Ollama servers on other devices use the same `/api/chat`, `/api/tags`, and
+`/api/show` protocol. Hilo needs a reachable `base_url`, usually a LAN IP,
+hostname, VPN address, or TLS reverse proxy.
 
-Test it:
+On the machine that runs Ollama, bind it to an interface reachable from your
+network and allow the port through the host firewall for trusted networks only:
 
 ```bash
-curl http://localhost:11434/api/tags
-ollama list
+OLLAMA_HOST=0.0.0.0:11434 ollama serve
 ```
+
+From the machine running Hilo, confirm the server is reachable and has the
+model installed:
+
+```bash
+curl http://192.168.1.50:11434/api/tags
+```
+
+Configure one or more remote servers as named endpoints:
+
+```toml
+default_endpoint = "local"
+
+[[endpoints]]
+name = "local"
+provider = "ollama"
+base_url = "http://localhost:11434"
+model = "qwen2.5"
+
+[[endpoints]]
+name = "gpu-box"
+provider = "ollama"
+base_url = "http://192.168.1.50:11434"
+model = "qwen2.5"
+timeout_secs = 120
+
+[[endpoints]]
+name = "studio"
+provider = "ollama"
+base_url = "http://studio.local:11434"
+model = "llama3.2"
+```
+
+`https://` URLs, IPv6 literals such as `http://[fd00::10]:11434`, and bare
+Ollama `host:port` values (normalized to `http://host:port`) are accepted.
+Trailing slashes are removed. Invalid schemes, missing hosts, embedded
+credentials, and duplicate endpoint names are rejected at startup.
+
+Select a server for a run with `hilo --endpoint gpu-box --tui`, or switch the
+current TUI session with `/model gpu-box`. Pressing Enter on `/model` lists
+models fetched from whichever endpoint is active; select a model to keep using
+that server for the session. The choice is remembered for new sessions.
+
+### Authenticated remote Ollama
+
+Ollama itself has no built-in user authentication. If you put it behind a
+reverse proxy that checks a bearer token, reference the token through an
+environment variable on the endpoint:
+
+```toml
+[[endpoints]]
+name = "gpu-box"
+provider = "ollama"
+base_url = "https://gpu.example.internal"
+model = "qwen2.5"
+api_key_env = "GPU_OLLAMA_TOKEN"
+```
+
+Hilo sends `Authorization: Bearer <value>` on chat, model-list, and `/api/show`
+requests. If `api_key_env` is set but the variable is missing or empty, Hilo
+reports an authentication error before making the request.
+
+> Only expose Ollama on trusted networks, a VPN, or behind an authenticating TLS
+> reverse proxy. Do not publish port `11434` to the public internet.
 
 Tool calling requires a model that supports it. If the model ignores tools,
 Hilo cannot force a tool call.

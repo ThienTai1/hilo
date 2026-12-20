@@ -394,9 +394,19 @@ impl Config {
         }
 
         for endpoint in &mut self.endpoints {
-            if endpoint.base_url.trim().is_empty() {
+            let raw = endpoint.base_url.trim();
+            if raw.is_empty() {
                 endpoint.base_url = endpoint.provider.default_base_url().to_string();
+                continue;
             }
+            // A bare `host:port` is accepted for Ollama so a server on another
+            // device can be written as `192.168.1.50:11434` or `gpu.local:11434`.
+            let candidate = if endpoint.provider == ProviderKind::Ollama && !raw.contains("://") {
+                format!("http://{raw}")
+            } else {
+                raw.to_string()
+            };
+            endpoint.base_url = candidate.trim_end_matches('/').to_string();
         }
 
         if self.default_endpoint.is_none() {
@@ -411,11 +421,18 @@ impl Config {
             ));
         }
 
+        let mut names = std::collections::HashSet::new();
         for endpoint in &self.endpoints {
             if endpoint.name.trim().is_empty() {
                 return Err(HiloError::Config(
                     "endpoint names must not be empty".to_string(),
                 ));
+            }
+            if !names.insert(endpoint.name.as_str()) {
+                return Err(HiloError::Config(format!(
+                    "duplicate endpoint name '{}'",
+                    endpoint.name
+                )));
             }
             if endpoint.base_url.trim().is_empty() {
                 return Err(HiloError::Config(format!(
@@ -423,6 +440,7 @@ impl Config {
                     endpoint.name
                 )));
             }
+            validate_base_url(&endpoint.name, &endpoint.base_url)?;
             if endpoint.model.trim().is_empty() {
                 return Err(HiloError::Config(format!(
                     "endpoint '{}' has an empty model",
@@ -617,6 +635,38 @@ impl EditableSettings {
 
         config.validate()
     }
+}
+
+/// Validate an endpoint's HTTP(S) root. Remote Ollama servers use the same
+/// URL format as local ones: `http://host:port`, a hostname, or an IPv6
+/// literal such as `http://[fd00::10]:11434`.
+fn validate_base_url(endpoint: &str, raw: &str) -> Result<()> {
+    let url = reqwest::Url::parse(raw).map_err(|error| {
+        HiloError::Config(format!(
+            "endpoint '{endpoint}' has an invalid base_url '{raw}': {error}"
+        ))
+    })?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(HiloError::Config(format!(
+            "endpoint '{endpoint}' base_url must start with http:// or https://"
+        )));
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err(HiloError::Config(format!(
+            "endpoint '{endpoint}' base_url '{raw}' has no host"
+        )));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(HiloError::Config(format!(
+            "endpoint '{endpoint}' base_url must not contain credentials"
+        )));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(HiloError::Config(format!(
+            "endpoint '{endpoint}' base_url must not contain a query or fragment"
+        )));
+    }
+    Ok(())
 }
 
 fn default_true() -> bool {
@@ -822,6 +872,87 @@ api_key_env = "OPENROUTER_API_KEY"
         config.ensure_defaults();
         config.validate().unwrap();
         assert_eq!(config.default_endpoint().provider, ProviderKind::Ollama);
+    }
+
+    #[test]
+    fn normalizes_remote_ollama_urls_across_multiple_devices() {
+        let raw = r#"
+default_endpoint = "gpu"
+
+[[endpoints]]
+name = "gpu"
+provider = "ollama"
+base_url = "192.168.1.50:11434"
+model = "qwen2.5"
+
+[[endpoints]]
+name = "studio"
+provider = "ollama"
+base_url = "http://studio.local:11434/"
+model = "llama3.2"
+
+[[endpoints]]
+name = "ipv6"
+provider = "ollama"
+base_url = "[fd00::10]:11434"
+model = "qwen2.5"
+"#;
+        let mut config: Config = toml::from_str(raw).unwrap();
+        config.ensure_defaults();
+        config.validate().unwrap();
+        assert_eq!(config.endpoints.len(), 3);
+        assert_eq!(
+            config.endpoint("gpu").unwrap().base_url,
+            "http://192.168.1.50:11434"
+        );
+        assert_eq!(
+            config.endpoint("studio").unwrap().base_url,
+            "http://studio.local:11434"
+        );
+        assert_eq!(
+            config.endpoint("ipv6").unwrap().base_url,
+            "http://[fd00::10]:11434"
+        );
+        assert_eq!(config.default_endpoint().name, "gpu");
+    }
+
+    #[test]
+    fn rejects_invalid_endpoint_urls_and_duplicate_names() {
+        let mut config: Config = toml::from_str(
+            r#"
+default_endpoint = "gpu"
+
+[[endpoints]]
+name = "gpu"
+provider = "ollama"
+base_url = "ftp://192.168.1.50:11434"
+model = "qwen2.5"
+"#,
+        )
+        .unwrap();
+        config.ensure_defaults();
+        assert!(config.validate().is_err());
+
+        let mut config: Config = toml::from_str(
+            r#"
+default_endpoint = "gpu"
+
+[[endpoints]]
+name = "gpu"
+provider = "ollama"
+base_url = "http://192.168.1.50:11434"
+model = "qwen2.5"
+
+[[endpoints]]
+name = "gpu"
+provider = "ollama"
+base_url = "http://192.168.1.51:11434"
+model = "qwen2.5"
+"#,
+        )
+        .unwrap();
+        config.ensure_defaults();
+        assert!(config.validate().is_err());
     }
 
     #[test]

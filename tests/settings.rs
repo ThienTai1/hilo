@@ -185,3 +185,71 @@ fn saved_settings_and_remembered_model_survive_a_restart() {
     assert_eq!(session.meta.endpoint, "cloud");
     assert_eq!(session.meta.model, "gpt-remembered");
 }
+
+#[tokio::test]
+async fn connects_to_remote_ollama_device_and_switches_the_session() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = r#"{"models":[{"name":"qwen2.5"},{"name":"llama3.2:3b"}]}"#;
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 2048];
+        let read = socket.read(&mut request).await.unwrap();
+        let request = String::from_utf8_lossy(&request[..read]);
+        assert!(
+            request.starts_with("GET /api/tags "),
+            "unexpected request: {request}"
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().canonicalize().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let sessions = dir.path().join("sessions");
+    fs::write(
+        &config_path,
+        format!(
+            r#"
+default_endpoint = "local"
+
+[[endpoints]]
+name = "local"
+provider = "ollama"
+base_url = "http://localhost:11434"
+model = "qwen2.5"
+
+[[endpoints]]
+name = "gpu-box"
+provider = "ollama"
+base_url = "http://{addr}/"
+model = "llama3.2:3b"
+timeout_secs = 5
+
+[storage]
+sessions_dir = "{}"
+"#,
+            sessions.display()
+        ),
+    )
+    .unwrap();
+
+    let app = App::bootstrap(Some(project), Some(config_path), None).unwrap();
+    assert_eq!(app.endpoint("gpu-box").unwrap().model, "llama3.2:3b");
+    let models = app.list_models("gpu-box").await.unwrap();
+    assert_eq!(models, vec!["qwen2.5", "llama3.2:3b"]);
+    server.await.unwrap();
+
+    let mut session = app.new_session().unwrap();
+    assert_eq!(session.meta.endpoint, "local");
+    let switched = app.switch_endpoint(&mut session, "gpu-box").unwrap();
+    assert_eq!(switched.name, "gpu-box");
+    assert_eq!(session.meta.endpoint, "gpu-box");
+    assert_eq!(session.meta.model, "llama3.2:3b");
+}

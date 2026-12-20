@@ -43,7 +43,7 @@ Agent core
 | Context builder | `src/context/builder.rs` | Persisted entries → provider messages |
 | Auth | `src/auth/` | `auth.json` store, login/logout/status, OAuth/PKCE/device flows, token refresh |
 | Provider contract | `src/provider/types.rs` | `Provider`, requests, stream events, model listing |
-| Adapters | `src/provider/{ollama,openai,openrouter,anthropic,openai_codex,google,github_copilot}.rs` | Protocol, auth headers, streaming, model lists |
+| Adapters | `src/provider/{ollama,openai,openrouter,anthropic,openai_codex,google,github_copilot}.rs` | Protocol, auth headers, streaming, model lists; Ollama URLs may target other devices and optionally use bearer auth for reverse proxies |
 | Tool registry | `src/tools/registry.rs` | Enabled tools and their schemas |
 | Built-in tools | `src/tools/*.rs` | File, shell, web, and `ask_user` interactive question capability |
 | Permission layer | `src/permission/policy.rs` | Allow/ask decisions plus session grants |

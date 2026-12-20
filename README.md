@@ -48,9 +48,10 @@ extend without learning a framework first.
 
 - **Two terminal clients.** A line-based CLI and a full-screen
   [Ratatui](https://ratatui.rs) TUI share the same runtime and session format.
-- **Provider-agnostic.** Ollama, OpenAI-compatible servers, OpenRouter,
-  Anthropic, OpenAI Codex, Google Gemini, and GitHub Copilot adapters all
-  implement one streaming provider contract.
+- **Provider-agnostic.** Ollama (local or on other devices over the network),
+  OpenAI-compatible servers, OpenRouter, Anthropic, OpenAI Codex, Google
+  Gemini, and GitHub Copilot adapters all implement one streaming provider
+  contract.
 - **Pi-style authentication.** API keys and subscription OAuth flows
   (Claude Pro/Max, ChatGPT Plus/Pro, Google AI Ultra, GitHub Copilot,
   OpenRouter) are stored in a single `auth.json` file.
@@ -134,6 +135,52 @@ cp config.example.toml config.toml
 hilo --config config.toml --tui
 ```
 
+### Use Ollama on another device
+
+Hilo can connect to Ollama servers running on other machines on your LAN or VPN.
+On the Ollama host, make `ollama serve` listen on a reachable interface (and
+allow TCP port `11434` through the firewall for trusted networks only):
+
+```bash
+OLLAMA_HOST=0.0.0.0:11434 ollama serve
+```
+
+From the machine running Hilo, verify the server is reachable and add it as a
+named endpoint:
+
+```bash
+curl http://192.168.1.50:11434/api/tags
+```
+
+```toml
+default_endpoint = "ollama"
+
+[[endpoints]]
+name = "ollama"
+provider = "ollama"
+base_url = "http://localhost:11434"
+model = "qwen2.5"
+
+[[endpoints]]
+name = "gpu-box"
+provider = "ollama"
+base_url = "http://192.168.1.50:11434"
+model = "qwen2.5"
+```
+
+Hostnames such as `http://gpu-box.local:11434`, IPv6 URLs such as
+`http://[fd00::10]:11434`, and bare Ollama `host:port` values are accepted.
+Select the server per launch with `hilo --endpoint gpu-box --tui`, or switch the
+current TUI session with `/model gpu-box`. `/model` (without an argument) lists
+models from the active server. To use a TLS/authenticating reverse proxy in
+front of Ollama, set `base_url` to the proxy URL and add `api_key_env = "MY_TOKEN"`
+to the endpoint; Hilo sends its value as `Authorization: Bearer ...`.
+
+> **Security:** Ollama has no built-in user authentication. Only expose it on
+> trusted networks, bind it to a VPN/LAN interface, or put it behind an
+> authenticating TLS reverse proxy. Do not publish port `11434` to the public
+> internet.
+
 ---
 
 ## Configuration
@@ -183,7 +230,7 @@ Endpoint names are local labels; the provider decides the protocol.
 
 | Provider | Protocol | Authentication |
 |----------|----------|----------------|
-| `ollama` | Ollama `/api/chat`, `/api/tags`, `/api/show` | None (local or remote URL) |
+| `ollama` | Ollama `/api/chat`, `/api/tags`, `/api/show` | Optional bearer token via `api_key_env` for protected remote servers |
 | `openai` | OpenAI-compatible `/chat/completions` and `/models` | API key |
 | `openrouter` | OpenRouter (OpenAI-compatible with app headers) | API key or OAuth |
 | `anthropic` | Anthropic Messages API | API key or Claude Pro/Max OAuth |
