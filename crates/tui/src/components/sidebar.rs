@@ -4,7 +4,7 @@ use ratatui::{
     style::{Modifier, Style},
     symbols,
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, LineGauge, Padding, Paragraph, Wrap},
+    widgets::{Block, LineGauge, Padding, Paragraph, Wrap},
 };
 
 use super::super::state::{Speaker, TuiState};
@@ -15,15 +15,7 @@ pub const MIN_TERMINAL_WIDTH: u16 = 100;
 
 /// Render the minimalist collapsible sidebar (servers, context gauge, recent sessions, touched files).
 pub fn sidebar(f: &mut Frame, area: Rect, s: &TuiState) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(theme::muted()))
-        .padding(Padding::horizontal(1))
-        .title(Span::styled(
-            " Ctrl+B ",
-            Style::default().fg(theme::muted()),
-        ));
+    let block = Block::default().padding(Padding::horizontal(1));
     let inner = block.inner(area);
     f.render_widget(block, area);
 

@@ -84,7 +84,7 @@ fn footer_hint(s: &TuiState) -> &'static str {
     } else if s.running {
         "esc interrupt · pgup/pgdn scroll"
     } else {
-        "enter send · / commands · ctrl-c quit"
+        "enter send · / commands · ctrl-b sidebar · ctrl-c quit"
     }
 }
 
