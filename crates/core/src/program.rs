@@ -38,6 +38,7 @@ pub fn risk() -> Risk {
 /// Build the `execute` tool definition for the registered tools.
 pub fn definition(tools: &ToolRegistry) -> ToolDefinition {
     let names = tools.names();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let Definition {
         name,
         description,

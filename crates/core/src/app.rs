@@ -70,6 +70,7 @@ pub struct App {
     /// TUI only ever reports the user's choice.
     pub permission_grants: Arc<Mutex<PermissionGrants>>,
     auth: AuthManager,
+    mcp: crate::mcp::McpHub,
 }
 
 impl App {
@@ -93,12 +94,17 @@ impl App {
             .clone()
             .or_else(Config::default_path)
             .unwrap_or_else(|| project_dir.join("hilo.toml"));
+        let create_config = !resolved_config_path.exists();
         let config = Config::load(config_path.as_deref())?;
+        if create_config {
+            config.save(&resolved_config_path)?;
+        }
         let state_path = resolved_config_path.with_extension("state.json");
         let saved_state = load_app_state(&state_path);
 
         let auth = AuthManager::from_env();
         let registry = build_registry_with_auth(&config, auth.clone())?;
+        let mcp = crate::mcp::McpHub::new(config.mcp.servers.clone());
         let store = SessionStore::new(config.sessions_dir());
         let resources = resources::load(&project_dir);
 
@@ -144,6 +150,7 @@ impl App {
             state_path,
             permission_grants: Arc::new(Mutex::new(PermissionGrants::default())),
             auth,
+            mcp,
         })
     }
 
@@ -517,12 +524,16 @@ impl App {
             instructions: self.resources.instructions.clone(),
             cancellation: cancellation.clone(),
         });
+        let mcp_tools = self.mcp.active_registry().await?;
+        let mut tools = crate::tools::default_registry();
+        tools.extend(mcp_tools);
         let agent = Agent::from_config_with_grants(
             provider,
             &config,
             self.project_dir.clone(),
             Arc::clone(&self.permission_grants),
         )
+        .with_tools(tools)
         .with_subagent_runner(runner);
         agent
             .run_turn_with_cancel(
@@ -534,6 +545,56 @@ impl App {
                 cancellation,
             )
             .await
+    }
+
+    /// Connect configured MCP servers and return their tool catalog.
+    pub async fn mcp_catalog(&self) -> Result<Vec<crate::mcp::McpToolSummary>> {
+        self.mcp.catalog().await
+    }
+
+    /// Enable or disable an MCP tool for this application session.
+    pub async fn set_mcp_tool_enabled(&self, name: &str, enabled: bool) -> Result<()> {
+        self.mcp.toggle(name, enabled).await
+    }
+
+    /// Import MCP servers from the user's Codex configuration.
+    pub fn import_codex_mcp(&self) -> Result<usize> {
+        let path = dirs::home_dir()
+            .ok_or_else(|| HiloError::Config("cannot find home directory".into()))?
+            .join(".codex")
+            .join("config.toml");
+        let raw = fs::read_to_string(&path).map_err(|error| {
+            HiloError::Config(format!(
+                "cannot read Codex config {}: {error}",
+                path.display()
+            ))
+        })?;
+        let imported = crate::mcp::import_codex_config(&raw)?;
+        let mut config = self
+            .config
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut updated = config.clone();
+        let mut added = 0;
+        for server in &imported {
+            if !updated
+                .mcp
+                .servers
+                .iter()
+                .any(|existing| existing.name == server.name)
+            {
+                updated.mcp.servers.push(server.clone());
+                added += 1;
+            }
+        }
+        updated.save(&self.config_path)?;
+        self.mcp.add_servers(&imported)?;
+        *config = updated;
+        Ok(added)
+    }
+
+    pub fn clear_mcp_tools(&self) {
+        self.mcp.clear_enabled();
     }
 
     /// Run a one-off isolated subagent turn (manually triggered by the user)

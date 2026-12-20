@@ -28,11 +28,11 @@ fn default_max_iterations() -> usize {
 
 #[async_trait]
 impl Tool for SubagentTool {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "subagent"
     }
 
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         "Run a focused subtask in an isolated child agent session and return its final answer. Optionally target a specific configured endpoint (e.g. a remote Ollama server)."
     }
 

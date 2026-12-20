@@ -1,5 +1,8 @@
 # Tools and permissions
 
+MCP configuration and /mcp commands are documented in
+[the MCP guide](mcp.md).
+
 ## Tool contract
 
 Every tool implements `tools::Tool`:

@@ -23,6 +23,15 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "add an Ollama server IP (or /server rm <name>)",
             ),
             (
+                "/mcp",
+                "open MCP tool list; Enter/Space enables or disables a tool",
+            ),
+            (
+                "/mcp setup <service>",
+                "show setup notes for an MCP service",
+            ),
+            ("/mcp import-codex", "import MCP entries from Codex config"),
+            (
                 "/subagent [@server] <prompt>",
                 "run an isolated subagent turn manually",
             ),

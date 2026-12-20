@@ -43,6 +43,13 @@ pub enum TuiCommand {
     },
     Compact(Option<String>),
     Copy(String),
+    McpCatalog,
+    McpToggle {
+        name: String,
+        enabled: bool,
+    },
+    McpImportCodex,
+    McpSetup(String),
     Refresh,
     Quit,
 }
@@ -71,6 +78,7 @@ pub enum SlashCommand {
     Fork(Option<String>),
     Compact(Option<String>),
     Copy(Option<String>),
+    Mcp(Option<String>),
     Unknown(String),
 }
 
@@ -107,6 +115,7 @@ impl SlashCommand {
             "fork" => Self::Fork(argument),
             "compact" => Self::Compact(argument),
             "copy" => Self::Copy(argument),
+            "mcp" => Self::Mcp(argument),
             _ => Self::Unknown(input.to_string()),
         })
     }
@@ -147,6 +156,10 @@ impl Action {
             }
             Action::Compact(instructions) => Some(TuiCommand::Compact(instructions)),
             Action::Copy(text) => Some(TuiCommand::Copy(text)),
+            Action::McpCatalog => Some(TuiCommand::McpCatalog),
+            Action::McpToggle { name, enabled } => Some(TuiCommand::McpToggle { name, enabled }),
+            Action::McpImportCodex => Some(TuiCommand::McpImportCodex),
+            Action::McpSetup(service) => Some(TuiCommand::McpSetup(service)),
             Action::Approval {
                 request_id,
                 decision,

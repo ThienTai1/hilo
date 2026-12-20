@@ -440,6 +440,9 @@ configured default on every launch.
 
 ## Tools and permissions
 
+MCP setup and manual tool activation are covered in
+[the MCP guide](docs/guides/mcp.md).
+
 Hilo exposes seven built-in tools in direct mode:
 
 | Tool | Purpose | Risk |

@@ -22,11 +22,11 @@ const DESCRIPTION: &str = "Ask the user one or more structured questions with ch
 
 #[async_trait]
 impl Tool for AskUserTool {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "ask_user"
     }
 
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         DESCRIPTION
     }
 

@@ -145,13 +145,16 @@ pub enum Risk {
     Shell,
     /// Destructive or privilege-escalating command.
     Destructive,
+    /// A call to an external MCP server whose side effects cannot be inferred
+    /// safely from the tool schema.
+    External,
 }
 
 /// A built-in or custom tool capability.
 #[async_trait]
 pub trait Tool: Send + Sync {
-    fn name(&self) -> &'static str;
-    fn description(&self) -> &'static str;
+    fn name(&self) -> &str;
+    fn description(&self) -> &str;
     fn parameters(&self) -> Value;
 
     /// Build a presentation-only preview shown in an approval prompt before

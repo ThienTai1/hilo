@@ -251,6 +251,13 @@ pub enum Action {
     },
     Compact(Option<String>),
     Copy(String),
+    McpCatalog,
+    McpToggle {
+        name: String,
+        enabled: bool,
+    },
+    McpImportCodex,
+    McpSetup(String),
 }
 
 #[derive(Debug, Clone)]
@@ -616,6 +623,9 @@ pub struct TuiState {
     pub fork_picker_selected: usize,
     pub fork_picker_entries: Vec<ForkEntry>,
     pub help_open: bool,
+    pub mcp_open: bool,
+    pub mcp_items: Vec<hilo_core::mcp::McpToolSummary>,
+    pub mcp_selected: usize,
     pub help_scroll: usize,
     pub settings: SettingsState,
     pub endpoints: Vec<hilo_core::app::EndpointSummary>,
@@ -687,6 +697,9 @@ impl TuiState {
             fork_picker_selected: 0,
             fork_picker_entries: Vec::new(),
             help_open: false,
+            mcp_open: false,
+            mcp_items: Vec::new(),
+            mcp_selected: 0,
             help_scroll: 0,
             settings: SettingsState::new(EditableSettings::default()),
             endpoints: Vec::new(),
@@ -1021,6 +1034,7 @@ impl TuiState {
                 "run an isolated subagent: /subagent [@server] <prompt>",
             ),
             ("/server", "add or remove Ollama server IPs"),
+            ("/mcp", "list and enable or disable MCP tools"),
             ("/login", "log in to a provider"),
             ("/logout", "remove a stored credential"),
             ("/settings", "edit settings"),
@@ -1154,6 +1168,30 @@ impl TuiState {
                 "export" => return Action::ExportSession(argument.unwrap_or_default()),
                 "compact" => return Action::Compact(argument),
                 "copy" => return self.copy_command(argument.as_deref()),
+                "mcp" => {
+                    let Some(argument) = argument else {
+                        return Action::McpCatalog;
+                    };
+                    let mut parts = argument.splitn(2, char::is_whitespace);
+                    let verb = parts.next().unwrap_or_default();
+                    let tool = parts.next().unwrap_or_default().trim();
+                    if verb == "import-codex" && tool.is_empty() {
+                        return Action::McpImportCodex;
+                    }
+                    if verb == "setup" && !tool.is_empty() {
+                        return Action::McpSetup(tool.to_owned());
+                    }
+                    if tool.is_empty() || !matches!(verb, "on" | "off") {
+                        self.status =
+                            "usage: /mcp [on|off <server__tool> | setup <service> | import-codex]"
+                                .into();
+                        return Action::None;
+                    }
+                    return Action::McpToggle {
+                        name: tool.to_string(),
+                        enabled: verb == "on",
+                    };
+                }
                 "fork" => {
                     let Some(raw) = argument else {
                         return Action::OpenForkPicker;
@@ -1371,6 +1409,25 @@ impl TuiState {
 
     pub fn apply_event(&mut self, e: UiEvent) {
         match e {
+            UiEvent::McpCatalog(result) => match result {
+                Ok(items) if items.is_empty() => {
+                    self.mcp_items.clear();
+                    self.mcp_open = false;
+                    self.status = "no MCP tools found; configure servers in Hilo TOML".into();
+                }
+                Ok(items) => {
+                    self.mcp_items = items;
+                    self.mcp_selected = self
+                        .mcp_selected
+                        .min(self.mcp_items.len().saturating_sub(1));
+                    self.mcp_open = true;
+                    self.status = format!(
+                        "{} MCP tools · Enter/Space toggles · Esc closes",
+                        self.mcp_items.len()
+                    );
+                }
+                Err(error) => self.status = format!("MCP: {error}"),
+            },
             UiEvent::Reasoning(t) => self.push_reasoning(&t),
             UiEvent::Text(t) => self.push_stream(&t),
             UiEvent::Usage(usage) => {
@@ -1612,6 +1669,34 @@ impl TuiState {
         }
         if self.rename.is_some() {
             return self.rename_key(k);
+        }
+        if self.mcp_open {
+            return match k.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.mcp_open = false;
+                    Action::None
+                }
+                KeyCode::Up => {
+                    self.mcp_selected = self.mcp_selected.saturating_sub(1);
+                    Action::None
+                }
+                KeyCode::Down => {
+                    self.mcp_selected = self
+                        .mcp_selected
+                        .saturating_add(1)
+                        .min(self.mcp_items.len().saturating_sub(1));
+                    Action::None
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => self
+                    .mcp_items
+                    .get(self.mcp_selected)
+                    .map(|tool| Action::McpToggle {
+                        name: tool.qualified_name.clone(),
+                        enabled: !tool.enabled,
+                    })
+                    .unwrap_or(Action::None),
+                _ => Action::None,
+            };
         }
         if self.help_open {
             return match k.code {

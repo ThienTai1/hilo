@@ -251,6 +251,43 @@ async fn run_loop(
                         Some(TuiCommand::Refresh) => {
                             terminal.clear()?;
                         }
+                        Some(TuiCommand::McpCatalog) => {
+                            let app_task = Arc::clone(&app);
+                            let tx = ui_tx.clone();
+                            tokio::spawn(async move {
+                                let _ = tx.send(UiEvent::McpCatalog(app_task.mcp_catalog().await));
+                            });
+                        }
+                        Some(TuiCommand::McpImportCodex) => {
+                            match app.import_codex_mcp() {
+                                Ok(0) => state.status = "Codex MCP servers were already imported".into(),
+                                Ok(count) => state.status = format!(
+                                    "imported {count} Codex MCP server(s); use /mcp to inspect"
+                                ),
+                                Err(error) => state.status = format!("Codex MCP import failed: {error}"),
+                            }
+                        }
+                        Some(TuiCommand::McpSetup(service)) => {
+                            state.status = match service.as_str() {
+                                "google-calendar" => "Google Calendar: configure and OAuth-authorize its MCP server outside Hilo, then import via /mcp import-codex or add it to Hilo config. See docs/guides/mcp.md".into(),
+                                "notion" | "obsidian" => format!(
+                                    "{service}: configure a compatible MCP server and env-based credentials in Codex, then run /mcp import-codex. See docs/guides/mcp.md"
+                                ),
+                                _ => "usage: /mcp setup google-calendar|notion|obsidian".into(),
+                            };
+                        }
+                        Some(TuiCommand::McpToggle { name, enabled }) => {
+                            let app_task = Arc::clone(&app);
+                            let tx = ui_tx.clone();
+                            tokio::spawn(async move {
+                                let result = app_task.set_mcp_tool_enabled(&name, enabled).await;
+                                if result.is_ok() {
+                                    let _ = tx.send(UiEvent::McpCatalog(app_task.mcp_catalog().await));
+                                } else {
+                                    let _ = tx.send(UiEvent::McpCatalog(result.map(|_| Vec::new())));
+                                }
+                            });
+                        }
                         Some(TuiCommand::Submit(prompt)) => {
                             if task.is_some() {
                                 continue;
@@ -449,6 +486,7 @@ async fn run_loop(
                             }
                             match app.new_session() {
                                 Ok(session) => {
+                                    app.clear_mcp_tools();
                                     current_session = session;
                                     state = build_state(&app, &current_session);
                                     spawn_context_lookup(&app, &ui_tx, &state);
@@ -481,6 +519,7 @@ async fn run_loop(
                             }
                             match app.resume_session(&id) {
                                 Ok(resumed) => {
+                                    app.clear_mcp_tools();
                                     current_session = resumed;
                                     state = build_state(&app, &current_session);
                                     spawn_context_lookup(&app, &ui_tx, &state);
@@ -534,6 +573,7 @@ async fn run_loop(
                             }
                             match app.import_session(Path::new(raw.trim())) {
                                 Ok(imported) => {
+                                    app.clear_mcp_tools();
                                     current_session = imported;
                                     state = build_state(&app, &current_session);
                                     spawn_context_lookup(&app, &ui_tx, &state);
@@ -585,6 +625,7 @@ async fn run_loop(
                             let parent = current_session.meta.display_name();
                             match app.fork_session(&current_session, title.as_deref()) {
                                 Ok(forked) => {
+                                    app.clear_mcp_tools();
                                     current_session = forked;
                                     state = build_state(&app, &current_session);
                                     spawn_context_lookup(&app, &ui_tx, &state);

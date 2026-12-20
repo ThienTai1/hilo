@@ -281,13 +281,24 @@ pub struct Config {
     pub storage: StorageConfig,
     #[serde(default)]
     pub settings: SettingsConfig,
+    #[serde(default)]
+    pub mcp: McpConfig,
+}
+
+/// Configured MCP servers. Servers stay connected only when the user opens
+/// the MCP picker; their tools remain disabled until explicitly enabled.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct McpConfig {
+    #[serde(default)]
+    pub servers: Vec<hilo_mcp::ServerConfig>,
 }
 
 impl Config {
     /// Load configuration, applying environment overrides and sensible defaults.
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
         let mut config = match explicit {
-            Some(path) => Self::from_file(path)?,
+            Some(path) if path.exists() => Self::from_file(path)?,
+            Some(_) => Self::default(),
             None => match Self::default_path() {
                 Some(path) if path.exists() => Self::from_file(&path)?,
                 _ => Self::default(),
@@ -403,6 +414,8 @@ impl Config {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        hilo_mcp::validate_servers(&self.mcp.servers)
+            .map_err(|error| HiloError::Config(error.to_string()))?;
         if self.endpoints.is_empty() {
             return Err(HiloError::Config(
                 "at least one endpoint must be configured".to_string(),

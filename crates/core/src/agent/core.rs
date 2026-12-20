@@ -648,7 +648,8 @@ impl Agent {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<program::HostCall>();
         let script_cancel = cancellation.clone();
         let mut handle = tokio::task::spawn_blocking(move || {
-            program::run(&code, &names, tx, limits, script_cancel)
+            let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            program::run(&code, &name_refs, tx, limits, script_cancel)
         });
 
         let finished = loop {

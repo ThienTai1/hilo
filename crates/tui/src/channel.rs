@@ -25,6 +25,7 @@ pub struct ApprovalInfo {
 
 /// Events flowing from the agent task to the TUI event loop.
 pub enum UiEvent {
+    McpCatalog(Result<Vec<hilo_core::mcp::McpToolSummary>>),
     Models(Result<Vec<String>>),
     ContextWindow {
         endpoint: String,

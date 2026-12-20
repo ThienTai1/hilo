@@ -73,6 +73,8 @@ pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLa
         components::modals::rename(f, area, s);
     } else if s.help_open {
         components::modals::help(f, area, s);
+    } else if s.mcp_open {
+        components::modals::mcp(f, area, s);
     } else if s.session_picker_open {
         components::modals::session_picker(f, area, s);
     } else if s.model_picker_open {
