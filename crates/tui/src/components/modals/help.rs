@@ -18,6 +18,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "/model [endpoint]",
                 "pick a model or switch this session's endpoint",
             ),
+            (
+                "/server add <name> <ip>",
+                "add an Ollama server IP (or /server rm <name>)",
+            ),
             ("/login [provider]", "sign in to a provider"),
             ("/logout [provider]", "remove a stored credential"),
             ("/reasoning", "toggle the reasoning view (Ctrl+T)"),
