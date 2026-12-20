@@ -18,7 +18,21 @@ pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLa
         ])
         .split(area);
     components::header::header(f, chunks[0], s);
-    let transcript_layout = components::transcript::transcript(f, chunks[1], s);
+    let transcript_layout =
+        if s.sidebar_open && area.width >= components::sidebar::MIN_TERMINAL_WIDTH {
+            let body = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Min(40),
+                    Constraint::Length(components::sidebar::SIDEBAR_WIDTH),
+                ])
+                .split(chunks[1]);
+            let layout = components::transcript::transcript(f, body[0], s);
+            components::sidebar::sidebar(f, body[1], s);
+            layout
+        } else {
+            components::transcript::transcript(f, chunks[1], s)
+        };
     components::composer::composer(f, chunks[2], s);
     components::status_bar::footer(f, chunks[3], s);
     if let Some(q) = &s.question {

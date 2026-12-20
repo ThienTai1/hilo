@@ -622,6 +622,7 @@ pub struct TuiState {
     pub palette_selected: usize,
     pub palette_dismissed: bool,
     pub show_reasoning: bool,
+    pub sidebar_open: bool,
     pub model_picker_open: bool,
     pub model_picker_selected: usize,
     pub project_branch: Option<String>,
@@ -692,6 +693,7 @@ impl TuiState {
             palette_selected: 0,
             palette_dismissed: false,
             show_reasoning: false,
+            sidebar_open: true,
             model_picker_open: false,
             model_picker_selected: 0,
             project_branch: None,
@@ -1812,6 +1814,10 @@ impl TuiState {
         if k.modifiers.contains(KeyModifiers::CONTROL) {
             if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
                 return self.copy_command(None);
+            }
+            if matches!(k.code, KeyCode::Char('b') | KeyCode::Char('B')) {
+                self.sidebar_open = !self.sidebar_open;
+                return Action::None;
             }
             if k.modifiers.contains(KeyModifiers::SHIFT)
                 && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('C'))
