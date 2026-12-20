@@ -2,9 +2,6 @@ use super::super::{components, state::TuiState};
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout},
-    style::Style,
-    text::Span,
-    widgets::{Block, BorderType, Borders, Padding},
 };
 
 pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLayout {
@@ -21,27 +18,6 @@ pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLa
         ])
         .split(area);
     components::header::header(f, chunks[0], s);
-    let transcript_block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(if s.transcript_focus {
-            crate::theme::accent()
-        } else {
-            crate::theme::muted()
-        }))
-        .padding(Padding::horizontal(1))
-        .title(Span::styled(
-            if s.transcript_focus {
-                " Transcript · focused "
-            } else {
-                " Transcript "
-            },
-            Style::default().fg(if s.transcript_focus {
-                crate::theme::accent()
-            } else {
-                crate::theme::muted()
-            }),
-        ));
     let transcript_layout =
         if s.sidebar_open && area.width >= components::sidebar::MIN_TERMINAL_WIDTH {
             let body = Layout::default()
@@ -51,15 +27,11 @@ pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLa
                     Constraint::Length(components::sidebar::SIDEBAR_WIDTH),
                 ])
                 .split(chunks[1]);
-            let inner = transcript_block.inner(body[0]);
-            f.render_widget(transcript_block, body[0]);
-            let layout = components::transcript::transcript(f, inner, s);
+            let layout = components::transcript::transcript(f, body[0], s);
             components::sidebar::sidebar(f, body[1], s);
             layout
         } else {
-            let inner = transcript_block.inner(chunks[1]);
-            f.render_widget(transcript_block, chunks[1]);
-            components::transcript::transcript(f, inner, s)
+            components::transcript::transcript(f, chunks[1], s)
         };
     components::composer::composer(f, chunks[2], s);
     components::status_bar::footer(f, chunks[3], s);
