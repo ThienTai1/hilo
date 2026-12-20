@@ -51,7 +51,6 @@ fn default_registry_exposes_only_the_enabled_tool_set() {
             "bash",
             "edit",
             "read",
-            "subagent",
             "web_fetch",
             "web_search",
             "write"

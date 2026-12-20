@@ -104,7 +104,6 @@ pub fn default_registry() -> ToolRegistry {
     registry.register(Arc::new(bash::BashTool));
     registry.register(Arc::new(web::WebSearchTool::new()));
     registry.register(Arc::new(web::WebFetchTool));
-    registry.register(Arc::new(subagent::SubagentTool));
     registry
 }
 

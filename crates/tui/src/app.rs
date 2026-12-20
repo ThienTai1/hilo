@@ -282,6 +282,42 @@ async fn run_loop(
                                 cancellation.cancel();
                             }
                         }
+                        Some(TuiCommand::RunSubagent { prompt, endpoint }) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            let app_task = Arc::clone(&app);
+                            let session_snapshot = current_session.clone();
+                            let tx = ui_tx.clone();
+                            let cancel = Cancellation::new();
+                            let subagent_cancel = cancel.clone();
+                            task = Some(tokio::spawn(async move {
+                                match app_task
+                                    .run_subagent(
+                                        &session_snapshot,
+                                        &prompt,
+                                        endpoint.as_deref(),
+                                        &subagent_cancel,
+                                    )
+                                    .await
+                                {
+                                    Ok(output) => {
+                                        let _ = tx.send(UiEvent::Text(output));
+                                        let _ = tx.send(UiEvent::Finished {
+                                            session: Box::new(session_snapshot),
+                                            result: Ok(hilo_core::agent::TurnOutcome::default()),
+                                        });
+                                    }
+                                    Err(error) => {
+                                        let _ = tx.send(UiEvent::Finished {
+                                            session: Box::new(session_snapshot),
+                                            result: Err(error),
+                                        });
+                                    }
+                                }
+                            }));
+                        }
                         Some(TuiCommand::SwitchModel(name)) => {
                             if task.is_some() {
                                 state.status = "wait for the current turn to finish".to_string();

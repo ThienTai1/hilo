@@ -222,6 +222,10 @@ pub enum Action {
     Refresh,
     Interrupt,
     SwitchModel(String),
+    RunSubagent {
+        prompt: String,
+        endpoint: Option<String>,
+    },
     AddOllamaServer {
         name: String,
         base_url: String,
@@ -1010,6 +1014,10 @@ impl TuiState {
         [
             ("/help", "show commands"),
             ("/model", "switch endpoint or model"),
+            (
+                "/subagent",
+                "run an isolated subagent: /subagent [@server] <prompt>",
+            ),
             ("/server", "add or remove Ollama server IPs"),
             ("/login", "log in to a provider"),
             ("/logout", "remove a stored credential"),
@@ -1228,6 +1236,29 @@ impl TuiState {
                             return Action::None;
                         }
                     }
+                }
+                "subagent" | "sub" => {
+                    let Some(arg) = argument else {
+                        self.status = "usage: /subagent [@endpoint] <prompt>".to_string();
+                        return Action::None;
+                    };
+                    let trimmed = arg.trim();
+                    let (endpoint, prompt) = if let Some(rest) = trimmed.strip_prefix('@') {
+                        let mut parts = rest.splitn(2, char::is_whitespace);
+                        let ep = parts.next().unwrap_or_default().trim();
+                        let pr = parts.next().unwrap_or_default().trim();
+                        if ep.is_empty() || pr.is_empty() {
+                            self.status = "usage: /subagent @<endpoint> <prompt>".to_string();
+                            return Action::None;
+                        }
+                        (Some(ep.to_string()), pr.to_string())
+                    } else {
+                        (None, trimmed.to_string())
+                    };
+                    self.push_user(format!("/subagent {trimmed}"));
+                    self.running = true;
+                    self.status = "subagent working…".into();
+                    return Action::RunSubagent { prompt, endpoint };
                 }
                 _ => {}
             }

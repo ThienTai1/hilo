@@ -536,6 +536,37 @@ impl App {
             .await
     }
 
+    /// Run a one-off isolated subagent turn (manually triggered by the user)
+    /// without polluting the active session's persisted history.
+    pub async fn run_subagent(
+        &self,
+        session: &Session,
+        prompt: &str,
+        endpoint: Option<&str>,
+        cancellation: &Cancellation,
+    ) -> Result<String> {
+        let config = self.config();
+        let runner = AppSubagentRunner {
+            config,
+            project_dir: self.project_dir.clone(),
+            permission_grants: Arc::clone(&self.permission_grants),
+            default_endpoint: session.meta.endpoint.clone(),
+            instructions: self.resources.instructions.clone(),
+            cancellation: cancellation.clone(),
+        };
+        crate::tools::types::SubagentRunner::run(
+            &runner,
+            crate::tools::types::SubagentRequest {
+                prompt: prompt.to_string(),
+                endpoint: endpoint.map(ToOwned::to_owned),
+                read_only: true,
+                max_iterations: 8,
+            },
+        )
+        .await
+        .map_err(HiloError::Config)
+    }
+
     /// Compact the session's active context into an appended summary note.
     /// The full history stays on disk; subsequent model requests replay only
     /// the summary and newer entries.

@@ -14,6 +14,10 @@ pub enum TuiCommand {
         decision: ApprovalDecision,
     },
     SwitchModel(String),
+    RunSubagent {
+        prompt: String,
+        endpoint: Option<String>,
+    },
     AddOllamaServer {
         name: String,
         base_url: String,
@@ -49,6 +53,7 @@ pub enum TuiCommand {
 pub enum SlashCommand {
     Help,
     Model(Option<String>),
+    Subagent(Option<String>),
     Server(Option<String>),
     Settings,
     Clear,
@@ -83,6 +88,7 @@ impl SlashCommand {
         Some(match name {
             "help" | "h" | "?" if argument.is_none() => Self::Help,
             "model" | "m" => Self::Model(argument),
+            "subagent" | "sub" => Self::Subagent(argument),
             "server" | "ollama" => Self::Server(argument),
             "settings" | "config" if argument.is_none() => Self::Settings,
             "clear" if argument.is_none() => Self::Clear,
@@ -113,6 +119,9 @@ impl Action {
             Action::Submit(prompt) => Some(TuiCommand::Submit(prompt)),
             Action::Interrupt => Some(TuiCommand::Interrupt),
             Action::SwitchModel(name) => Some(TuiCommand::SwitchModel(name)),
+            Action::RunSubagent { prompt, endpoint } => {
+                Some(TuiCommand::RunSubagent { prompt, endpoint })
+            }
             Action::AddOllamaServer { name, base_url } => {
                 Some(TuiCommand::AddOllamaServer { name, base_url })
             }

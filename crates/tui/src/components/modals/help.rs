@@ -22,6 +22,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "/server add <name> <ip>",
                 "add an Ollama server IP (or /server rm <name>)",
             ),
+            (
+                "/subagent [@server] <prompt>",
+                "run an isolated subagent turn manually",
+            ),
             ("/login [provider]", "sign in to a provider"),
             ("/logout [provider]", "remove a stored credential"),
             ("/reasoning", "toggle the reasoning view (Ctrl+T)"),
