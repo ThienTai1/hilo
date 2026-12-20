@@ -448,6 +448,48 @@ impl App {
         Ok(self.config_path.clone())
     }
 
+    /// Add a new Ollama server endpoint, persist config, and rebuild providers.
+    pub fn add_ollama_endpoint(
+        &self,
+        name: &str,
+        base_url: &str,
+        model: Option<&str>,
+    ) -> Result<EndpointSummary> {
+        let mut config = self.config();
+        let summary =
+            EndpointSummary::from_endpoint(config.add_ollama_endpoint(name, base_url, model)?);
+        let registry = build_registry_with_auth(&config, self.auth.clone())?;
+        config.save(&self.config_path)?;
+
+        *self
+            .config
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = config;
+        *self
+            .registry
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = registry;
+        Ok(summary)
+    }
+
+    /// Remove a configured endpoint, persist config, and rebuild providers.
+    pub fn remove_endpoint(&self, name: &str) -> Result<()> {
+        let mut config = self.config();
+        config.remove_endpoint(name)?;
+        let registry = build_registry_with_auth(&config, self.auth.clone())?;
+        config.save(&self.config_path)?;
+
+        *self
+            .config
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = config;
+        *self
+            .registry
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = registry;
+        Ok(())
+    }
+
     pub async fn run_turn<U: AgentUi>(
         &self,
         session: &mut Session,

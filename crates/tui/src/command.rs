@@ -14,6 +14,11 @@ pub enum TuiCommand {
         decision: ApprovalDecision,
     },
     SwitchModel(String),
+    AddOllamaServer {
+        name: String,
+        base_url: String,
+    },
+    RemoveEndpoint(String),
     SaveSettings(EditableSettings),
     LoadModels(String),
     SelectModel(String),
@@ -44,6 +49,7 @@ pub enum TuiCommand {
 pub enum SlashCommand {
     Help,
     Model(Option<String>),
+    Server(Option<String>),
     Settings,
     Clear,
     Quit,
@@ -77,6 +83,7 @@ impl SlashCommand {
         Some(match name {
             "help" | "h" | "?" if argument.is_none() => Self::Help,
             "model" | "m" => Self::Model(argument),
+            "server" | "ollama" => Self::Server(argument),
             "settings" | "config" if argument.is_none() => Self::Settings,
             "clear" if argument.is_none() => Self::Clear,
             "quit" if argument.is_none() => Self::Quit,
@@ -106,6 +113,10 @@ impl Action {
             Action::Submit(prompt) => Some(TuiCommand::Submit(prompt)),
             Action::Interrupt => Some(TuiCommand::Interrupt),
             Action::SwitchModel(name) => Some(TuiCommand::SwitchModel(name)),
+            Action::AddOllamaServer { name, base_url } => {
+                Some(TuiCommand::AddOllamaServer { name, base_url })
+            }
+            Action::RemoveEndpoint(name) => Some(TuiCommand::RemoveEndpoint(name)),
             Action::SaveSettings(settings) => Some(TuiCommand::SaveSettings(settings)),
             Action::LoadModels(endpoint) => Some(TuiCommand::LoadModels(endpoint)),
             Action::SelectModel(model) => Some(TuiCommand::SelectModel(model)),

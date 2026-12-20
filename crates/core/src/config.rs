@@ -451,6 +451,70 @@ impl Config {
         self.endpoints.iter().find(|e| e.name == name)
     }
 
+    /// Add a new Ollama endpoint with a normalized URL/IP and validate the config.
+    pub fn add_ollama_endpoint(
+        &mut self,
+        name: &str,
+        base_url: &str,
+        model: Option<&str>,
+    ) -> Result<&EndpointConfig> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(HiloError::Config(
+                "endpoint name cannot be empty".to_string(),
+            ));
+        }
+        if self.endpoints.iter().any(|e| e.name == name) {
+            return Err(HiloError::Config(format!(
+                "endpoint '{name}' already exists"
+            )));
+        }
+        let normalized_url = normalize_endpoint_base_url(ProviderKind::Ollama, base_url);
+        let default_model = model
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| {
+                self.endpoints
+                    .iter()
+                    .find(|e| e.provider == ProviderKind::Ollama && !e.model.is_empty())
+                    .map(|e| e.model.clone())
+                    .unwrap_or_else(|| "qwen2.5-coder:7b".to_string())
+            });
+        self.endpoints.push(EndpointConfig {
+            name: name.to_string(),
+            provider: ProviderKind::Ollama,
+            base_url: normalized_url,
+            model: default_model,
+            api_key_env: None,
+            timeout_secs: default_timeout_secs(),
+            max_tokens: default_max_tokens(),
+            thinking: false,
+            context_window: None,
+        });
+        self.validate()?;
+        Ok(self.endpoints.last().expect("just pushed endpoint"))
+    }
+
+    /// Remove a configured endpoint by name. Keeps at least one endpoint.
+    pub fn remove_endpoint(&mut self, name: &str) -> Result<()> {
+        let name = name.trim();
+        if self.endpoints.len() <= 1 {
+            return Err(HiloError::Config(
+                "cannot remove the only configured endpoint".to_string(),
+            ));
+        }
+        let Some(pos) = self.endpoints.iter().position(|e| e.name == name) else {
+            return Err(HiloError::Config(format!("unknown endpoint '{name}'")));
+        };
+        self.endpoints.remove(pos);
+        if self.default_endpoint.as_deref() == Some(name) {
+            self.default_endpoint = self.endpoints.first().map(|e| e.name.clone());
+        }
+        self.validate()?;
+        Ok(())
+    }
+
     pub fn default_endpoint(&self) -> &EndpointConfig {
         let name = self
             .default_endpoint

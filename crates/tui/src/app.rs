@@ -301,6 +301,59 @@ async fn run_loop(
                                 }
                             }
                         }
+                        Some(TuiCommand::AddOllamaServer { name, base_url }) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            match app.add_ollama_endpoint(&name, &base_url, None) {
+                                Ok(summary) => {
+                                    state.endpoints = app.endpoints();
+                                    if let Ok(endpoint) =
+                                        app.switch_endpoint(&mut current_session, &summary.name)
+                                    {
+                                        state.endpoint = endpoint.name.clone();
+                                        state.model = endpoint.model;
+                                        state.context_tokens = None;
+                                        state.sync_context_window();
+                                        spawn_context_lookup(&app, &ui_tx, &state);
+                                    }
+                                    state.status = format!(
+                                        "added Ollama server '{}' ({})",
+                                        summary.name, base_url
+                                    );
+                                }
+                                Err(error) => {
+                                    state.status = error.to_string();
+                                }
+                            }
+                        }
+                        Some(TuiCommand::RemoveEndpoint(name)) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            match app.remove_endpoint(&name) {
+                                Ok(()) => {
+                                    state.endpoints = app.endpoints();
+                                    if state.endpoint == name
+                                        && let Some(first) = state.endpoints.first().cloned()
+                                        && let Ok(endpoint) =
+                                            app.switch_endpoint(&mut current_session, &first.name)
+                                    {
+                                        state.endpoint = endpoint.name;
+                                        state.model = endpoint.model;
+                                        state.context_tokens = None;
+                                        state.sync_context_window();
+                                        spawn_context_lookup(&app, &ui_tx, &state);
+                                    }
+                                    state.status = format!("removed endpoint '{name}'");
+                                }
+                                Err(error) => {
+                                    state.status = error.to_string();
+                                }
+                            }
+                        }
                         Some(TuiCommand::SaveSettings(settings)) => {
                             let endpoint = current_session.meta.endpoint.clone();
                             match app.save_settings(&endpoint, &settings) {

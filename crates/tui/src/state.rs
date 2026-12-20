@@ -222,6 +222,11 @@ pub enum Action {
     Refresh,
     Interrupt,
     SwitchModel(String),
+    AddOllamaServer {
+        name: String,
+        base_url: String,
+    },
+    RemoveEndpoint(String),
     SaveSettings(EditableSettings),
     LoadModels(String),
     SelectModel(String),
@@ -1005,6 +1010,7 @@ impl TuiState {
         [
             ("/help", "show commands"),
             ("/model", "switch endpoint or model"),
+            ("/server", "add or remove Ollama server IPs"),
             ("/login", "log in to a provider"),
             ("/logout", "remove a stored credential"),
             ("/settings", "edit settings"),
@@ -1191,6 +1197,37 @@ impl TuiState {
                     self.models_loading = true;
                     self.models_error = None;
                     return Action::LoadModels(self.endpoint.clone());
+                }
+                "server" | "ollama" => {
+                    let Some(arg) = argument else {
+                        self.model_picker_selected = self
+                            .endpoints
+                            .iter()
+                            .position(|endpoint| endpoint.name == self.endpoint)
+                            .unwrap_or(0);
+                        self.model_picker_open = true;
+                        self.models_loading = true;
+                        self.models_error = None;
+                        return Action::LoadModels(self.endpoint.clone());
+                    };
+                    let mut parts = arg.split_whitespace();
+                    match (parts.next(), parts.next(), parts.next()) {
+                        (Some("add"), Some(name), Some(base_url)) if parts.next().is_none() => {
+                            return Action::AddOllamaServer {
+                                name: name.to_string(),
+                                base_url: base_url.to_string(),
+                            };
+                        }
+                        (Some("rm" | "remove"), Some(name), None) => {
+                            return Action::RemoveEndpoint(name.to_string());
+                        }
+                        _ => {
+                            self.status =
+                                "usage: /server add <name> <ip-or-url> | /server rm <name>"
+                                    .to_string();
+                            return Action::None;
+                        }
+                    }
                 }
                 _ => {}
             }
