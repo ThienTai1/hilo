@@ -369,7 +369,7 @@ model as an error result); `Ctrl+C` cancels the whole turn.
 
 Commands are handled by the TUI and are never sent to the model. Typing `/`
 opens an inline palette that filters command names; `/model ` filters endpoint
-names, and `/login `/`/logout ` filter provider IDs.
+names, `/login `/`/logout ` filter provider IDs, and `/skills ` filters discovered skills.
 
 | Command | Action |
 |---------|--------|
@@ -378,6 +378,10 @@ names, and `/login `/`/logout ` filter provider IDs.
 | `/model <endpoint>` | Switch this session to another configured endpoint |
 | `/login [provider]` | Log in through an interactive prompt |
 | `/logout [provider]` | Remove a stored credential |
+| `/mcp` | Open the shared MCP/Skills picker on MCP tools |
+| `/skills` | Open the shared MCP/Skills picker on Skills |
+| `/skills <name> [request]` | Load a discovered skill's instructions for this turn |
+| `/reload` | Rescan instruction files (`AGENTS.md`) and discovered skills |
 | `/settings` | Edit runtime, permissions, display, and the active endpoint's server URL / IP |
 | `/new` | Start a new session |
 | `/sessions` | Open the saved-session picker |
@@ -389,9 +393,21 @@ names, and `/login `/`/logout ` filter provider IDs.
 | `/fork <title>` | Fork at the latest message with a title |
 | `/fork --at <n> [title]` | Fork through message `n` (1-based) |
 | `/compact [instructions]` | Summarize active context into an appended note |
+| `/diff [entry-number]` | Open a tool diff in a scrollable modal |
+| `/git` | Show Git status and diff in a modal (footer shows dirty state) |
 | `/clear` | Clear the visible transcript (history on disk is kept) |
 | `/reasoning` | Toggle the reasoning view |
 | `/quit` | Exit Hilo |
+
+Drag across transcript messages to select them, then press `Ctrl+Y` to copy
+their text. Focus a tool card with arrow keys and press `d` to open its diff.
+
+Git status is presentation-only: when the repository is dirty the footer shows
+the changed-file count (and how many files `edit`/`write` changed this session),
+and `/git` opens a scrollable modal listing Git status, agent-edited files, and
+the tracked diff from `HEAD`. The modal does not run shell tools and none of this
+Git metadata is added to the model context; the model only sees file contents or
+diff output when a task explicitly asks it to read them.
 
 `/settings` is a scrollable editor for display preferences, tool mode, runtime
 limits, permission flags, and the active endpoint's server URL / IP and
@@ -401,7 +417,7 @@ atomically, and the new values apply immediately to later turns.
 
 The interactive CLI supports a smaller command set: `/help`, `/session`,
 `/sessions`, `/new`, `/resume`, `/rename`, `/export`, `/import`, `/fork`,
-`/compact`, `/login`, `/logout`, and `/quit` (or `/exit`).
+`/compact`, `/reload`, `/login`, `/logout`, and `/quit` (or `/exit`).
 
 ---
 
@@ -442,6 +458,7 @@ configured default on every launch.
 
 MCP setup and manual tool activation are covered in
 [the MCP guide](docs/guides/mcp.md).
+Skills can be added as `SKILL.md` resources; see [the skills guide](docs/guides/skills.md).
 
 Hilo exposes seven built-in tools in direct mode:
 

@@ -55,7 +55,8 @@ impl EndpointSummary {
 pub struct App {
     config: RwLock<Config>,
     pub project_dir: PathBuf,
-    pub resources: ProjectResources,
+    /// Project instructions and skills, reloadable from disk with `/reload`.
+    resources: RwLock<ProjectResources>,
     pub store: SessionStore,
     registry: RwLock<ProviderRegistry>,
     pub endpoint_name: String,
@@ -140,7 +141,7 @@ impl App {
         Ok(Self {
             config: RwLock::new(config),
             project_dir,
-            resources,
+            resources: RwLock::new(resources),
             store,
             registry: RwLock::new(registry),
             endpoint_name: endpoint_name.clone(),
@@ -325,6 +326,36 @@ impl App {
     /// Path used for `/settings` persistence.
     pub fn config_path(&self) -> &Path {
         &self.config_path
+    }
+
+    /// Presentation-only working-tree summary for the project repository.
+    /// Never included in the model context.
+    pub fn git_status(&self) -> Option<crate::project::git::GitStatus> {
+        crate::project::git::status(&self.project_dir)
+    }
+
+    /// Presentation-only unified diff for the project repository.
+    pub fn git_diff(&self) -> Option<String> {
+        crate::project::git::diff(&self.project_dir)
+    }
+
+    /// Snapshot of the project instructions and skills currently in use.
+    pub fn resources(&self) -> ProjectResources {
+        self.resources
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Rescan instruction files and skills from the project directory.
+    /// Existing sessions keep their history; later turns use the fresh set.
+    pub fn reload_resources(&self) -> ProjectResources {
+        let fresh = resources::load(&self.project_dir);
+        *self
+            .resources
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = fresh.clone();
+        fresh
     }
 
     /// Current configuration values for one endpoint.
@@ -514,18 +545,30 @@ impl App {
         ui: &mut U,
         cancellation: &Cancellation,
     ) -> Result<TurnOutcome> {
+        let input = self.expand_skill_command(input)?;
         let config = self.config();
+        let resources = self.resources();
         let provider = self.provider_for_session(&config, session)?;
         let runner = Arc::new(AppSubagentRunner {
             config: config.clone(),
             project_dir: self.project_dir.clone(),
             permission_grants: Arc::clone(&self.permission_grants),
             default_endpoint: session.meta.endpoint.clone(),
-            instructions: self.resources.instructions.clone(),
+            instructions: resources.instructions.clone(),
+            skills: resources.skills.clone(),
             cancellation: cancellation.clone(),
         });
         let mcp_tools = self.mcp.active_registry().await?;
         let mut tools = crate::tools::default_registry();
+        if resources
+            .skills
+            .iter()
+            .any(|skill| !skill.disable_model_invocation)
+        {
+            tools.register(Arc::new(crate::tools::skill::LoadSkillTool::new(
+                resources.skills.clone(),
+            )));
+        }
         tools.extend(mcp_tools);
         let agent = Agent::from_config_with_grants(
             provider,
@@ -539,12 +582,71 @@ impl App {
             .run_turn_with_cancel(
                 &self.store,
                 session,
-                input,
-                self.resources.instructions.as_deref(),
+                &input,
+                resources.instructions.as_deref(),
                 ui,
                 cancellation,
             )
             .await
+    }
+
+    /// Expand an explicit `/skills <name> [request]` invocation. The skill body
+    /// is loaded only for this turn, keeping the ordinary context small.
+    /// `/skill:<name>` remains accepted as a legacy alias.
+    pub fn expand_skill_command(&self, input: &str) -> Result<String> {
+        let trimmed = input.trim_start();
+        let Some(command) = trimmed
+            .strip_prefix("/skills ")
+            .or_else(|| trimmed.strip_prefix("/skill:"))
+        else {
+            return Ok(input.to_string());
+        };
+        let mut parts = command.splitn(2, char::is_whitespace);
+        let name = parts.next().unwrap_or_default();
+        let request = parts.next().unwrap_or_default().trim();
+        let resources = self.resources();
+        let skill = resources
+            .skills
+            .iter()
+            .find(|skill| skill.name == name)
+            .ok_or_else(|| {
+                let available = resources
+                    .skills
+                    .iter()
+                    .map(|skill| skill.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                crate::error::HiloError::Config(if available.is_empty() {
+                    format!("unknown skill '{name}'; no skills were discovered")
+                } else {
+                    format!("unknown skill '{name}'; available skills: {available}")
+                })
+            })?;
+        let instructions = fs::read_to_string(&skill.path).map_err(|error| {
+            crate::error::HiloError::Config(format!(
+                "cannot read skill '{}' at '{}': {error}",
+                skill.name,
+                skill.path.display()
+            ))
+        })?;
+        let body = instructions
+            .split_once("---")
+            .and_then(|(_, remainder)| remainder.split_once("---"))
+            .map(|(_, body)| body.trim())
+            .filter(|body| !body.is_empty())
+            .ok_or_else(|| {
+                crate::error::HiloError::Config(format!(
+                    "skill '{}' has no instructions after its frontmatter",
+                    skill.name
+                ))
+            })?;
+        Ok(if request.is_empty() {
+            format!("Follow this skill's instructions.\n\n{body}")
+        } else {
+            format!(
+                "Follow this skill's instructions for the request below.\n\n{body}\n\nUser request: {request}"
+            )
+        })
     }
 
     /// Connect configured MCP servers and return their tool catalog.
@@ -607,12 +709,14 @@ impl App {
         cancellation: &Cancellation,
     ) -> Result<String> {
         let config = self.config();
+        let resources = self.resources();
         let runner = AppSubagentRunner {
             config,
             project_dir: self.project_dir.clone(),
             permission_grants: Arc::clone(&self.permission_grants),
             default_endpoint: session.meta.endpoint.clone(),
-            instructions: self.resources.instructions.clone(),
+            instructions: resources.instructions.clone(),
+            skills: resources.skills.clone(),
             cancellation: cancellation.clone(),
         };
         crate::tools::types::SubagentRunner::run(
@@ -649,13 +753,15 @@ impl App {
     ) -> Result<crate::agent::CompactionOutcome> {
         self.ensure_project_session(session)?;
         let config = self.config();
+        let resources = self.resources();
         let provider = self.provider_for_session(&config, session)?;
         let runner = Arc::new(AppSubagentRunner {
             config: config.clone(),
             project_dir: self.project_dir.clone(),
             permission_grants: Arc::clone(&self.permission_grants),
             default_endpoint: session.meta.endpoint.clone(),
-            instructions: self.resources.instructions.clone(),
+            instructions: resources.instructions.clone(),
+            skills: resources.skills.clone(),
             cancellation: cancellation.clone(),
         });
         let agent = Agent::from_config_with_grants(
@@ -803,6 +909,7 @@ struct AppSubagentRunner {
     permission_grants: Arc<std::sync::Mutex<crate::permission::PermissionGrants>>,
     default_endpoint: String,
     instructions: Option<String>,
+    skills: Vec<resources::Skill>,
     cancellation: Cancellation,
 }
 
@@ -837,13 +944,23 @@ impl crate::tools::types::SubagentRunner for AppSubagentRunner {
             endpoint.name.clone(),
             endpoint.model.clone(),
         ));
+        let mut tools = crate::tools::subagent_registry(request.read_only);
+        if self
+            .skills
+            .iter()
+            .any(|skill| !skill.disable_model_invocation)
+        {
+            tools.register(Arc::new(crate::tools::skill::LoadSkillTool::new(
+                self.skills.clone(),
+            )));
+        }
         let agent = Agent::from_config_with_grants(
             provider,
             &self.config,
             self.project_dir.clone(),
             Arc::clone(&self.permission_grants),
         )
-        .with_tools(crate::tools::subagent_registry(request.read_only))
+        .with_tools(tools)
         .with_max_iterations(request.max_iterations);
 
         let mut ui = SubagentUi::default();

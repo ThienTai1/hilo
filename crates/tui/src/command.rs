@@ -50,6 +50,9 @@ pub enum TuiCommand {
     },
     McpImportCodex,
     McpSetup(String),
+    ChangeDirectory(Option<String>),
+    ReloadResources,
+    OpenGit,
     Refresh,
     Quit,
 }
@@ -79,6 +82,9 @@ pub enum SlashCommand {
     Compact(Option<String>),
     Copy(Option<String>),
     Mcp(Option<String>),
+    Cd(Option<String>),
+    Reload,
+    Git,
     Unknown(String),
 }
 
@@ -116,6 +122,9 @@ impl SlashCommand {
             "compact" => Self::Compact(argument),
             "copy" => Self::Copy(argument),
             "mcp" => Self::Mcp(argument),
+            "cd" => Self::Cd(argument),
+            "reload" if argument.is_none() => Self::Reload,
+            "git" if argument.is_none() => Self::Git,
             _ => Self::Unknown(input.to_string()),
         })
     }
@@ -160,6 +169,9 @@ impl Action {
             Action::McpToggle { name, enabled } => Some(TuiCommand::McpToggle { name, enabled }),
             Action::McpImportCodex => Some(TuiCommand::McpImportCodex),
             Action::McpSetup(service) => Some(TuiCommand::McpSetup(service)),
+            Action::ChangeDirectory(path) => Some(TuiCommand::ChangeDirectory(path)),
+            Action::ReloadResources => Some(TuiCommand::ReloadResources),
+            Action::OpenGit => Some(TuiCommand::OpenGit),
             Action::Approval {
                 request_id,
                 decision,

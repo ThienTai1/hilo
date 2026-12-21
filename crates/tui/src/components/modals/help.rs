@@ -24,13 +24,21 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "/mcp",
-                "open MCP tool list; Enter/Space enables or disables a tool",
+                "open shared Skills/MCP picker; Enter toggles MCP tools",
+            ),
+            (
+                "/skills [name] [request]",
+                "open the Skills picker, or run a discovered skill directly",
             ),
             (
                 "/mcp setup <service>",
                 "show setup notes for an MCP service",
             ),
             ("/mcp import-codex", "import MCP entries from Codex config"),
+            (
+                "/cd [path]",
+                "switch project directory and start or restore its session",
+            ),
             (
                 "/subagent [@server] <prompt>",
                 "run an isolated subagent turn manually",
@@ -43,7 +51,19 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "summarize active context into a note",
             ),
             ("/copy [entry-number]", "copy the latest reply or an entry"),
+            (
+                "/diff [entry-number]",
+                "open a tool diff in a scrollable view",
+            ),
+            (
+                "/git",
+                "show dirty state, changed/agent-edited files, and git diff (UI only)",
+            ),
             ("/clear", "clear visible transcript (history stays on disk)"),
+            (
+                "/reload",
+                "rescan instruction files (AGENTS.md) and skills from disk",
+            ),
         ],
     ),
     (
@@ -79,6 +99,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+C", "interrupt a turn; quit when idle"),
             ("Ctrl+L", "refresh the screen"),
             ("Ctrl+Y", "copy latest reply or focused entry"),
+            (
+                "Drag transcript",
+                "select one or more messages; Ctrl+Y copies them",
+            ),
             ("d / Delete", "delete the selected session in the picker"),
             ("Esc", "close modal, clear input, or interrupt"),
         ],
@@ -93,7 +117,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Diffs",
-                "edit/write cards auto-expand; approval shows the preview diff",
+                "edit/write cards auto-expand; press d while focused or use /diff",
             ),
         ],
     ),

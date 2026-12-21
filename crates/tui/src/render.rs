@@ -63,7 +63,11 @@ pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLa
         };
     components::composer::composer(f, chunks[2], s);
     components::status_bar::footer(f, chunks[3], s);
-    if let Some(q) = &s.question {
+    if s.git_modal.is_some() {
+        components::modals::git(f, area, s);
+    } else if s.diff_entry.is_some() {
+        components::modals::diff(f, area, s);
+    } else if let Some(q) = &s.question {
         components::modals::question(f, area, q);
     } else if let Some(p) = &s.pending {
         components::modals::approval(f, area, p);

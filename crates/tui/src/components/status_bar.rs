@@ -34,7 +34,19 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
         status.push_str(&super::super::state::format_duration(started.elapsed()));
     }
     let hint_width = (hint.chars().count() as u16).min(a.width);
-    let columns = Layout::horizontal([Constraint::Min(0), Constraint::Length(hint_width)]).split(a);
+    let git = git_indicator(s);
+    let git_width = git
+        .as_ref()
+        .map(|label| {
+            (label.chars().count() as u16 + 1).min(a.width.saturating_sub(hint_width) / 2 + 4)
+        })
+        .unwrap_or(0);
+    let columns = Layout::horizontal([
+        Constraint::Min(0),
+        Constraint::Length(git_width),
+        Constraint::Length(hint_width),
+    ])
+    .split(a);
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(format!(" {marker} "), marker_style),
@@ -42,14 +54,39 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
         ])),
         columns[0],
     );
+    if let Some(label) = git {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("{label} "),
+                Style::default().fg(theme::warning()),
+            )))
+            .alignment(Alignment::Right),
+            columns[1],
+        );
+    }
     f.render_widget(
         Paragraph::new(Line::from(Span::styled(
             format!("{hint} "),
             Style::default().fg(theme::muted()),
         )))
         .alignment(Alignment::Right),
-        columns[1],
+        columns[2],
     )
+}
+
+/// Present repository dirtiness and the count of agent-edited files in the
+/// footer. Purely visual: never sent to the model.
+pub(crate) fn git_indicator(s: &TuiState) -> Option<String> {
+    let status = s.git_status.as_ref()?;
+    if !status.dirty {
+        return None;
+    }
+    let mut label = format!("git dirty · {} file(s)", status.files.len());
+    if !s.agent_files.is_empty() {
+        label.push_str(&format!(" · agent {}", s.agent_files.len()));
+    }
+    label.push_str(" · /git");
+    Some(label)
 }
 
 fn footer_hint(s: &TuiState) -> &'static str {
@@ -112,5 +149,54 @@ fn footer_status_style(status: &str) -> Style {
         Style::default().fg(theme::error())
     } else {
         Style::default().fg(theme::body())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hilo_core::project::git::{GitFileChange, GitStatus};
+    use hilo_core::session::{Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    #[test]
+    fn git_indicator_shows_dirty_state_and_agent_file_count() {
+        let mut s = state();
+        assert!(git_indicator(&s).is_none());
+
+        s.git_status = Some(GitStatus {
+            dirty: true,
+            files: vec![
+                GitFileChange {
+                    status: " M".into(),
+                    path: "src/lib.rs".into(),
+                    original_path: None,
+                },
+                GitFileChange {
+                    status: "??".into(),
+                    path: "new.txt".into(),
+                    original_path: None,
+                },
+            ],
+        });
+        let label = git_indicator(&s).unwrap();
+        assert!(label.contains("git dirty"));
+        assert!(label.contains("2 file(s)"));
+        assert!(label.contains("/git"));
+
+        s.agent_files = vec!["src/lib.rs".into()];
+        let label = git_indicator(&s).unwrap();
+        assert!(label.contains("agent 1"));
+
+        s.git_status = Some(GitStatus::default());
+        assert!(git_indicator(&s).is_none());
     }
 }

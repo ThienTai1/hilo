@@ -1,4 +1,8 @@
-use std::time::{Duration, Instant};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use super::channel::{ApprovalInfo, UiEvent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -32,6 +36,10 @@ pub struct TranscriptEntry {
     pub expanded: bool,
     pub ui_detail: Option<String>,
     pub tool_call_id: Option<String>,
+    pub tool_pending_approval: bool,
+    pub tool_cancelled: bool,
+    pub tool_started_at: Option<Instant>,
+    pub tool_elapsed: Option<Duration>,
 }
 impl TranscriptEntry {
     pub(crate) fn new(s: Speaker, t: impl Into<String>) -> Self {
@@ -43,6 +51,10 @@ impl TranscriptEntry {
             expanded: false,
             ui_detail: None,
             tool_call_id: None,
+            tool_pending_approval: false,
+            tool_cancelled: false,
+            tool_started_at: None,
+            tool_elapsed: None,
         }
     }
 }
@@ -258,6 +270,9 @@ pub enum Action {
     },
     McpImportCodex,
     McpSetup(String),
+    ChangeDirectory(Option<String>),
+    ReloadResources,
+    OpenGit,
 }
 
 #[derive(Debug, Clone)]
@@ -598,6 +613,47 @@ impl SettingsState {
     }
 }
 
+/// Snapshot shown by the `/git` modal. Built from read-only Git probes and
+/// presentation-only tool diffs; it is never sent to the model.
+#[derive(Debug, Clone, Default)]
+pub struct GitModal {
+    pub status: Option<hilo_core::project::git::GitStatus>,
+    pub diff: String,
+    pub agent_files: Vec<String>,
+    pub scroll: usize,
+}
+
+impl GitModal {
+    pub fn plain_text(&self) -> String {
+        let mut text = String::new();
+        match &self.status {
+            None => text.push_str("Not a git repository (or git is unavailable)."),
+            Some(status) if !status.dirty => text.push_str("Working tree clean."),
+            Some(status) => {
+                text.push_str(&format!("Git status: {}\n", status.summary()));
+                if !self.agent_files.is_empty() {
+                    text.push_str("Agent-edited files this session:\n");
+                    for path in &self.agent_files {
+                        text.push_str(&format!("  {path}\n"));
+                    }
+                }
+                text.push_str("Changed files:\n");
+                for file in &status.files {
+                    text.push_str(&format!("  {}  {}\n", file.status, file.path));
+                    if let Some(original) = &file.original_path {
+                        text.push_str(&format!("       (from {original})\n"));
+                    }
+                }
+            }
+        }
+        if !self.diff.trim().is_empty() {
+            text.push_str("\nDiff:\n");
+            text.push_str(&self.diff);
+        }
+        text
+    }
+}
+
 pub struct TuiState {
     pub entries: Vec<TranscriptEntry>,
     pub streaming: String,
@@ -626,6 +682,8 @@ pub struct TuiState {
     pub mcp_open: bool,
     pub mcp_items: Vec<hilo_core::mcp::McpToolSummary>,
     pub mcp_selected: usize,
+    pub resource_skills_tab: bool,
+    pub resource_filter: String,
     pub help_scroll: usize,
     pub settings: SettingsState,
     pub endpoints: Vec<hilo_core::app::EndpointSummary>,
@@ -637,6 +695,17 @@ pub struct TuiState {
     pub model_picker_selected: usize,
     pub project_branch: Option<String>,
     pub context_files: Vec<String>,
+    pub skill_commands: Vec<(String, String)>,
+    pub selected_entries: Option<(usize, usize)>,
+    pub mouse_selection_anchor: Option<usize>,
+    pub mouse_selection_moved: bool,
+    pub diff_entry: Option<usize>,
+    pub diff_scroll: usize,
+    /// Latest working-tree summary, refreshed after edits and turns.
+    pub git_status: Option<hilo_core::project::git::GitStatus>,
+    /// Files the agent edited this session, derived from presentation diffs.
+    pub agent_files: Vec<String>,
+    pub git_modal: Option<GitModal>,
     pub models: Vec<String>,
     pub models_loading: bool,
     pub models_error: Option<String>,
@@ -700,6 +769,8 @@ impl TuiState {
             mcp_open: false,
             mcp_items: Vec::new(),
             mcp_selected: 0,
+            resource_skills_tab: false,
+            resource_filter: String::new(),
             help_scroll: 0,
             settings: SettingsState::new(EditableSettings::default()),
             endpoints: Vec::new(),
@@ -711,6 +782,15 @@ impl TuiState {
             model_picker_selected: 0,
             project_branch: None,
             context_files: Vec::new(),
+            skill_commands: Vec::new(),
+            selected_entries: None,
+            mouse_selection_anchor: None,
+            mouse_selection_moved: false,
+            diff_entry: None,
+            diff_scroll: 0,
+            git_status: None,
+            agent_files: Vec::new(),
+            git_modal: None,
             models: Vec::new(),
             models_loading: false,
             models_error: None,
@@ -783,6 +863,21 @@ impl TuiState {
     pub fn configure_context(&mut self, branch: Option<String>, files: Vec<String>) {
         self.project_branch = branch;
         self.context_files = files;
+    }
+
+    /// Replace the discovered instruction-file and skill lists after a
+    /// `/reload`. Unsaved composer input and open pickers keep their state.
+    pub fn apply_resources(&mut self, resources: &hilo_core::resources::ProjectResources) {
+        self.context_files = resources
+            .sources
+            .iter()
+            .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
+            .collect();
+        self.skill_commands = resources
+            .skills
+            .iter()
+            .map(|skill| (skill.name.clone(), skill.description.clone()))
+            .collect();
     }
     /// Populate and open the session picker from a fresh session listing.
     pub fn open_session_picker(&mut self, sessions: Vec<SessionMeta>) {
@@ -964,6 +1059,7 @@ impl TuiState {
             || self.session_picker_open
             || self.fork_picker_open
             || self.help_open
+            || self.git_modal.is_some()
         {
             return Vec::new();
         }
@@ -1023,6 +1119,24 @@ impl TuiState {
                 })
                 .collect();
         }
+        if let Some(typed_path) = rest.strip_prefix("cd ") {
+            return self.directory_suggestions(typed_path);
+        }
+        if let Some(prefix) = rest.strip_prefix("skills ") {
+            if prefix.contains(char::is_whitespace) {
+                return Vec::new();
+            }
+            return self
+                .skill_commands
+                .iter()
+                .filter(|(name, _)| name.starts_with(prefix))
+                .map(|(name, description)| Suggestion {
+                    label: format!("/skills {name}"),
+                    completion: format!("/skills {name} "),
+                    detail: description.clone(),
+                })
+                .collect();
+        }
         if rest.contains(char::is_whitespace) {
             return Vec::new();
         }
@@ -1035,6 +1149,15 @@ impl TuiState {
             ),
             ("/server", "add or remove Ollama server IPs"),
             ("/mcp", "list and enable or disable MCP tools"),
+            (
+                "/skills",
+                "open the skills picker; run with /skills <name> <request>",
+            ),
+            ("/reload", "rescan instruction files and skills"),
+            (
+                "/cd",
+                "switch project directory; type a path to browse subfolders",
+            ),
             ("/login", "log in to a provider"),
             ("/logout", "remove a stored credential"),
             ("/settings", "edit settings"),
@@ -1046,6 +1169,8 @@ impl TuiState {
             ("/import", "import a session archive"),
             ("/fork", "fork the current session"),
             ("/compact", "summarize active context"),
+            ("/diff", "open the latest tool diff"),
+            ("/git", "show git status and diff (UI only)"),
             ("/copy", "copy latest reply to clipboard"),
             ("/clear", "clear transcript"),
             ("/reasoning", "toggle reasoning"),
@@ -1059,6 +1184,72 @@ impl TuiState {
             detail: detail.into(),
         })
         .collect()
+    }
+
+    fn directory_suggestions(&self, typed: &str) -> Vec<Suggestion> {
+        let typed = typed.trim();
+        let typed = typed.strip_prefix('"').unwrap_or(typed);
+        let typed = typed.strip_suffix('"').unwrap_or(typed);
+        let typed = typed.strip_prefix('\'').unwrap_or(typed);
+        let typed = typed.strip_suffix('\'').unwrap_or(typed);
+        let (parent, prefix) = if typed == "~" {
+            ("~/", "")
+        } else {
+            match typed.rfind('/') {
+                Some(index) => (&typed[..=index], &typed[index + 1..]),
+                None => ("", typed),
+            }
+        };
+
+        let parent_path = if parent == "~" || parent.starts_with("~/") {
+            let Some(home) = dirs::home_dir() else {
+                return Vec::new();
+            };
+            if parent == "~" {
+                home
+            } else {
+                home.join(parent.trim_start_matches("~/"))
+            }
+        } else if Path::new(parent).is_absolute() {
+            PathBuf::from(parent)
+        } else {
+            Path::new(&self.project).join(parent)
+        };
+
+        let Ok(entries) = fs::read_dir(parent_path) else {
+            return Vec::new();
+        };
+        let mut names = entries
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                if !name.starts_with(prefix)
+                    || (name.starts_with('.') && !prefix.starts_with('.'))
+                    || !entry.path().is_dir()
+                {
+                    return None;
+                }
+                Some(name)
+            })
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+
+        names
+            .into_iter()
+            .map(|name| {
+                let path = format!("{parent}{name}/");
+                let argument = if path.chars().any(char::is_whitespace) {
+                    format!("\"{path}\"")
+                } else {
+                    path.clone()
+                };
+                Suggestion {
+                    label: format!("{name}/"),
+                    completion: format!("/cd {argument}"),
+                    detail: "directory".into(),
+                }
+            })
+            .collect()
     }
     /// Latest assistant response: the in-flight stream when present, otherwise
     /// the most recent completed assistant entry.
@@ -1078,6 +1269,13 @@ impl TuiState {
     fn copy_command(&mut self, argument: Option<&str>) -> Action {
         let argument = argument.map(str::trim).filter(|value| !value.is_empty());
         match argument {
+            None if self.selected_entries.is_some() => match self.selected_text() {
+                Some(text) => Action::Copy(text),
+                None => {
+                    self.status = "selected transcript entries have no text".into();
+                    Action::None
+                }
+            },
             None | Some("last") => match self.latest_assistant_text() {
                 Some(text) => Action::Copy(text),
                 None => {
@@ -1168,7 +1366,57 @@ impl TuiState {
                 "export" => return Action::ExportSession(argument.unwrap_or_default()),
                 "compact" => return Action::Compact(argument),
                 "copy" => return self.copy_command(argument.as_deref()),
+                "skills" => {
+                    if argument.is_none() {
+                        self.resource_skills_tab = true;
+                        self.resource_filter.clear();
+                        self.mcp_selected = 0;
+                        return Action::McpCatalog;
+                    }
+                    // With arguments, submit `/skills <name> [request]` so the
+                    // core expands the discovered skill for this turn.
+                }
+                "git" => {
+                    if argument.is_some() {
+                        self.status = "usage: /git".into();
+                        return Action::None;
+                    }
+                    return Action::OpenGit;
+                }
+                "diff" => {
+                    let entry = if let Some(raw) = argument.as_deref() {
+                        match raw.parse::<usize>() {
+                            Ok(number) if number > 0 => number - 1,
+                            _ => {
+                                self.status = "usage: /diff [entry-number]".into();
+                                return Action::None;
+                            }
+                        }
+                    } else if let Some(index) = self
+                        .entries
+                        .iter()
+                        .rposition(|entry| entry.ui_detail.is_some())
+                    {
+                        index
+                    } else {
+                        self.status = "no diff available in this transcript".into();
+                        return Action::None;
+                    };
+                    if self
+                        .entries
+                        .get(entry)
+                        .is_some_and(|item| item.ui_detail.is_some())
+                    {
+                        self.diff_entry = Some(entry);
+                        self.diff_scroll = 0;
+                    } else {
+                        self.status = format!("entry {} has no diff", entry + 1);
+                    }
+                    return Action::None;
+                }
                 "mcp" => {
+                    self.resource_skills_tab = false;
+                    self.resource_filter.clear();
                     let Some(argument) = argument else {
                         return Action::McpCatalog;
                     };
@@ -1192,6 +1440,14 @@ impl TuiState {
                         enabled: verb == "on",
                     };
                 }
+                "reload" => {
+                    if argument.is_some() {
+                        self.status = "usage: /reload".into();
+                        return Action::None;
+                    }
+                    return Action::ReloadResources;
+                }
+                "cd" => return Action::ChangeDirectory(argument),
                 "fork" => {
                     let Some(raw) = argument else {
                         return Action::OpenForkPicker;
@@ -1412,14 +1668,22 @@ impl TuiState {
             UiEvent::McpCatalog(result) => match result {
                 Ok(items) if items.is_empty() => {
                     self.mcp_items.clear();
-                    self.mcp_open = false;
-                    self.status = "no MCP tools found; configure servers in Hilo TOML".into();
+                    if self.resource_skills_tab && !self.skill_commands.is_empty() {
+                        self.mcp_open = true;
+                        self.status = "no MCP tools found; Skills tab is available".into();
+                    } else {
+                        self.mcp_open = false;
+                        self.status = "no MCP tools found; configure servers in Hilo TOML".into();
+                    }
                 }
                 Ok(items) => {
                     self.mcp_items = items;
-                    self.mcp_selected = self
-                        .mcp_selected
-                        .min(self.mcp_items.len().saturating_sub(1));
+                    let count = if self.resource_skills_tab {
+                        self.resource_skill_indices().len()
+                    } else {
+                        self.resource_mcp_indices().len()
+                    };
+                    self.mcp_selected = self.mcp_selected.min(count.saturating_sub(1));
                     self.mcp_open = true;
                     self.status = format!(
                         "{} MCP tools · Enter/Space toggles · Esc closes",
@@ -1436,7 +1700,7 @@ impl TuiState {
                 }
                 self.turn_usage.accumulate(&usage);
             }
-            UiEvent::ToolPending { id, name, args } => self.start_tool(&id, &name, &args),
+            UiEvent::ToolPending { id, name, args } => self.pending_tool(&id, &name, &args),
             UiEvent::ToolStart { id, name, args } => self.start_tool(&id, &name, &args),
             UiEvent::ToolResult {
                 id,
@@ -1447,7 +1711,15 @@ impl TuiState {
                 ..
             } => self.finish_tool(&id, &name, is_error, &preview, ui_detail),
             UiEvent::ToolCancelled { id, name } => {
-                self.finish_tool(&id, &name, true, "cancelled", None)
+                self.finish_tool(&id, &name, true, "cancelled", None);
+                if let Some(entry) = self
+                    .entries
+                    .iter_mut()
+                    .rev()
+                    .find(|entry| entry.tool_call_id.as_deref() == Some(&id))
+                {
+                    entry.tool_cancelled = true;
+                }
             }
             UiEvent::Approval { info, respond } => {
                 self.pending = Some(PendingApproval { info, respond })
@@ -1514,14 +1786,50 @@ impl TuiState {
             .find(|entry| entry.tool_call_id.as_deref() == Some(id))
         {
             entry.tool_running = true;
+            entry.tool_pending_approval = false;
+            entry.tool_started_at = Some(Instant::now());
             return;
         }
         let mut e = TranscriptEntry::new(Speaker::Tool, format!("{n}  {a}"));
         e.tool_running = true;
+        e.tool_started_at = Some(Instant::now());
         e.tool_call_id = Some(id.to_string());
         self.entries.push(e);
         self.follow_output();
     }
+    pub fn pending_tool(&mut self, id: &str, n: &str, a: &str) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.tool_call_id.as_deref() == Some(id))
+        {
+            entry.tool_pending_approval = true;
+            return;
+        }
+        let mut entry = TranscriptEntry::new(Speaker::Tool, format!("{n}  {a}"));
+        entry.tool_pending_approval = true;
+        entry.tool_call_id = Some(id.to_string());
+        self.entries.push(entry);
+        self.follow_output();
+    }
+    /// Track files edited by `write`/`edit` tool diffs for presentation only.
+    /// Bash changes are discovered through the Git status snapshot instead.
+    pub fn record_agent_files(&mut self, detail: &str) {
+        for line in detail.lines() {
+            let Some(path) = line
+                .strip_prefix("+++ b/")
+                .or_else(|| line.strip_prefix("--- a/"))
+            else {
+                continue;
+            };
+            let path = path.trim_start_matches("./");
+            if !path.is_empty() && !self.agent_files.iter().any(|known| known == path) {
+                self.agent_files.push(path.to_string());
+            }
+        }
+    }
+
     pub fn finish_tool(
         &mut self,
         id: &str,
@@ -1530,6 +1838,9 @@ impl TuiState {
         p: &str,
         ui_detail: Option<String>,
     ) {
+        if !err && let Some(detail) = ui_detail.as_deref() {
+            self.record_agent_files(detail);
+        }
         let has_detail = ui_detail.is_some();
         if let Some(e) = self
             .entries
@@ -1538,6 +1849,8 @@ impl TuiState {
             .find(|e| e.tool_call_id.as_deref() == Some(id))
         {
             e.tool_running = false;
+            e.tool_pending_approval = false;
+            e.tool_elapsed = e.tool_started_at.take().map(|started| started.elapsed());
             e.tool_error = err;
             e.ui_detail = ui_detail;
             if has_detail {
@@ -1633,6 +1946,66 @@ impl TuiState {
         }
     }
 
+    pub fn selected_text(&self) -> Option<String> {
+        let (start, end) = self.selected_entries?;
+        let text = self
+            .entries
+            .get(start..=end)?
+            .iter()
+            .filter(|entry| !entry.text.trim().is_empty())
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        (!text.is_empty()).then_some(text)
+    }
+
+    pub fn is_entry_selected(&self, index: usize) -> bool {
+        self.selected_entries
+            .is_some_and(|(start, end)| (start..=end).contains(&index))
+    }
+
+    pub fn transcript_mouse_active(&self) -> bool {
+        self.diff_entry.is_none()
+            && self.git_modal.is_none()
+            && self.pending.is_none()
+            && self.question.is_none()
+            && self.auth_prompt.is_none()
+            && self.rename.is_none()
+            && !self.mcp_open
+            && !self.help_open
+            && !self.session_picker_open
+            && !self.model_picker_open
+            && !self.fork_picker_open
+            && !self.settings.open
+    }
+
+    fn resource_skill_indices(&self) -> Vec<usize> {
+        self.skill_commands
+            .iter()
+            .enumerate()
+            .filter(|(_, (name, description))| {
+                let filter = self.resource_filter.to_lowercase();
+                name.to_lowercase().contains(&filter)
+                    || description.to_lowercase().contains(&filter)
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn resource_mcp_indices(&self) -> Vec<usize> {
+        self.mcp_items
+            .iter()
+            .enumerate()
+            .filter(|(_, tool)| {
+                let filter = self.resource_filter.to_lowercase();
+                tool.qualified_name.to_lowercase().contains(&filter)
+                    || tool.server.to_lowercase().contains(&filter)
+                    || tool.description.to_lowercase().contains(&filter)
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     pub fn take_approval(&mut self, id: &str) -> Option<PendingApproval> {
         if self
             .pending
@@ -1664,6 +2037,75 @@ impl TuiState {
         if self.question.is_some() {
             return self.question_key(k);
         }
+        if self.git_modal.is_some() {
+            return match k.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.git_modal = None;
+                    Action::None
+                }
+                KeyCode::Up => {
+                    if let Some(modal) = &mut self.git_modal {
+                        modal.scroll = modal.scroll.saturating_sub(1);
+                    }
+                    Action::None
+                }
+                KeyCode::Down => {
+                    if let Some(modal) = &mut self.git_modal {
+                        modal.scroll = modal.scroll.saturating_add(1);
+                    }
+                    Action::None
+                }
+                KeyCode::PageUp => {
+                    if let Some(modal) = &mut self.git_modal {
+                        modal.scroll = modal.scroll.saturating_sub(10);
+                    }
+                    Action::None
+                }
+                KeyCode::PageDown => {
+                    if let Some(modal) = &mut self.git_modal {
+                        modal.scroll = modal.scroll.saturating_add(10);
+                    }
+                    Action::None
+                }
+                KeyCode::Char('y') if k.modifiers.contains(KeyModifiers::CONTROL) => self
+                    .git_modal
+                    .as_ref()
+                    .map(|modal| Action::Copy(modal.plain_text()))
+                    .unwrap_or(Action::None),
+                _ => Action::None,
+            };
+        }
+        if let Some(index) = self.diff_entry {
+            return match k.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.diff_entry = None;
+                    Action::None
+                }
+                KeyCode::Up => {
+                    self.diff_scroll = self.diff_scroll.saturating_sub(1);
+                    Action::None
+                }
+                KeyCode::Down => {
+                    self.diff_scroll = self.diff_scroll.saturating_add(1);
+                    Action::None
+                }
+                KeyCode::PageUp => {
+                    self.diff_scroll = self.diff_scroll.saturating_sub(10);
+                    Action::None
+                }
+                KeyCode::PageDown => {
+                    self.diff_scroll = self.diff_scroll.saturating_add(10);
+                    Action::None
+                }
+                KeyCode::Char('y') if k.modifiers.contains(KeyModifiers::CONTROL) => self
+                    .entries
+                    .get(index)
+                    .and_then(|entry| entry.ui_detail.clone())
+                    .map(Action::Copy)
+                    .unwrap_or(Action::None),
+                _ => Action::None,
+            };
+        }
         if self.auth_prompt.is_some() {
             return self.auth_prompt_key(k);
         }
@@ -1672,8 +2114,14 @@ impl TuiState {
         }
         if self.mcp_open {
             return match k.code {
-                KeyCode::Esc | KeyCode::Char('q') => {
+                KeyCode::Esc => {
                     self.mcp_open = false;
+                    Action::None
+                }
+                KeyCode::Tab | KeyCode::Left | KeyCode::Right => {
+                    self.resource_skills_tab = !self.resource_skills_tab;
+                    self.resource_filter.clear();
+                    self.mcp_selected = 0;
                     Action::None
                 }
                 KeyCode::Up => {
@@ -1681,20 +2129,51 @@ impl TuiState {
                     Action::None
                 }
                 KeyCode::Down => {
+                    let count = if self.resource_skills_tab {
+                        self.resource_skill_indices().len()
+                    } else {
+                        self.resource_mcp_indices().len()
+                    };
                     self.mcp_selected = self
                         .mcp_selected
                         .saturating_add(1)
-                        .min(self.mcp_items.len().saturating_sub(1));
+                        .min(count.saturating_sub(1));
                     Action::None
                 }
-                KeyCode::Enter | KeyCode::Char(' ') => self
-                    .mcp_items
+                KeyCode::Backspace => {
+                    self.resource_filter.pop();
+                    self.mcp_selected = 0;
+                    Action::None
+                }
+                KeyCode::Enter if self.resource_skills_tab => {
+                    if let Some(index) = self.resource_skill_indices().get(self.mcp_selected)
+                        && let Some((name, _)) = self.skill_commands.get(*index)
+                    {
+                        self.input = format!("/skills {name} ");
+                        self.cursor = self.input.chars().count();
+                        self.mcp_open = false;
+                        self.palette_dismissed = false;
+                    }
+                    Action::None
+                }
+                KeyCode::Enter | KeyCode::Char(' ') if !self.resource_skills_tab => self
+                    .resource_mcp_indices()
                     .get(self.mcp_selected)
+                    .and_then(|index| self.mcp_items.get(*index))
                     .map(|tool| Action::McpToggle {
                         name: tool.qualified_name.clone(),
                         enabled: !tool.enabled,
                     })
                     .unwrap_or(Action::None),
+                KeyCode::Char(character)
+                    if !k
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    self.resource_filter.push(character);
+                    self.mcp_selected = 0;
+                    Action::None
+                }
                 _ => Action::None,
             };
         }
@@ -1856,6 +2335,9 @@ impl TuiState {
                     KeyCode::Char('y') | KeyCode::Char('Y')
                         if k.modifiers.contains(KeyModifiers::CONTROL) =>
                     {
+                        if let Some(text) = self.selected_text() {
+                            return Action::Copy(text);
+                        }
                         let text = self.entries[self.focused_entry].text.clone();
                         if text.trim().is_empty() {
                             self.status = "selected entry has no text".into();
@@ -1869,6 +2351,14 @@ impl TuiState {
                     KeyCode::Enter | KeyCode::Char(' ') => {
                         self.entries[self.focused_entry].expanded =
                             !self.entries[self.focused_entry].expanded
+                    }
+                    KeyCode::Char('d') | KeyCode::Char('D') => {
+                        if self.entries[self.focused_entry].ui_detail.is_some() {
+                            self.diff_entry = Some(self.focused_entry);
+                            self.diff_scroll = 0;
+                        } else {
+                            self.status = "focused tool has no diff".into();
+                        }
                     }
                     KeyCode::Esc => self.transcript_focus = false,
                     _ => self.transcript_focus = false,
@@ -2668,6 +3158,154 @@ mod model_picker_tests {
         assert_eq!(state.settings.values.theme, hilo_core::config::Theme::Light);
         press(&mut state, KeyCode::Left);
         assert_eq!(state.settings.values.theme, hilo_core::config::Theme::Dark);
+    }
+
+    #[test]
+    fn reload_command_requests_a_resource_rescan_without_arguments() {
+        let mut state = state();
+        state.status.clear();
+        state.input = "/reload".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::ReloadResources
+        ));
+        assert!(state.status.is_empty());
+
+        state.input = "/reload extra".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert_eq!(state.status, "usage: /reload");
+    }
+
+    #[test]
+    fn skills_command_opens_picker_or_runs_a_named_skill() {
+        let mut state = state();
+        state.skill_commands = vec![
+            ("rust-review".into(), "Review Rust changes.".into()),
+            ("rust-test".into(), "Write tests.".into()),
+        ];
+        state.input = "/skills".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::McpCatalog
+        ));
+        assert!(state.resource_skills_tab);
+
+        state.input = "/skills rust-review inspect this".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::Submit(prompt) if prompt == "/skills rust-review inspect this"
+        ));
+
+        state.input = "/skills ru".into();
+        let suggestions = state.suggestions();
+        assert_eq!(suggestions.len(), 2);
+        assert_eq!(suggestions[0].label, "/skills rust-review");
+        assert_eq!(suggestions[0].completion, "/skills rust-review ");
+    }
+
+    #[test]
+    fn skills_picker_inserts_the_skills_command() {
+        let mut state = state();
+        state.skill_commands = vec![("rust-review".into(), "Review Rust changes.".into())];
+        state.input = "/skills".into();
+        press(&mut state, KeyCode::Enter);
+        state.apply_event(UiEvent::McpCatalog(Ok(Vec::new())));
+        assert!(state.mcp_open);
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.input, "/skills rust-review ");
+        assert!(!state.mcp_open);
+    }
+
+    #[test]
+    fn git_command_opens_the_git_modal_only_without_arguments() {
+        let mut state = state();
+        state.input = "/git".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::OpenGit));
+
+        state.input = "/git status".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert_eq!(state.status, "usage: /git");
+    }
+
+    #[test]
+    fn tool_results_record_agent_edited_files_for_the_ui_only() {
+        let mut state = state();
+        state.apply_event(UiEvent::ToolStart {
+            id: "call-1".into(),
+            name: "edit".into(),
+            args: "{}".into(),
+        });
+        state.apply_event(UiEvent::ToolResult {
+            id: "call-1".into(),
+            name: "edit".into(),
+            is_error: false,
+            preview: "ok".into(),
+            ui_detail: Some("--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+new\n".into()),
+        });
+        state.apply_event(UiEvent::ToolResult {
+            id: "call-2".into(),
+            name: "write".into(),
+            is_error: false,
+            preview: "ok".into(),
+            ui_detail: Some("--- /dev/null\n+++ b/tests/new.rs\n@@ -0,0 +1 @@\n+new\n".into()),
+        });
+        assert_eq!(state.agent_files, vec!["src/a.rs", "tests/new.rs"]);
+
+        state.record_agent_files("--- a/src/a.rs\n+++ b/src/a.rs\n");
+        assert_eq!(state.agent_files.len(), 2);
+    }
+
+    #[test]
+    fn git_modal_scrolls_closes_and_copies_status_and_diff() {
+        let mut state = state();
+        state.git_modal = Some(GitModal {
+            status: Some(hilo_core::project::git::GitStatus {
+                dirty: true,
+                files: vec![hilo_core::project::git::GitFileChange {
+                    status: " M".into(),
+                    path: "src/a.rs".into(),
+                    original_path: None,
+                }],
+            }),
+            diff: "--- a/src/a.rs\n+++ b/src/a.rs\n@@\n+x\n".into(),
+            agent_files: vec!["src/a.rs".into()],
+            scroll: 0,
+        });
+        press(&mut state, KeyCode::Down);
+        assert_eq!(state.git_modal.as_ref().unwrap().scroll, 1);
+        press(&mut state, KeyCode::PageUp);
+        assert_eq!(state.git_modal.as_ref().unwrap().scroll, 0);
+        let copied = state.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+        assert!(matches!(
+            copied,
+            Action::Copy(text)
+                if text.contains("src/a.rs")
+                    && text.contains("Agent-edited files")
+                    && text.contains("+x")
+        ));
+        press(&mut state, KeyCode::Esc);
+        assert!(state.git_modal.is_none());
+    }
+
+    #[test]
+    fn apply_resources_refreshes_skill_commands_and_context_files() {
+        let mut state = state();
+        let resources = hilo_core::resources::ProjectResources {
+            instructions: Some("Use tabs.".into()),
+            sources: vec![PathBuf::from("/repo/AGENTS.md")],
+            skills: vec![hilo_core::resources::Skill {
+                name: "rust-review".into(),
+                description: "Review Rust changes.".into(),
+                path: PathBuf::from("/repo/.agents/skills/rust-review/SKILL.md"),
+                disable_model_invocation: false,
+            }],
+        };
+        state.apply_resources(&resources);
+        assert_eq!(state.context_files, vec!["AGENTS.md".to_string()]);
+        assert_eq!(
+            state.skill_commands,
+            vec![("rust-review".into(), "Review Rust changes.".into())]
+        );
     }
 
     #[test]

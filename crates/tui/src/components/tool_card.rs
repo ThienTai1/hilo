@@ -10,22 +10,49 @@ const SPINNER: [&str; 4] = ["·", "⠋", "⠙", "⠸"];
 
 pub fn append(lines: &mut Vec<Line<'static>>, entry: &TranscriptEntry, tick: usize, width: usize) {
     let (summary, detail) = entry.text.split_once('\n').unwrap_or((&entry.text, ""));
-    let status = if entry.tool_running {
-        "running"
-    } else if entry.tool_error {
-        "failed"
-    } else {
-        "done"
-    };
-    let background = if entry.tool_error {
-        Color::Rgb(75, 38, 38)
+    let elapsed = entry
+        .tool_elapsed
+        .or_else(|| entry.tool_started_at.map(|started| started.elapsed()));
+    let status = if entry.tool_pending_approval {
+        "needs approval".to_string()
     } else if entry.tool_running {
+        elapsed
+            .map(|duration| format!("running {}", format_duration(duration)))
+            .unwrap_or_else(|| "running".into())
+    } else if entry.tool_cancelled {
+        "cancelled".into()
+    } else if entry.tool_error {
+        format!(
+            "failed{}",
+            elapsed
+                .map(|duration| format!(" · {}", format_duration(duration)))
+                .unwrap_or_default()
+        )
+    } else {
+        let output_lines = detail.lines().count();
+        format!(
+            "done{}{}",
+            elapsed
+                .map(|duration| format!(" · {}", format_duration(duration)))
+                .unwrap_or_default(),
+            if output_lines > 0 {
+                format!(" · {output_lines} lines")
+            } else {
+                String::new()
+            }
+        )
+    };
+    let background = if entry.tool_error || entry.tool_cancelled {
+        Color::Rgb(75, 38, 38)
+    } else if entry.tool_running || entry.tool_pending_approval {
         Color::Rgb(56, 51, 35)
     } else {
         Color::Rgb(38, 65, 45)
     };
-    let color = if entry.tool_error {
+    let color = if entry.tool_error || entry.tool_cancelled {
         theme::error()
+    } else if entry.tool_pending_approval {
+        theme::warning()
     } else {
         theme::muted()
     };
@@ -45,8 +72,10 @@ pub fn append(lines: &mut Vec<Line<'static>>, entry: &TranscriptEntry, tick: usi
         Span::styled(
             format!("  {status}"),
             Style::default()
-                .fg(if entry.tool_error {
+                .fg(if entry.tool_error || entry.tool_cancelled {
                     theme::error()
+                } else if entry.tool_pending_approval {
+                    theme::warning()
                 } else {
                     theme::muted()
                 })
@@ -90,6 +119,20 @@ pub fn append(lines: &mut Vec<Line<'static>>, entry: &TranscriptEntry, tick: usi
         }
     }
     debug_assert_eq!(entry.speaker, Speaker::Tool);
+}
+
+fn format_duration(duration: std::time::Duration) -> String {
+    if duration.as_secs_f64() < 1.0 {
+        format!("{}ms", duration.as_millis())
+    } else if duration.as_secs() < 60 {
+        format!("{:.1}s", duration.as_secs_f64())
+    } else {
+        format!(
+            "{}m {:02}s",
+            duration.as_secs() / 60,
+            duration.as_secs() % 60
+        )
+    }
 }
 
 fn summarize_tool(text: &str) -> String {

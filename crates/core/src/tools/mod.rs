@@ -3,6 +3,7 @@ pub mod bash;
 pub mod edit;
 pub mod read;
 pub mod registry;
+pub mod skill;
 pub mod subagent;
 pub mod types;
 pub mod util;

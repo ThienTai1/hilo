@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod git;
+
 /// Read-only project snapshot used by presentation clients. It never mutates
 /// the repository and never runs a shell command.
 #[derive(Debug, Clone, PartialEq, Eq)]

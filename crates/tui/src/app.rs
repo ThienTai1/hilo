@@ -120,14 +120,9 @@ fn build_state(app: &App, session: &Session) -> TuiState {
     state.configure(app.endpoints(), app.settings(&session.meta.endpoint));
     let project = ProjectInfo::detect(&app.project_dir);
     state.project = project.root.display().to_string();
-    state.configure_context(
-        project.git_branch,
-        app.resources
-            .sources
-            .iter()
-            .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
-            .collect(),
-    );
+    state.configure_context(project.git_branch, Vec::new());
+    state.apply_resources(&app.resources());
+    state.git_status = app.git_status();
     state
 }
 
@@ -159,7 +154,7 @@ async fn run_loop(
 ) -> Result<()> {
     let mut current_session = session;
 
-    let app = Arc::new(app);
+    let mut app = Arc::new(app);
     let mut state = build_state(&app, &current_session);
 
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiEvent>();
@@ -189,12 +184,14 @@ async fn run_loop(
                     UiEvent::Finished { session, result } => {
                         current_session = *session;
                         state.finish(result);
+                        state.git_status = app.git_status();
                         task = None;
                         cancellation = None;
                     }
                     UiEvent::CompactionFinished { session, result } => {
                         current_session = *session;
                         state.finish_compaction(result);
+                        state.git_status = app.git_status();
                         task = None;
                         cancellation = None;
                     }
@@ -219,24 +216,93 @@ async fn run_loop(
                             });
                         }
                     }
-                    other => state.apply_event(other),
+                    other => {
+                        let refresh_git = matches!(
+                            &other,
+                            UiEvent::ToolResult {
+                                ui_detail: Some(_),
+                                ..
+                            }
+                        );
+                        state.apply_event(other);
+                        if refresh_git {
+                            state.git_status = app.git_status();
+                        }
+                    }
                 }
             }
             Some(event) = event_rx.recv() => {
                 if let CrosstermEvent::Mouse(mouse) = event {
                     match mouse.kind {
-                        crossterm::event::MouseEventKind::ScrollUp => state.scroll_transcript(true, 3),
-                        crossterm::event::MouseEventKind::ScrollDown => state.scroll_transcript(false, 3),
+                        crossterm::event::MouseEventKind::ScrollUp => {
+                            if let Some(modal) = &mut state.git_modal {
+                                modal.scroll = modal.scroll.saturating_sub(3);
+                            } else if state.diff_entry.is_some() {
+                                state.diff_scroll = state.diff_scroll.saturating_sub(3);
+                            } else if state.transcript_mouse_active() {
+                                state.scroll_transcript(true, 3);
+                            }
+                        }
+                        crossterm::event::MouseEventKind::ScrollDown => {
+                            if let Some(modal) = &mut state.git_modal {
+                                modal.scroll = modal.scroll.saturating_add(3);
+                            } else if state.diff_entry.is_some() {
+                                state.diff_scroll = state.diff_scroll.saturating_add(3);
+                            } else if state.transcript_mouse_active() {
+                                state.scroll_transcript(false, 3);
+                            }
+                        }
+                        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                            if state.transcript_mouse_active() =>
+                        {
+                            if let Some(index) = transcript_layout
+                                .as_ref()
+                                .and_then(|layout| layout.entry_at(mouse.column, mouse.row))
+                            {
+                                state.mouse_selection_anchor = Some(index);
+                                state.mouse_selection_moved = false;
+                                state.selected_entries = Some((index, index));
+                            }
+                        }
+                        crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left)
+                            if state.transcript_mouse_active() =>
+                        {
+                            if let (Some(anchor), Some(index)) = (
+                                state.mouse_selection_anchor,
+                                transcript_layout
+                                    .as_ref()
+                                    .and_then(|layout| layout.entry_at(mouse.column, mouse.row)),
+                            ) {
+                                state.mouse_selection_moved = true;
+                                state.selected_entries = Some((anchor.min(index), anchor.max(index)));
+                            }
+                        }
+                        crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
+                            if state.transcript_mouse_active() =>
+                        {
+                            if let Some(anchor) = state.mouse_selection_anchor.take() {
+                                let moved = std::mem::take(&mut state.mouse_selection_moved);
+                                if let Some(index) = transcript_layout
+                                    .as_ref()
+                                    .and_then(|layout| layout.entry_at(mouse.column, mouse.row))
+                                {
+                                    if anchor == index && !moved {
+                                        state.selected_entries = None;
+                                        if let Some(entry) = state.entries.get_mut(index)
+                                            && matches!(entry.speaker, state::Speaker::Reasoning | state::Speaker::Tool)
+                                        {
+                                            entry.expanded = !entry.expanded;
+                                        }
+                                    } else {
+                                        state.selected_entries = Some((anchor.min(index), anchor.max(index)));
+                                        state.status = "transcript selected · Ctrl+Y copies".into();
+                                    }
+                                } else {
+                                    state.selected_entries = None;
+                                }
+                            }
+                        }
                         _ => {}
-                    }
-                    if mouse.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                        && let Some(index) = transcript_layout
-                            .as_ref()
-                            .and_then(|layout| layout.entry_at(mouse.column, mouse.row))
-                        && let Some(entry) = state.entries.get_mut(index)
-                        && matches!(entry.speaker, state::Speaker::Reasoning | state::Speaker::Tool)
-                    {
-                        entry.expanded = !entry.expanded;
                     }
                 }
                 if let CrosstermEvent::Key(key) = event
@@ -250,6 +316,126 @@ async fn run_loop(
                         }
                         Some(TuiCommand::Refresh) => {
                             terminal.clear()?;
+                        }
+                        Some(TuiCommand::ChangeDirectory(path)) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".into();
+                                continue;
+                            }
+                            let Some(raw_path) = path else {
+                                state.status = format!("project directory: {}", app.project_dir.display());
+                                continue;
+                            };
+                            let raw_path = raw_path.trim();
+                            let raw_path = raw_path
+                                .strip_prefix('"')
+                                .and_then(|path| path.strip_suffix('"'))
+                                .or_else(|| {
+                                    raw_path
+                                        .strip_prefix('\'')
+                                        .and_then(|path| path.strip_suffix('\''))
+                                })
+                                .unwrap_or(raw_path);
+                            if raw_path.is_empty() {
+                                state.status = "usage: /cd [path]".into();
+                                continue;
+                            }
+                            let expanded = if raw_path == "~" {
+                                dirs::home_dir().unwrap_or_else(|| PathBuf::from(raw_path))
+                            } else if let Some(rest) = raw_path.strip_prefix("~/") {
+                                dirs::home_dir()
+                                    .map(|home| home.join(rest))
+                                    .unwrap_or_else(|| PathBuf::from(raw_path))
+                            } else {
+                                PathBuf::from(raw_path)
+                            };
+                            let candidate = if expanded.is_absolute() {
+                                expanded
+                            } else {
+                                app.project_dir.join(expanded)
+                            };
+                            let project_dir = match candidate.canonicalize() {
+                                Ok(path) if path.is_dir() => path,
+                                Ok(path) => {
+                                    state.status = format!("not a directory: {}", path.display());
+                                    continue;
+                                }
+                                Err(error) => {
+                                    state.status = format!("cannot open directory '{}': {error}", candidate.display());
+                                    continue;
+                                }
+                            };
+                            let endpoint = current_session.meta.endpoint.clone();
+                            let model = current_session.meta.model.clone();
+                            let tool_mode = app.settings(&endpoint).tool_mode;
+                            let next_app = match App::bootstrap(
+                                Some(project_dir.clone()),
+                                Some(app.config_path().to_path_buf()),
+                                Some(endpoint),
+                            ) {
+                                Ok(next_app) => next_app,
+                                Err(error) => {
+                                    state.status = format!("cannot switch project: {error}");
+                                    continue;
+                                }
+                            };
+                            next_app.set_tool_mode(tool_mode);
+                            let next_session = match next_app.latest_session() {
+                                Ok(Some(session))
+                                    if next_app.endpoint(&session.meta.endpoint).is_some() =>
+                                {
+                                    Ok(session)
+                                }
+                                Ok(_) => {
+                                    let mut session = match next_app.new_session() {
+                                        Ok(session) => session,
+                                        Err(error) => {
+                                            state.status = format!("cannot create project session: {error}");
+                                            continue;
+                                        }
+                                    };
+                                    next_app.select_model(&mut session, &model).map(|()| session)
+                                }
+                                Err(error) => Err(error),
+                            };
+                            match next_session {
+                                Ok(session) => {
+                                    app = Arc::new(next_app);
+                                    current_session = session;
+                                    app.clear_mcp_tools();
+                                    state = build_state(&app, &current_session);
+                                    spawn_context_lookup(&app, &ui_tx, &state);
+                                    state.status = format!("project: {}", project_dir.display());
+                                }
+                                Err(error) => {
+                                    state.status = format!("cannot switch project: {error}");
+                                }
+                            }
+                        }
+                        Some(TuiCommand::ReloadResources) => {
+                            let resources = app.reload_resources();
+                            state.apply_resources(&resources);
+                            state.git_status = app.git_status();
+                            state.status = format!(
+                                "reloaded {} instruction file(s) and {} skill(s)",
+                                resources.sources.len(),
+                                resources.skills.len()
+                            );
+                        }
+                        Some(TuiCommand::OpenGit) => {
+                            let status = app.git_status();
+                            let diff = if status.is_some() {
+                                app.git_diff().unwrap_or_default()
+                            } else {
+                                String::new()
+                            };
+                            state.git_status = status.clone();
+                            state.git_modal = Some(state::GitModal {
+                                status,
+                                diff,
+                                agent_files: state.agent_files.clone(),
+                                scroll: 0,
+                            });
                         }
                         Some(TuiCommand::McpCatalog) => {
                             let app_task = Arc::clone(&app);

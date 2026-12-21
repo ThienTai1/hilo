@@ -313,3 +313,80 @@ async fn tui_settings_can_point_ollama_at_a_remote_ip() {
     );
     server.await.unwrap();
 }
+
+#[test]
+fn reload_resources_rescans_instruction_files_and_skills() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+    let config_path = write_config(dir.path());
+    let app = App::bootstrap(
+        Some(project.clone()),
+        Some(config_path),
+        Some("local".into()),
+    )
+    .unwrap();
+
+    let initial = app.resources();
+    assert!(
+        !initial
+            .instructions
+            .as_deref()
+            .unwrap_or("")
+            .contains("Use tabs.")
+    );
+    assert!(
+        !initial
+            .skills
+            .iter()
+            .any(|skill| skill.name == "reload-demo")
+    );
+
+    fs::write(project.join("AGENTS.md"), "Use tabs.").unwrap();
+    let skill_dir = project.join(".agents/skills/reload-demo");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: reload-demo\ndescription: Reloaded from disk.\n---\n\nDo it.\n",
+    )
+    .unwrap();
+
+    let reloaded = app.reload_resources();
+    assert!(
+        reloaded
+            .instructions
+            .as_deref()
+            .unwrap()
+            .contains("Use tabs.")
+    );
+    assert_eq!(reloaded.sources, vec![project.join("AGENTS.md")]);
+    assert!(reloaded.skills.iter().any(|skill| {
+        skill.name == "reload-demo" && skill.description == "Reloaded from disk."
+    }));
+    assert!(app.resources().instructions.unwrap().contains("Use tabs."));
+
+    fs::write(project.join("AGENTS.md"), "Use spaces now.").unwrap();
+    fs::remove_dir_all(&skill_dir).unwrap();
+    let reloaded = app.reload_resources();
+    assert!(
+        reloaded
+            .instructions
+            .as_deref()
+            .unwrap()
+            .contains("Use spaces now.")
+    );
+    assert!(
+        !reloaded
+            .instructions
+            .as_deref()
+            .unwrap()
+            .contains("Use tabs.")
+    );
+    assert!(
+        !reloaded
+            .skills
+            .iter()
+            .any(|skill| skill.name == "reload-demo")
+    );
+}

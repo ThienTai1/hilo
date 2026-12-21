@@ -82,10 +82,14 @@ fn compose(state: &TuiState, width: u16) -> Composed {
         append_entry(&mut lines, entry, state.tick, width as usize);
         let produced = lines.len() - start;
         owners.extend(std::iter::repeat_n(Some(index), produced));
-        let background = match entry.speaker {
-            Speaker::User => Some(USER_MESSAGE_BACKGROUND),
-            Speaker::Reasoning => Some(REASONING_BACKGROUND),
-            _ => None,
+        let background = if state.is_entry_selected(index) {
+            Some(Color::Rgb(72, 75, 96))
+        } else {
+            match entry.speaker {
+                Speaker::User => Some(USER_MESSAGE_BACKGROUND),
+                Speaker::Reasoning => Some(REASONING_BACKGROUND),
+                _ => None,
+            }
         };
         backgrounds.extend(std::iter::repeat_n(background, produced));
     }

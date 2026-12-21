@@ -634,6 +634,30 @@ async fn interactive(app: &App, session: &mut Session) -> Result<()> {
             continue;
         }
 
+        if line == "/reload" || line.starts_with("/reload ") {
+            if line != "/reload" {
+                eprintln!("usage: /reload");
+                continue;
+            }
+            let resources = app.reload_resources();
+            println!(
+                "reloaded {} instruction file(s) and {} skill(s)",
+                resources.sources.len(),
+                resources.skills.len()
+            );
+            for source in &resources.sources {
+                println!("  instruction: {}", source.display());
+            }
+            for skill in resources
+                .skills
+                .iter()
+                .filter(|skill| !skill.disable_model_invocation)
+            {
+                println!("  skill: {} — {}", skill.name, skill.description);
+            }
+            continue;
+        }
+
         if line == "/compact" || line.starts_with("/compact ") {
             let instructions = line
                 .strip_prefix("/compact")
@@ -731,6 +755,7 @@ fn print_help() {
 Commands:
   Chat
     /help                 show this help
+    /reload               rescan instruction files and skills
     /login [provider]     log in to a provider
     /logout [provider]    remove a stored credential
 

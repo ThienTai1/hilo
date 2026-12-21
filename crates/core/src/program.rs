@@ -87,7 +87,7 @@ mod tests {
         let definition = definition(&registry);
         for name in registry.names() {
             assert!(
-                definition.description.contains(name),
+                definition.description.contains(name.as_str()),
                 "tool '{name}' has no documented script function"
             );
         }
