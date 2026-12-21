@@ -729,6 +729,16 @@ pub struct TuiState {
     pub cancel_tool_armed: bool,
     /// Prompts typed while a turn is running, sent in order when it ends.
     pub prompt_queue: Vec<String>,
+    /// Whether the transcript search prompt is open for typing.
+    pub search_open: bool,
+    /// Active transcript search query; highlights stay after the prompt closes.
+    pub search_query: String,
+    /// Transcript entry indices that match `search_query`, in display order.
+    pub search_matches: Vec<usize>,
+    /// Index into `search_matches` for the currently highlighted match.
+    pub search_match_index: usize,
+    /// Entry to scroll into view on the next render (consumed by transcript).
+    pub scroll_to_entry: Option<usize>,
     /// Input tokens of the most recent model request (assembled context size).
     pub context_tokens: Option<u64>,
     /// Maximum context window for the active endpoint/model, from config or
@@ -800,6 +810,146 @@ impl TuiState {
         Some(prompt)
     }
 
+    /// Whether a transcript search query is currently active.
+    pub fn search_active(&self) -> bool {
+        !self.search_query.trim().is_empty()
+    }
+
+    /// Open the search prompt (Ctrl+F). Clears any previous search.
+    fn open_search(&mut self) {
+        self.search_open = true;
+        self.search_query.clear();
+        self.search_matches.clear();
+        self.search_match_index = 0;
+        self.transcript_focus = false;
+        self.palette_dismissed = true;
+        self.cancel_armed = false;
+        self.cancel_tool_armed = false;
+        self.status = "search transcript".into();
+    }
+
+    fn search_matches_for(&self, query: &str) -> Vec<usize> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.text.to_lowercase().contains(&query))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Recompute live matches while typing in the search prompt.
+    fn update_search_live(&mut self) {
+        self.search_matches = self.search_matches_for(&self.search_query);
+        self.search_match_index = 0;
+        self.scroll_to_entry = self.search_matches.first().copied();
+    }
+
+    /// Commit a query (from `/find` or the search prompt), compute matches,
+    /// and jump to the first hit.
+    fn apply_search(&mut self, query: &str) {
+        self.search_query = query.trim().to_string();
+        self.search_matches = self.search_matches_for(&self.search_query);
+        self.search_match_index = 0;
+        if let Some(&index) = self.search_matches.first() {
+            self.scroll_to_entry = Some(index);
+            self.status = format!(
+                "match 1/{} · n/N next/prev · Esc clear",
+                self.search_matches.len()
+            );
+        } else if self.search_query.is_empty() {
+            self.status = "search cleared".into();
+        } else {
+            self.status = format!("no matches for \"{}\"", self.search_query);
+        }
+    }
+
+    /// Cycle through active search hits, wrapping at either end.
+    fn cycle_search(&mut self, forward: bool) {
+        if self.search_matches.is_empty() {
+            self.status = if self.search_active() {
+                format!("no matches for \"{}\"", self.search_query.trim())
+            } else {
+                "no active search · Ctrl+F or /find <text>".into()
+            };
+            return;
+        }
+        let count = self.search_matches.len();
+        self.search_match_index = if forward {
+            (self.search_match_index + 1) % count
+        } else {
+            (self.search_match_index + count - 1) % count
+        };
+        let entry = self.search_matches[self.search_match_index];
+        self.scroll_to_entry = Some(entry);
+        self.status = format!(
+            "match {}/{} · n/N next/prev · Esc clear",
+            self.search_match_index + 1,
+            count
+        );
+    }
+
+    fn clear_search(&mut self) {
+        self.search_open = false;
+        self.search_query.clear();
+        self.search_matches.clear();
+        self.search_match_index = 0;
+        self.status = "search cleared".into();
+    }
+
+    fn search_key(&mut self, k: KeyEvent) -> Action {
+        if k.modifiers.contains(KeyModifiers::CONTROL)
+            && let Some(action) = crate::tui::keymap::global_action(k, self.running)
+        {
+            return action;
+        }
+        match k.code {
+            KeyCode::Esc => {
+                self.clear_search();
+                Action::None
+            }
+            KeyCode::Enter => {
+                self.search_open = false;
+                let query = self.search_query.clone();
+                self.apply_search(&query);
+                Action::None
+            }
+            KeyCode::Up => {
+                self.cycle_search(false);
+                Action::None
+            }
+            KeyCode::Down | KeyCode::Tab => {
+                self.cycle_search(true);
+                Action::None
+            }
+            KeyCode::Backspace => {
+                self.search_query.pop();
+                self.update_search_live();
+                Action::None
+            }
+            KeyCode::Char('u') | KeyCode::Char('U')
+                if k.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                self.search_query.clear();
+                self.update_search_live();
+                Action::None
+            }
+            KeyCode::Char(character)
+                if !k
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.search_query.push(character);
+                self.update_search_live();
+                Action::None
+            }
+            _ => Action::None,
+        }
+    }
+
     pub fn from_session(s: &Session) -> Self {
         let mut x = Self {
             entries: vec![],
@@ -862,6 +1012,11 @@ impl TuiState {
             cancel_armed: false,
             cancel_tool_armed: false,
             prompt_queue: Vec::new(),
+            search_open: false,
+            search_query: String::new(),
+            search_matches: Vec::new(),
+            search_match_index: 0,
+            scroll_to_entry: None,
             context_tokens: None,
             context_window: None,
             turn_usage: TokenUsage::default(),
@@ -1257,6 +1412,7 @@ impl TuiState {
             ("/diff", "open the latest tool diff"),
             ("/git", "show git status and diff (UI only)"),
             ("/copy", "copy latest reply to clipboard"),
+            ("/find", "search transcript text; n/N cycles matches"),
             ("/clear", "clear transcript"),
             ("/reasoning", "toggle reasoning"),
             ("/quit", "exit Hilo"),
@@ -1418,6 +1574,13 @@ impl TuiState {
                 }
                 "settings" | "config" => {
                     self.settings.open = true;
+                    return Action::None;
+                }
+                "find" => {
+                    match argument {
+                        Some(query) => self.apply_search(&query),
+                        None => self.open_search(),
+                    }
                     return Action::None;
                 }
                 "clear" => {
@@ -2103,7 +2266,8 @@ impl TuiState {
     }
 
     pub fn transcript_mouse_active(&self) -> bool {
-        self.diff_entry.is_none()
+        !self.search_open
+            && self.diff_entry.is_none()
             && self.git_modal.is_none()
             && self.pending.is_none()
             && self.question.is_none()
@@ -2178,6 +2342,9 @@ impl TuiState {
         }
         if self.question.is_some() {
             return self.question_key(k);
+        }
+        if self.search_open {
+            return self.search_key(k);
         }
         if self.git_modal.is_some() {
             return match k.code {
@@ -2457,6 +2624,12 @@ impl TuiState {
                 _ => Action::None,
             };
         }
+        if k.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(k.code, KeyCode::Char('f') | KeyCode::Char('F'))
+        {
+            self.open_search();
+            return Action::None;
+        }
         if self.transcript_focus {
             let rows: Vec<usize> = self
                 .entries
@@ -2528,6 +2701,16 @@ impl TuiState {
                     return Action::None;
                 }
             }
+        }
+        if self.input.is_empty()
+            && self.search_active()
+            && matches!(k.code, KeyCode::Char('n') | KeyCode::Char('N'))
+            && !k
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            self.cycle_search(k.code == KeyCode::Char('n'));
+            return Action::None;
         }
         if self.input.is_empty()
             && matches!(k.code, KeyCode::Up | KeyCode::Down)
@@ -2708,6 +2891,10 @@ impl TuiState {
             }
             KeyCode::PageDown => {
                 self.scroll_transcript(false, 8);
+                Action::None
+            }
+            KeyCode::Esc if self.input.is_empty() && self.search_active() => {
+                self.clear_search();
                 Action::None
             }
             KeyCode::Esc => {
@@ -4304,5 +4491,146 @@ mod retry_tests {
             .unwrap();
         press(&mut s, KeyCode::Char('r'));
         assert_eq!(s.input, "make test");
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn state() -> TuiState {
+        let mut s = TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )));
+        s.entries
+            .push(TranscriptEntry::new(Speaker::User, "first question"));
+        s.entries.push(TranscriptEntry::new(
+            Speaker::Assistant,
+            "answer with needle",
+        ));
+        s.entries
+            .push(TranscriptEntry::new(Speaker::Tool, "bash\nneedle output"));
+        s.entries
+            .push(TranscriptEntry::new(Speaker::Assistant, "another needle"));
+        s
+    }
+
+    #[test]
+    fn find_command_sets_query_matches_and_scroll_target() {
+        let mut s = state();
+        s.input = "/find NEEDLE".into();
+        assert!(matches!(press(&mut s, KeyCode::Enter), Action::None));
+        assert_eq!(s.search_query, "NEEDLE");
+        assert_eq!(s.search_matches, vec![1, 2, 3]);
+        assert_eq!(s.search_match_index, 0);
+        assert_eq!(s.scroll_to_entry, Some(1));
+        assert!(s.status.contains("match 1/3"));
+    }
+
+    #[test]
+    fn find_without_argument_opens_the_search_prompt() {
+        let mut s = state();
+        s.input = "/find".into();
+        press(&mut s, KeyCode::Enter);
+        assert!(s.search_open);
+        assert!(s.search_query.is_empty());
+    }
+
+    #[test]
+    fn ctrl_f_types_live_matches_and_enter_keeps_them() {
+        let mut s = state();
+        let ctrl_f = s.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        assert!(matches!(ctrl_f, Action::None));
+        assert!(s.search_open);
+        for ch in "needle".chars() {
+            press(&mut s, KeyCode::Char(ch));
+        }
+        assert_eq!(s.search_matches, vec![1, 2, 3]);
+        assert_eq!(s.scroll_to_entry, Some(1));
+        press(&mut s, KeyCode::Enter);
+        assert!(!s.search_open);
+        assert_eq!(s.search_query, "needle");
+        assert_eq!(s.search_matches, vec![1, 2, 3]);
+        assert!(s.status.contains("match 1/3"));
+    }
+
+    #[test]
+    fn n_and_shift_n_cycle_matches_with_wrap() {
+        let mut s = state();
+        s.input = "/find needle".into();
+        press(&mut s, KeyCode::Enter);
+        s.cursor = 0;
+
+        press(&mut s, KeyCode::Char('n'));
+        assert_eq!(s.search_match_index, 1);
+        assert_eq!(s.scroll_to_entry, Some(2));
+        press(&mut s, KeyCode::Char('n'));
+        assert_eq!(s.search_match_index, 2);
+        assert_eq!(s.scroll_to_entry, Some(3));
+        press(&mut s, KeyCode::Char('n'));
+        assert_eq!(s.search_match_index, 0);
+        assert_eq!(s.scroll_to_entry, Some(1));
+
+        press(&mut s, KeyCode::Char('N'));
+        assert_eq!(s.search_match_index, 2);
+        assert_eq!(s.scroll_to_entry, Some(3));
+    }
+
+    #[test]
+    fn esc_clears_search_and_esc_in_prompt_cancels_it() {
+        let mut s = state();
+        s.input = "/find needle".into();
+        press(&mut s, KeyCode::Enter);
+        press(&mut s, KeyCode::Esc);
+        assert!(!s.search_active());
+        assert!(s.search_matches.is_empty());
+        assert_eq!(s.status, "search cleared");
+
+        s.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        press(&mut s, KeyCode::Char('x'));
+        press(&mut s, KeyCode::Esc);
+        assert!(!s.search_open);
+        assert!(!s.search_active());
+    }
+
+    #[test]
+    fn search_handles_missing_matches_and_empty_query() {
+        let mut s = state();
+        s.input = "/find missing".into();
+        press(&mut s, KeyCode::Enter);
+        assert!(s.search_matches.is_empty());
+        assert!(s.status.contains("no matches"));
+        press(&mut s, KeyCode::Char('n'));
+        assert!(s.status.contains("no matches"));
+
+        s.input.clear();
+        s.input = "/find".into();
+        press(&mut s, KeyCode::Enter);
+        assert!(s.search_open);
+        press(&mut s, KeyCode::Enter);
+        assert!(!s.search_open);
+        assert!(!s.search_active());
+        assert_eq!(s.status, "search cleared");
+    }
+
+    #[test]
+    fn find_ignores_case_and_search_prompt_backspace_removes_chars() {
+        let mut s = state();
+        s.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        for ch in "NEEDLE".chars() {
+            press(&mut s, KeyCode::Char(ch));
+        }
+        assert_eq!(s.search_matches.len(), 3);
+        press(&mut s, KeyCode::Backspace);
+        assert_eq!(s.search_query, "NEEDL");
+        assert_eq!(s.search_matches.len(), 3);
     }
 }

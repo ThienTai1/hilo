@@ -7,7 +7,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Padding},
 };
 
-pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLayout {
+pub fn draw(f: &mut Frame, s: &mut TuiState) -> components::transcript::TranscriptLayout {
     crate::theme::apply(s.settings.values.theme);
     let area = f.area();
     let input = components::composer::composer_height(s, area.width);
@@ -32,9 +32,11 @@ pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLa
         .padding(Padding::horizontal(1))
         .title(Span::styled(
             if s.transcript_focus {
-                " Transcript · focused "
+                " Transcript · focused ".to_string()
+            } else if s.search_active() {
+                format!(" Transcript · /{} ", s.search_query.trim())
             } else {
-                " Transcript "
+                " Transcript ".to_string()
             },
             Style::default().fg(if s.transcript_focus {
                 crate::theme::accent()
@@ -87,6 +89,8 @@ pub fn draw(f: &mut Frame, s: &TuiState) -> components::transcript::TranscriptLa
         components::modals::fork_picker(f, area, s);
     } else if s.settings.open {
         components::modals::settings(f, area, s);
+    } else if s.search_open {
+        components::modals::search(f, chunks[2], s);
     } else if s.palette_visible() {
         components::modals::palette(f, chunks[2], s);
     }
@@ -150,7 +154,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
             .draw(|frame| {
-                draw(frame, &state);
+                draw(frame, &mut state);
             })
             .unwrap();
         let buffer = terminal.backend().buffer();

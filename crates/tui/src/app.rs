@@ -195,7 +195,7 @@ async fn run_loop(
 
     loop {
         terminal.draw(|frame| {
-            transcript_layout = Some(render::draw(frame, &state));
+            transcript_layout = Some(render::draw(frame, &mut state));
         })?;
 
         tokio::select! {

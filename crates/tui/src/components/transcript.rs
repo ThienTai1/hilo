@@ -239,16 +239,122 @@ fn layout_composed(
 
 #[cfg(test)]
 pub(crate) fn layout(state: &TuiState, area: Rect) -> TranscriptLayout {
-    let composed = compose(state, area.width.saturating_sub(1));
+    let mut composed = compose(state, area.width.saturating_sub(1));
+    highlight_search(&mut composed, state);
     layout_composed(&composed, area, state.scroll_from_bottom).0
 }
 
-pub(crate) fn transcript(f: &mut Frame, area: Rect, state: &TuiState) -> TranscriptLayout {
-    let composed = compose(state, area.width.saturating_sub(1));
-    let (layout, viewport) = layout_composed(&composed, area, state.scroll_from_bottom);
+pub(crate) fn transcript(f: &mut Frame, area: Rect, state: &mut TuiState) -> TranscriptLayout {
+    let mut composed = compose(state, area.width.saturating_sub(1));
+    highlight_search(&mut composed, state);
+    let (mut layout, mut viewport) = layout_composed(&composed, area, state.scroll_from_bottom);
+    if let Some(index) = state.scroll_to_entry.take()
+        && let Some(region) = layout
+            .regions
+            .iter()
+            .find(|region| region.entry_index == index)
+    {
+        let visible = area.height as usize;
+        let max_scroll = viewport.total.saturating_sub(visible);
+        let desired = region.start.saturating_sub(visible / 3).min(max_scroll);
+        let from_bottom = max_scroll.saturating_sub(desired);
+        if from_bottom != state.scroll_from_bottom {
+            state.scroll_from_bottom = from_bottom;
+            (layout, viewport) = layout_composed(&composed, area, state.scroll_from_bottom);
+        }
+    }
     scrollable::render(f, area, composed.lines, viewport);
     paint_backgrounds(f, area, &layout);
     layout
+}
+
+/// Paint case-insensitive search hits over every matching transcript entry.
+/// The active match uses the accent color; other hits use warning.
+fn highlight_search(composed: &mut Composed, state: &TuiState) {
+    let query = state.search_query.trim();
+    if query.is_empty() {
+        return;
+    }
+    let current = state.search_matches.get(state.search_match_index).copied();
+    for (line, owner) in composed.lines.iter_mut().zip(composed.owners.iter()) {
+        let Some(index) = *owner else {
+            continue;
+        };
+        if state.search_matches.binary_search(&index).is_err() {
+            continue;
+        }
+        let spans = std::mem::take(&mut line.spans);
+        line.spans = highlight_spans(spans, query, current == Some(index));
+    }
+}
+
+fn highlight_spans(spans: Vec<Span<'static>>, query: &str, current: bool) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    for span in spans {
+        let style = span.style;
+        let content = span.content.into_owned();
+        let ranges = match_ranges(&content, query);
+        if ranges.is_empty() {
+            out.push(Span::styled(content, style));
+            continue;
+        }
+        let hit_style = style
+            .fg(Color::Black)
+            .bg(if current {
+                theme::accent()
+            } else {
+                theme::warning()
+            })
+            .add_modifier(Modifier::BOLD);
+        let mut cursor = 0;
+        for (start, end) in ranges {
+            if cursor < start {
+                out.push(Span::styled(content[cursor..start].to_string(), style));
+            }
+            out.push(Span::styled(content[start..end].to_string(), hit_style));
+            cursor = end;
+        }
+        if cursor < content.len() {
+            out.push(Span::styled(content[cursor..].to_string(), style));
+        }
+    }
+    out
+}
+
+/// Case-insensitive match byte ranges, using per-character lowercase folding.
+fn match_ranges(text: &str, query: &str) -> Vec<(usize, usize)> {
+    let needle: Vec<String> = query
+        .chars()
+        .map(|character| character.to_lowercase().collect())
+        .collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let mut matched = 0;
+        let mut j = i;
+        while matched < needle.len() && j < chars.len() {
+            let lower: String = chars[j].1.to_lowercase().collect();
+            if lower == needle[matched] {
+                matched += 1;
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if matched == needle.len() {
+            let start = chars[i].0;
+            let end = chars.get(j).map(|(byte, _)| *byte).unwrap_or(text.len());
+            ranges.push((start, end));
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    ranges
 }
 
 fn paint_backgrounds(f: &mut Frame, area: Rect, layout: &TranscriptLayout) {
@@ -558,7 +664,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
             .draw(|frame| {
-                transcript(frame, area, &state);
+                transcript(frame, area, &mut state);
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
@@ -578,5 +684,96 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn search_highlights_text_and_marks_the_active_match() {
+        let mut state = state();
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::User, "first needle"));
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::Assistant, "second needle"));
+        state.search_query = "NEEDLE".into();
+        state.search_matches = vec![0, 1];
+        state.search_match_index = 1;
+        let mut composed = compose(&state, 60);
+        highlight_search(&mut composed, &state);
+        let line_for = |needle: &str| {
+            composed
+                .lines
+                .iter()
+                .find(|line| line.spans.iter().any(|span| span.content.contains(needle)))
+                .unwrap()
+        };
+        let first = line_for("needle");
+        let first_hit = first
+            .spans
+            .iter()
+            .find(|span| span.content.eq_ignore_ascii_case("needle"))
+            .unwrap();
+        assert_eq!(first_hit.style.bg, Some(theme::warning()));
+        assert_eq!(first_hit.style.fg, Some(Color::Black));
+
+        // The active match is the second entry; its highlighted word uses accent.
+        let highlighted: Vec<_> = composed
+            .lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .filter(|span| span.content.eq_ignore_ascii_case("needle"))
+            .collect();
+        assert_eq!(highlighted.len(), 2);
+        assert!(
+            highlighted
+                .iter()
+                .any(|span| span.style.bg == Some(theme::accent()))
+        );
+    }
+
+    #[test]
+    fn rendering_consumes_search_scroll_target_and_brings_entry_into_view() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut state = state();
+        for index in 0..20 {
+            state.entries.push(TranscriptEntry::new(
+                Speaker::User,
+                format!("message {index}"),
+            ));
+        }
+        state.scroll_from_bottom = 0;
+        state.search_query = "message 4".into();
+        state.search_matches = vec![4];
+        state.search_match_index = 0;
+        state.scroll_to_entry = Some(4);
+        let backend = TestBackend::new(60, 8);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = Rect::new(0, 0, 60, 6);
+                transcript(frame, area, &mut state);
+            })
+            .unwrap();
+        assert!(state.scroll_to_entry.is_none());
+        assert!(
+            state.scroll_from_bottom > 0,
+            "the matched entry should scroll the view away from the bottom"
+        );
+        let layout = layout(&state, Rect::new(0, 0, 60, 6));
+        let region = layout
+            .regions
+            .iter()
+            .find(|region| region.entry_index == 4)
+            .unwrap();
+        assert!(region.end > layout.offset);
+        assert!(region.start < layout.offset + 6);
+    }
+
+    #[test]
+    fn match_ranges_are_case_insensitive_and_non_overlapping() {
+        assert_eq!(match_ranges("Needle needle NEEDLE", "needle").len(), 3);
+        assert_eq!(match_ranges("aaaa", "aa"), vec![(0, 2), (2, 4)]);
+        assert!(match_ranges("hello", "").is_empty());
+        assert!(match_ranges("hello", "xyz").is_empty());
     }
 }

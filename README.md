@@ -351,6 +351,7 @@ reported to the model.
 | `Esc` | Close a modal, clear the input, or reject an approval |
 | `Esc` twice | Cancel the running tool, or interrupt a streaming response/turn |
 | `Ctrl+C` | Interrupt the running turn; quit when idle |
+| `Ctrl+F` | Search the transcript (`n`/`N` cycle matches, `Esc` clears) |
 | `Ctrl+L` | Refresh the screen |
 | `y` / `Enter` | Allow an approval |
 | `a` | Always allow this tool and risk for the session |
@@ -399,6 +400,7 @@ names, `/login `/`/logout ` filter provider IDs, and `/skills ` filters discover
 | `/compact [instructions]` | Summarize active context into an appended note |
 | `/diff [entry-number]` | Open a tool diff in a scrollable modal |
 | `/git` | Show Git status and diff in a modal (footer shows dirty state) |
+| `/find [text]` | Search the transcript; `n`/`N` cycle matches, `Esc` clears |
 | `/clear` | Clear the visible transcript (history on disk is kept) |
 | `/reasoning` | Toggle the reasoning view |
 | `/quit` | Exit Hilo |
@@ -406,7 +408,10 @@ names, `/login `/`/logout ` filter provider IDs, and `/skills ` filters discover
 Drag across transcript messages to select them, then press `Ctrl+Y` to copy
 their text. Focus a tool card with arrow keys and press `d` to open its diff;
 on a failed or cancelled `bash` card, press `r` to load its command back into
-the composer for editing or retrying.
+the composer for editing or retrying. Press `Ctrl+F` or run `/find <text>` to
+highlight matches across messages and tool cards (case-insensitive); with an
+empty composer, `n`/`N` jump to the next/previous match and `Esc` clears the
+search. The active match uses the accent highlight and other hits use warning.
 
 Git status is presentation-only: when the repository is dirty the footer shows
 the changed-file count (and how many files `edit`/`write` changed this session),

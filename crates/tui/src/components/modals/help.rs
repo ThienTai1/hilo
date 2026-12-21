@@ -59,6 +59,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "/git",
                 "show dirty state, changed/agent-edited files, and git diff (UI only)",
             ),
+            (
+                "/find [text]",
+                "search transcript text; n/N cycles matches, Esc clears",
+            ),
             ("/clear", "clear visible transcript (history stays on disk)"),
             (
                 "/reload",
@@ -97,6 +101,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Enter", "send the message"),
             ("Shift+Enter / Alt+Enter", "insert a newline"),
             ("Ctrl+C", "interrupt a turn; quit when idle"),
+            ("Ctrl+F", "search the transcript (n/N cycle, Esc clears)"),
             ("Ctrl+L", "refresh the screen"),
             ("Ctrl+Y", "copy latest reply or focused entry"),
             (

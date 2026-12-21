@@ -126,6 +126,8 @@ fn footer_hint(s: &TuiState) -> &'static str {
         "↑/↓ scroll · enter/esc close"
     } else if s.transcript_focus {
         "↑/↓ card · enter expand · d diff · r retry · esc close"
+    } else if s.search_active() && s.input.is_empty() && !s.running {
+        "n/N match · esc clear search · / commands"
     } else if s.settings.open {
         "↑/↓ move · enter edit · ←/→ theme · s save · esc cancel"
     } else if s.session_picker_open {
@@ -238,6 +240,23 @@ mod tests {
         assert_eq!(footer_hint(&s), "press Esc again to stop turn");
         s.running = false;
         assert_ne!(footer_hint(&s), "press Esc again to stop turn");
+    }
+
+    #[test]
+    fn footer_shows_search_navigation_when_matches_are_active() {
+        let mut s = state();
+        s.entries.push(crate::tui::state::TranscriptEntry::new(
+            crate::tui::state::Speaker::User,
+            "find me",
+        ));
+        s.input = "/find me".into();
+        s.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert_eq!(footer_hint(&s), "n/N match · esc clear search · / commands");
+        s.running = true;
+        assert_ne!(footer_hint(&s), "n/N match · esc clear search · / commands");
     }
 
     #[test]
