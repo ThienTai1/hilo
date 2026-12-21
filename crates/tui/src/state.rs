@@ -40,6 +40,8 @@ pub struct TranscriptEntry {
     pub tool_call_id: Option<String>,
     pub tool_pending_approval: bool,
     pub tool_cancelled: bool,
+    /// Original bash command for retrying a failed/cancelled tool card.
+    pub tool_command: Option<String>,
     pub tool_started_at: Option<Instant>,
     pub tool_elapsed: Option<Duration>,
 }
@@ -55,6 +57,7 @@ impl TranscriptEntry {
             tool_call_id: None,
             tool_pending_approval: false,
             tool_cancelled: false,
+            tool_command: None,
             tool_started_at: None,
             tool_elapsed: None,
         }
@@ -717,9 +720,15 @@ pub struct TuiState {
     pub rename: Option<RenameState>,
     pub focused_entry: usize,
     pub transcript_focus: bool,
-    /// First Esc pressed while a tool is running: the next Esc cancels it.
-    /// Cleared when another key is pressed, the tool finishes, or the turn ends.
+    /// First Esc pressed while a turn is running: the next Esc confirms the
+    /// cancel action. Cleared when another key is pressed, the tool finishes,
+    /// or the turn ends.
     pub cancel_armed: bool,
+    /// Whether the armed cancel targets the running tool (`true`) or the whole
+    /// response/turn (`false`). Captured on the first Esc.
+    pub cancel_tool_armed: bool,
+    /// Prompts typed while a turn is running, sent in order when it ends.
+    pub prompt_queue: Vec<String>,
     /// Input tokens of the most recent model request (assembled context size).
     pub context_tokens: Option<u64>,
     /// Maximum context window for the active endpoint/model, from config or
@@ -749,6 +758,46 @@ impl TuiState {
     /// Whether any tool call is currently executing.
     pub fn tool_running(&self) -> bool {
         self.entries.iter().any(|entry| entry.tool_running)
+    }
+
+    /// Queue the composer text while a turn is running. Slash commands still
+    /// wait for an idle turn so they are not replayed unexpectedly.
+    fn queue_prompt(&mut self) -> Action {
+        let prompt = self.input.trim().to_string();
+        if prompt.is_empty() {
+            return Action::None;
+        }
+        if prompt.starts_with('/') {
+            self.status = "wait for the current turn to finish before running commands".into();
+            return Action::None;
+        }
+        self.input.clear();
+        self.cursor = 0;
+        self.palette_dismissed = true;
+        self.cancel_armed = false;
+        self.cancel_tool_armed = false;
+        self.prompt_queue.push(prompt);
+        self.status = format!(
+            "queued message ({} waiting) · will send when the current turn ends",
+            self.prompt_queue.len()
+        );
+        Action::None
+    }
+
+    /// Pop the next queued prompt and mark it as the active turn. Returns
+    /// `None` when no prompt is waiting.
+    pub fn pop_queued_prompt(&mut self) -> Option<String> {
+        if self.prompt_queue.is_empty() {
+            return None;
+        }
+        let prompt = self.prompt_queue.remove(0);
+        self.push_user(prompt.clone());
+        self.running = true;
+        self.status = "working…".into();
+        self.turn_usage = TokenUsage::default();
+        self.turn_started = Some(Instant::now());
+        self.turn_elapsed = None;
+        Some(prompt)
     }
 
     pub fn from_session(s: &Session) -> Self {
@@ -811,12 +860,29 @@ impl TuiState {
             focused_entry: 0,
             transcript_focus: false,
             cancel_armed: false,
+            cancel_tool_armed: false,
+            prompt_queue: Vec::new(),
             context_tokens: None,
             context_window: None,
             turn_usage: TokenUsage::default(),
             turn_started: None,
             turn_elapsed: None,
         };
+        let mut tool_commands = std::collections::HashMap::new();
+        for entry in &s.entries {
+            if let EntryKind::Assistant { tool_calls, .. } = &entry.kind {
+                for call in tool_calls {
+                    if call.name == "bash"
+                        && let Some(command) = call
+                            .arguments
+                            .get("command")
+                            .and_then(serde_json::Value::as_str)
+                    {
+                        tool_commands.insert(call.id.clone(), command.to_string());
+                    }
+                }
+            }
+        }
         for e in &s.entries {
             match &e.kind {
                 EntryKind::User { content } => {
@@ -839,8 +905,15 @@ impl TuiState {
                         Speaker::Tool,
                         format!("{tool_name}\n{}", preview(content)),
                     );
-                    t.tool_error = *is_error;
+                    let cancelled = *is_error
+                        && (content.trim() == "cancelled"
+                            || content
+                                .trim_start()
+                                .starts_with("tool call cancelled by user"));
+                    t.tool_cancelled = cancelled;
+                    t.tool_error = *is_error && !cancelled;
                     t.tool_call_id = Some(tool_call_id.clone());
+                    t.tool_command = tool_commands.get(tool_call_id).cloned();
                     x.entries.push(t)
                 }
                 EntryKind::Note { content } => x
@@ -1328,6 +1401,7 @@ impl TuiState {
         self.input.clear();
         self.cursor = 0;
         self.cancel_armed = false;
+        self.cancel_tool_armed = false;
         if let Some(rest) = prompt.strip_prefix('/') {
             let rest = rest.trim();
             let (name, argument) = match rest.split_once(char::is_whitespace) {
@@ -1735,6 +1809,7 @@ impl TuiState {
                     .find(|entry| entry.tool_call_id.as_deref() == Some(&id))
                 {
                     entry.tool_cancelled = true;
+                    entry.tool_error = false;
                 }
             }
             UiEvent::Approval { info, respond } => {
@@ -1819,6 +1894,7 @@ impl TuiState {
         e.tool_running = true;
         e.tool_started_at = Some(Instant::now());
         e.tool_call_id = Some(id.to_string());
+        e.tool_command = bash_command_from_args(n, a);
         self.entries.push(e);
         self.follow_output();
     }
@@ -1835,6 +1911,7 @@ impl TuiState {
         let mut entry = TranscriptEntry::new(Speaker::Tool, format!("{n}  {a}"));
         entry.tool_pending_approval = true;
         entry.tool_call_id = Some(id.to_string());
+        entry.tool_command = bash_command_from_args(n, a);
         self.entries.push(entry);
         self.follow_output();
     }
@@ -1864,9 +1941,12 @@ impl TuiState {
         ui_detail: Option<String>,
     ) {
         self.cancel_armed = false;
+        self.cancel_tool_armed = false;
         if !err && let Some(detail) = ui_detail.as_deref() {
             self.record_agent_files(detail);
         }
+        let cancelled =
+            err && (p == "cancelled" || p.trim_start().starts_with("tool call cancelled by user"));
         let has_detail = ui_detail.is_some();
         if let Some(e) = self
             .entries
@@ -1877,7 +1957,8 @@ impl TuiState {
             e.tool_running = false;
             e.tool_pending_approval = false;
             e.tool_elapsed = e.tool_started_at.take().map(|started| started.elapsed());
-            e.tool_error = err;
+            e.tool_cancelled = cancelled;
+            e.tool_error = err && !cancelled;
             e.ui_detail = ui_detail;
             if has_detail {
                 e.expanded = true;
@@ -1888,7 +1969,8 @@ impl TuiState {
             }
         } else {
             let mut e = TranscriptEntry::new(Speaker::Tool, format!("{n}\n{p}"));
-            e.tool_error = err;
+            e.tool_cancelled = cancelled;
+            e.tool_error = err && !cancelled;
             e.ui_detail = ui_detail;
             e.expanded = has_detail;
             e.tool_call_id = Some(id.to_string());
@@ -1900,6 +1982,7 @@ impl TuiState {
     pub fn start_compaction(&mut self) {
         self.running = true;
         self.cancel_armed = false;
+        self.cancel_tool_armed = false;
         self.turn_started = Some(Instant::now());
         self.turn_elapsed = None;
         self.status = "compacting…".into();
@@ -1966,6 +2049,7 @@ impl TuiState {
         self.flush_stream();
         self.running = false;
         self.cancel_armed = false;
+        self.cancel_tool_armed = false;
         self.pending = None;
         self.question = None;
         self.turn_elapsed = self.turn_started.take().map(|started| started.elapsed());
@@ -2074,6 +2158,7 @@ impl TuiState {
     pub fn handle_key(&mut self, k: KeyEvent) -> Action {
         if self.cancel_armed && k.code != KeyCode::Esc {
             self.cancel_armed = false;
+            self.cancel_tool_armed = false;
         }
         if let Some(p) = &self.pending {
             let id = p.info.request_id.clone();
@@ -2417,6 +2502,25 @@ impl TuiState {
                             self.status = "focused tool has no diff".into();
                         }
                     }
+                    KeyCode::Char('r') | KeyCode::Char('R') => {
+                        let entry = &self.entries[self.focused_entry];
+                        if entry.tool_running || entry.tool_pending_approval {
+                            self.status = "wait for the tool to finish before retrying".into();
+                        } else if !(entry.tool_cancelled || entry.tool_error) {
+                            self.status =
+                                "only failed or cancelled bash commands can be retried".into();
+                        } else if let Some(command) = entry.tool_command.clone() {
+                            self.input = command;
+                            self.cursor = self.input.chars().count();
+                            self.transcript_focus = false;
+                            self.palette_dismissed = true;
+                            self.status =
+                                "loaded bash command into composer · press Enter to retry".into();
+                            return Action::None;
+                        } else {
+                            self.status = "focused tool has no retryable bash command".into();
+                        }
+                    }
                     KeyCode::Esc => self.transcript_focus = false,
                     _ => self.transcript_focus = false,
                 }
@@ -2484,14 +2588,19 @@ impl TuiState {
         if self.settings.open {
             return self.settings_key(k);
         }
-        if k.code == KeyCode::Esc && self.cancel_armed {
-            self.cancel_armed = false;
-            if self.running && self.tool_running() {
-                return Action::CancelTool;
+        if k.code == KeyCode::Esc && self.running {
+            if self.cancel_armed {
+                let cancel_tool = self.cancel_tool_armed && self.tool_running();
+                self.cancel_armed = false;
+                self.cancel_tool_armed = false;
+                return if cancel_tool {
+                    Action::CancelTool
+                } else {
+                    Action::Interrupt
+                };
             }
-        }
-        if k.code == KeyCode::Esc && self.running && self.tool_running() {
             self.cancel_armed = true;
+            self.cancel_tool_armed = self.tool_running();
             self.palette_dismissed = true;
             return Action::None;
         }
@@ -2528,6 +2637,9 @@ impl TuiState {
                         self.cursor = self.input.chars().count();
                     }
                     self.palette_dismissed = true;
+                    if self.running {
+                        return self.queue_prompt();
+                    }
                     return self.submit_or_command();
                 }
                 _ => {}
@@ -2543,6 +2655,7 @@ impl TuiState {
                 Action::None
             }
             KeyCode::Enter if !self.running => self.submit_or_command(),
+            KeyCode::Enter if self.running => self.queue_prompt(),
             KeyCode::Char('s') if k.modifiers.contains(KeyModifiers::CONTROL) => {
                 Action::SaveSettings(self.settings.values.clone())
             }
@@ -2921,6 +3034,17 @@ fn fork_preview(text: &str) -> String {
     } else {
         compact
     }
+}
+
+fn bash_command_from_args(name: &str, args: &str) -> Option<String> {
+    if name != "bash" {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(args)
+        .ok()?
+        .get("command")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn preview(t: &str) -> String {
@@ -3953,13 +4077,38 @@ mod model_picker_tests {
     }
 
     #[test]
-    fn esc_does_not_arm_cancel_without_a_running_tool() {
+    fn esc_twice_interrupts_a_streaming_turn() {
         let mut state = state();
         state.running = true;
         state.input = "next prompt".into();
         assert!(matches!(press(&mut state, KeyCode::Esc), Action::None));
+        assert!(state.cancel_armed);
+        assert!(!state.cancel_tool_armed);
+        assert_eq!(state.input, "next prompt", "arming keeps the draft");
+
+        assert!(matches!(press(&mut state, KeyCode::Esc), Action::Interrupt));
         assert!(!state.cancel_armed);
-        assert!(state.input.is_empty(), "normal Esc still clears input");
+    }
+
+    #[test]
+    fn esc_clears_input_when_idle() {
+        let mut state = state();
+        state.input = "draft".into();
+        assert!(matches!(press(&mut state, KeyCode::Esc), Action::None));
+        assert!(!state.cancel_armed);
+        assert!(state.input.is_empty(), "idle Esc still clears input");
+    }
+
+    #[test]
+    fn armed_tool_cancel_keeps_its_target_if_a_tool_starts_mid_confirmation() {
+        let mut state = state();
+        state.running = true;
+        press(&mut state, KeyCode::Esc);
+        assert!(state.cancel_armed);
+        assert!(!state.cancel_tool_armed);
+
+        state.start_tool("call_1", "bash", r#"{"command":"sleep 10"}"#);
+        assert!(matches!(press(&mut state, KeyCode::Esc), Action::Interrupt));
     }
 
     #[test]
@@ -3971,5 +4120,189 @@ mod model_picker_tests {
         assert!(state.cancel_armed);
         state.finish_tool("call_1", "bash", false, "done", None);
         assert!(!state.cancel_armed);
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    #[test]
+    fn enter_queues_messages_while_a_turn_is_running() {
+        let mut s = state();
+        s.running = true;
+        s.input = "first follow-up".into();
+        assert!(matches!(press(&mut s, KeyCode::Enter), Action::None));
+        assert!(s.input.is_empty());
+        assert_eq!(s.prompt_queue, vec!["first follow-up".to_string()]);
+
+        s.input = "second follow-up".into();
+        press(&mut s, KeyCode::Enter);
+        assert_eq!(s.prompt_queue.len(), 2);
+        assert!(s.status.contains("2 waiting"));
+    }
+
+    #[test]
+    fn slash_commands_are_not_queued_while_running() {
+        let mut s = state();
+        s.running = true;
+        s.input = "/compact".into();
+        press(&mut s, KeyCode::Enter);
+        assert!(s.prompt_queue.is_empty());
+        assert_eq!(s.input, "/compact");
+        assert!(s.status.contains("wait for the current turn"));
+    }
+
+    #[test]
+    fn popping_a_queued_prompt_starts_the_next_turn() {
+        let mut s = state();
+        s.running = true;
+        s.input = "next".into();
+        press(&mut s, KeyCode::Enter);
+        s.running = false;
+
+        let prompt = s.pop_queued_prompt();
+        assert_eq!(prompt.as_deref(), Some("next"));
+        assert!(s.running);
+        assert!(s.turn_started.is_some());
+        assert!(
+            s.entries
+                .iter()
+                .any(|e| e.speaker == Speaker::User && e.text == "next")
+        );
+        assert!(s.prompt_queue.is_empty());
+        assert!(s.pop_queued_prompt().is_none());
+    }
+
+    #[test]
+    fn empty_input_while_running_does_not_queue() {
+        let mut s = state();
+        s.running = true;
+        press(&mut s, KeyCode::Enter);
+        assert!(s.prompt_queue.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    #[test]
+    fn cancelled_bash_result_is_marked_cancelled_not_failed() {
+        let mut s = state();
+        s.start_tool("call_1", "bash", r#"{"command":"sleep 10"}"#);
+        s.finish_tool(
+            "call_1",
+            "bash",
+            true,
+            "tool call cancelled by user; the tool was interrupted and did not complete",
+            None,
+        );
+        let entry = &s.entries[0];
+        assert!(entry.tool_cancelled);
+        assert!(!entry.tool_error);
+        assert_eq!(entry.tool_command.as_deref(), Some("sleep 10"));
+    }
+
+    #[test]
+    fn r_loads_a_cancelled_bash_command_into_the_composer() {
+        let mut s = state();
+        s.start_tool("call_1", "bash", r#"{"command":"sleep 10"}"#);
+        s.finish_tool("call_1", "bash", true, "tool call cancelled by user", None);
+        s.transcript_focus = true;
+        s.focused_entry = 0;
+
+        assert!(matches!(press(&mut s, KeyCode::Char('r')), Action::None));
+        assert_eq!(s.input, "sleep 10");
+        assert_eq!(s.cursor, 8);
+        assert!(!s.transcript_focus);
+        assert!(s.status.contains("press Enter to retry"));
+    }
+
+    #[test]
+    fn r_only_retries_failed_or_cancelled_bash_cards() {
+        let mut s = state();
+        s.start_tool("call_1", "bash", r#"{"command":"echo ok"}"#);
+        s.finish_tool("call_1", "bash", false, "done", None);
+        s.transcript_focus = true;
+        s.focused_entry = 0;
+        press(&mut s, KeyCode::Char('r'));
+        assert!(s.input.is_empty());
+        assert!(s.status.contains("only failed or cancelled"));
+
+        s.finish_tool("call_1", "bash", true, "boom", None);
+        press(&mut s, KeyCode::Char('r'));
+        assert_eq!(s.input, "echo ok");
+    }
+
+    #[test]
+    fn resumed_session_restores_bash_commands_for_retry() {
+        let mut session = Session::new(SessionMeta::new(PathBuf::from("/repo"), "local", "qwen"));
+        session.entries.push(hilo_core::session::SessionEntry::new(
+            None,
+            EntryKind::Assistant {
+                content: String::new(),
+                tool_calls: vec![hilo_core::provider::ToolCall {
+                    id: "call_1".into(),
+                    name: "bash".into(),
+                    arguments: serde_json::json!({ "command": "make test" }),
+                }],
+            },
+        ));
+        session.entries.push(hilo_core::session::SessionEntry::new(
+            None,
+            EntryKind::ToolResult {
+                tool_call_id: "call_1".into(),
+                tool_name: "bash".into(),
+                content:
+                    "tool call cancelled by user; the tool was interrupted and did not complete"
+                        .into(),
+                is_error: true,
+            },
+        ));
+        let mut s = TuiState::from_session(&session);
+        let entry = s
+            .entries
+            .iter()
+            .find(|entry| entry.speaker == Speaker::Tool)
+            .unwrap();
+        assert_eq!(entry.tool_command.as_deref(), Some("make test"));
+        assert!(entry.tool_cancelled);
+        s.transcript_focus = true;
+        s.focused_entry = s
+            .entries
+            .iter()
+            .position(|entry| entry.speaker == Speaker::Tool)
+            .unwrap();
+        press(&mut s, KeyCode::Char('r'));
+        assert_eq!(s.input, "make test");
     }
 }

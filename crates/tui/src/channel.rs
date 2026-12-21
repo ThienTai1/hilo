@@ -140,7 +140,7 @@ impl AgentUi for ChannelUi {
         self.send(UiEvent::ToolPending {
             id: call.id.clone(),
             name: call.name.clone(),
-            args: compact(&call.arguments.to_string(), 160),
+            args: event_args(call),
         });
     }
 
@@ -148,7 +148,7 @@ impl AgentUi for ChannelUi {
         self.send(UiEvent::ToolStart {
             id: call.id.clone(),
             name: call.name.clone(),
-            args: compact(&call.arguments.to_string(), 160),
+            args: event_args(call),
         });
     }
 
@@ -263,6 +263,17 @@ impl AuthInteraction for ChannelAuthInteraction {
 
     fn allow_browser(&self) -> bool {
         self.allow_browser
+    }
+}
+
+/// Keep the full bash command so the TUI can offer retry; all other tool
+/// arguments are only needed for the compact card header.
+fn event_args(call: &ToolCall) -> String {
+    let rendered = call.arguments.to_string();
+    if call.name == "bash" {
+        rendered
+    } else {
+        compact(&rendered, 160)
     }
 }
 

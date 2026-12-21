@@ -147,6 +147,29 @@ fn spawn_context_lookup(app: &Arc<App>, tx: &mpsc::UnboundedSender<UiEvent>, sta
     });
 }
 
+fn spawn_turn(
+    app: &Arc<App>,
+    tx: &mpsc::UnboundedSender<UiEvent>,
+    mut turn_session: Session,
+    prompt: String,
+) -> (tokio::task::JoinHandle<()>, Cancellation) {
+    let cancel = Cancellation::new();
+    let cancel_task = cancel.clone();
+    let app_task = Arc::clone(app);
+    let tx = tx.clone();
+    let handle = tokio::spawn(async move {
+        let mut ui = ChannelUi::new(tx.clone(), app_task.approval_timeout());
+        let result = app_task
+            .run_turn_with_cancel(&mut turn_session, &prompt, &mut ui, &cancel_task)
+            .await;
+        let _ = tx.send(UiEvent::Finished {
+            session: Box::new(turn_session),
+            result,
+        });
+    });
+    (handle, cancel)
+}
+
 async fn run_loop(
     terminal: &mut ratatui::DefaultTerminal,
     app: App,
@@ -187,6 +210,16 @@ async fn run_loop(
                         state.git_status = app.git_status();
                         task = None;
                         cancellation = None;
+                        if let Some(prompt) = state.pop_queued_prompt() {
+                            let (handle, cancel) = spawn_turn(
+                                &app,
+                                &ui_tx,
+                                current_session.clone(),
+                                prompt,
+                            );
+                            task = Some(handle);
+                            cancellation = Some(cancel);
+                        }
                     }
                     UiEvent::CompactionFinished { session, result } => {
                         current_session = *session;
@@ -478,27 +511,14 @@ async fn run_loop(
                             if task.is_some() {
                                 continue;
                             }
-                            let cancel = Cancellation::new();
-                            cancellation = Some(cancel.clone());
-                            let app_task = Arc::clone(&app);
-                            let tx = ui_tx.clone();
-                            let mut turn_session = current_session.clone();
-                            task = Some(tokio::spawn(async move {
-                                let mut ui =
-                                    ChannelUi::new(tx.clone(), app_task.approval_timeout());
-                                let result = app_task
-                                    .run_turn_with_cancel(
-                                        &mut turn_session,
-                                        &prompt,
-                                        &mut ui,
-                                        &cancel,
-                                    )
-                                    .await;
-                                let _ = tx.send(UiEvent::Finished {
-                                    session: Box::new(turn_session),
-                                    result,
-                                });
-                            }));
+                            let (handle, cancel) = spawn_turn(
+                                &app,
+                                &ui_tx,
+                                current_session.clone(),
+                                prompt,
+                            );
+                            task = Some(handle);
+                            cancellation = Some(cancel);
                         }
                         Some(TuiCommand::Interrupt) => {
                             if let Some(cancellation) = &cancellation {

@@ -343,12 +343,13 @@ reported to the model.
 
 | Key | Action |
 |-----|--------|
-| `Enter` | Send the message |
+| `Enter` | Send the message (queues it while a turn is running) |
 | `Shift+Enter`, `Alt+Enter`, `Ctrl+J` | Insert a newline |
 | `Up` / `Down` | Focus and move between tool cards when the input is empty |
 | `Enter` / `Space` | Expand or collapse the focused tool card |
 | `PageUp` / `PageDown` | Scroll the transcript |
 | `Esc` | Close a modal, clear the input, or reject an approval |
+| `Esc` twice | Cancel the running tool, or interrupt a streaming response/turn |
 | `Ctrl+C` | Interrupt the running turn; quit when idle |
 | `Ctrl+L` | Refresh the screen |
 | `y` / `Enter` | Allow an approval |
@@ -363,7 +364,10 @@ The TUI renders streamed Markdown, separate reasoning, tool activity, approval
 prompts, and structured question modals. `edit` and `write` approval requests
 include a unified diff preview, and their tool cards expand automatically when
 the call finishes. `Esc` dismisses a question with no answers (returned to the
-model as an error result); `Ctrl+C` cancels the whole turn.
+model as an error result). Press `Esc` twice while a turn is running: the first
+press arms the footer prompt, and the second cancels the running tool (the
+model receives a cancelled tool result and continues) or interrupts a streaming
+response/turn. `Ctrl+C` always cancels the whole turn immediately.
 
 ### TUI commands
 
@@ -400,7 +404,9 @@ names, `/login `/`/logout ` filter provider IDs, and `/skills ` filters discover
 | `/quit` | Exit Hilo |
 
 Drag across transcript messages to select them, then press `Ctrl+Y` to copy
-their text. Focus a tool card with arrow keys and press `d` to open its diff.
+their text. Focus a tool card with arrow keys and press `d` to open its diff;
+on a failed or cancelled `bash` card, press `r` to load its command back into
+the composer for editing or retrying.
 
 Git status is presentation-only: when the repository is dirty the footer shows
 the changed-file count (and how many files `edit`/`write` changed this session),

@@ -25,7 +25,7 @@ pub fn append(lines: &mut Vec<Line<'static>>, entry: &TranscriptEntry, tick: usi
             .map(|duration| format!("running {}", format_duration(duration)))
             .unwrap_or_else(|| "running".into())
     } else if entry.tool_cancelled {
-        "cancelled".into()
+        "cancelled by user".into()
     } else if entry.tool_error {
         format!(
             "failed{}",
@@ -47,17 +47,19 @@ pub fn append(lines: &mut Vec<Line<'static>>, entry: &TranscriptEntry, tick: usi
             }
         )
     };
-    let background = if entry.tool_error || entry.tool_cancelled {
+    let background = if entry.tool_cancelled {
+        Color::Rgb(72, 56, 30)
+    } else if entry.tool_error {
         Color::Rgb(75, 38, 38)
     } else if entry.tool_running || entry.tool_pending_approval {
         Color::Rgb(56, 51, 35)
     } else {
         Color::Rgb(38, 65, 45)
     };
-    let color = if entry.tool_error || entry.tool_cancelled {
-        theme::error()
-    } else if entry.tool_pending_approval {
+    let color = if entry.tool_cancelled || entry.tool_pending_approval {
         theme::warning()
+    } else if entry.tool_error {
+        theme::error()
     } else {
         theme::muted()
     };
@@ -77,10 +79,10 @@ pub fn append(lines: &mut Vec<Line<'static>>, entry: &TranscriptEntry, tick: usi
         Span::styled(
             format!("  {status}"),
             Style::default()
-                .fg(if entry.tool_error || entry.tool_cancelled {
-                    theme::error()
-                } else if entry.tool_pending_approval {
+                .fg(if entry.tool_cancelled || entry.tool_pending_approval {
                     theme::warning()
+                } else if entry.tool_error {
+                    theme::error()
                 } else {
                     theme::muted()
                 })
@@ -242,6 +244,18 @@ mod tests {
         entry.tool_error = true;
         let rendered = render(&entry);
         assert!(rendered.contains("[exit 1]"));
+    }
+
+    #[test]
+    fn cancelled_bash_card_is_distinct_from_failed() {
+        let mut entry = TranscriptEntry::new(
+            Speaker::Tool,
+            "bash  {\"command\":\"sleep 10\"}\n$ sleep 10\n[exit 130]",
+        );
+        entry.tool_cancelled = true;
+        let rendered = render(&entry);
+        assert!(rendered.contains("cancelled by user"));
+        assert!(!rendered.contains("failed"));
     }
 
     #[test]

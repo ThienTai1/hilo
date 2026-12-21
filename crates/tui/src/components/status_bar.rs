@@ -33,6 +33,10 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
         status.push_str(" · ");
         status.push_str(&super::super::state::format_duration(started.elapsed()));
     }
+    if let Some(label) = queue_label(s) {
+        status.push_str(" · ");
+        status.push_str(&label);
+    }
     let hint_width = (hint.chars().count() as u16).min(a.width);
     let git = git_indicator(s);
     let git_width = git
@@ -64,7 +68,7 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
             columns[1],
         );
     }
-    let hint_style = if s.cancel_armed && s.tool_running() {
+    let hint_style = if s.cancel_armed && s.running {
         Style::default()
             .fg(theme::warning())
             .add_modifier(Modifier::BOLD)
@@ -76,6 +80,10 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
             .alignment(Alignment::Right),
         columns[2],
     )
+}
+
+fn queue_label(s: &TuiState) -> Option<String> {
+    (!s.prompt_queue.is_empty()).then(|| format!("{} queued", s.prompt_queue.len()))
 }
 
 /// Present repository dirtiness and the count of agent-edited files in the
@@ -94,8 +102,10 @@ pub(crate) fn git_indicator(s: &TuiState) -> Option<String> {
 }
 
 fn footer_hint(s: &TuiState) -> &'static str {
-    if s.cancel_armed && s.tool_running() {
+    if s.cancel_armed && s.cancel_tool_armed {
         "press Esc again to cancel tool"
+    } else if s.cancel_armed && s.running {
+        "press Esc again to stop turn"
     } else if let Some(question) = &s.question {
         if question.editing {
             "type answer · enter save · esc back"
@@ -114,6 +124,8 @@ fn footer_hint(s: &TuiState) -> &'static str {
         }
     } else if s.help_open {
         "↑/↓ scroll · enter/esc close"
+    } else if s.transcript_focus {
+        "↑/↓ card · enter expand · d diff · r retry · esc close"
     } else if s.settings.open {
         "↑/↓ move · enter edit · ←/→ theme · s save · esc cancel"
     } else if s.session_picker_open {
@@ -125,7 +137,7 @@ fn footer_hint(s: &TuiState) -> &'static str {
     } else if s.auth_busy {
         "waiting for sign-in"
     } else if s.running {
-        "esc interrupt · pgup/pgdn scroll"
+        "enter queue · esc cancel · pgup/pgdn scroll"
     } else {
         "enter send · / commands · ctrl-b sidebar · ctrl-c quit"
     }
@@ -212,8 +224,28 @@ mod tests {
         s.running = true;
         s.start_tool("call_1", "bash", r#"{"command":"sleep 10"}"#);
         s.cancel_armed = true;
+        s.cancel_tool_armed = true;
         assert_eq!(footer_hint(&s), "press Esc again to cancel tool");
         s.finish_tool("call_1", "bash", false, "done", None);
         assert_ne!(footer_hint(&s), "press Esc again to cancel tool");
+    }
+
+    #[test]
+    fn footer_prompts_to_stop_a_streaming_turn() {
+        let mut s = state();
+        s.running = true;
+        s.cancel_armed = true;
+        assert_eq!(footer_hint(&s), "press Esc again to stop turn");
+        s.running = false;
+        assert_ne!(footer_hint(&s), "press Esc again to stop turn");
+    }
+
+    #[test]
+    fn queue_label_counts_pending_prompts() {
+        let mut s = state();
+        assert!(queue_label(&s).is_none());
+        s.prompt_queue.push("one".into());
+        s.prompt_queue.push("two".into());
+        assert_eq!(queue_label(&s).as_deref(), Some("2 queued"));
     }
 }
