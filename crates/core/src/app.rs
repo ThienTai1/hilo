@@ -548,6 +548,9 @@ impl App {
         let input = self.expand_skill_command(input)?;
         let config = self.config();
         let resources = self.resources();
+        let context_window = self
+            .context_window(&session.meta.endpoint, &session.meta.model)
+            .await;
         let provider = self.provider_for_session(&config, session)?;
         let runner = Arc::new(AppSubagentRunner {
             config: config.clone(),
@@ -577,7 +580,8 @@ impl App {
             Arc::clone(&self.permission_grants),
         )
         .with_tools(tools)
-        .with_subagent_runner(runner);
+        .with_subagent_runner(runner)
+        .with_context_window(context_window);
         agent
             .run_turn_with_cancel(
                 &self.store,

@@ -9,6 +9,7 @@ use super::state::Action;
 pub enum TuiCommand {
     Submit(String),
     Interrupt,
+    CancelTool,
     Approve {
         request_id: String,
         decision: ApprovalDecision,
@@ -138,6 +139,7 @@ impl Action {
             Action::Refresh => Some(TuiCommand::Refresh),
             Action::Submit(prompt) => Some(TuiCommand::Submit(prompt)),
             Action::Interrupt => Some(TuiCommand::Interrupt),
+            Action::CancelTool => Some(TuiCommand::CancelTool),
             Action::SwitchModel(name) => Some(TuiCommand::SwitchModel(name)),
             Action::RunSubagent { prompt, endpoint } => {
                 Some(TuiCommand::RunSubagent { prompt, endpoint })

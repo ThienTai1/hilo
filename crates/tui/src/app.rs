@@ -505,6 +505,11 @@ async fn run_loop(
                                 cancellation.cancel();
                             }
                         }
+                        Some(TuiCommand::CancelTool) => {
+                            if let Some(cancellation) = &cancellation {
+                                cancellation.cancel_tool();
+                            }
+                        }
                         Some(TuiCommand::RunSubagent { prompt, endpoint }) => {
                             if task.is_some() {
                                 state.status = "wait for the current turn to finish".to_string();

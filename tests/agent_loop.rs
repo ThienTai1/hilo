@@ -11,7 +11,7 @@ use futures_util::stream;
 use serde_json::json;
 
 use hilo::{
-    agent::{Agent, AgentUi, Cancellation},
+    agent::{Agent, AgentUi, Cancellation, CompactionOutcome},
     config::{Config, PermissionConfig, RuntimeConfig, ToolMode},
     context::ContextBuilder,
     error::HiloError,
@@ -26,12 +26,14 @@ use hilo::{
 
 struct MockProvider {
     responses: Mutex<VecDeque<ChatResponse>>,
+    requests: Mutex<Vec<ChatRequest>>,
 }
 
 impl MockProvider {
     fn new(responses: Vec<ChatResponse>) -> Self {
         Self {
             responses: Mutex::new(responses.into()),
+            requests: Mutex::new(Vec::new()),
         }
     }
 
@@ -41,6 +43,10 @@ impl MockProvider {
             .unwrap()
             .pop_front()
             .expect("mock provider ran out of responses")
+    }
+
+    fn record(&self, request: ChatRequest) {
+        self.requests.lock().unwrap().push(request);
     }
 }
 
@@ -58,11 +64,13 @@ impl Provider for MockProvider {
         "mock"
     }
 
-    async fn chat(&self, _request: ChatRequest) -> hilo::Result<ChatResponse> {
+    async fn chat(&self, request: ChatRequest) -> hilo::Result<ChatResponse> {
+        self.record(request);
         Ok(self.next())
     }
 
-    async fn stream_chat(&self, _request: ChatRequest) -> hilo::Result<ProviderStream> {
+    async fn stream_chat(&self, request: ChatRequest) -> hilo::Result<ProviderStream> {
+        self.record(request);
         let response = self.next();
         let mut events = Vec::new();
         if !response.reasoning.is_empty() {
@@ -127,6 +135,8 @@ struct TestUi {
     questions: Vec<QuestionRequest>,
     questions_closed: Vec<String>,
     hang_question: bool,
+    compactions: Vec<CompactionOutcome>,
+    compaction_failures: Vec<String>,
 }
 
 impl Default for TestUi {
@@ -144,6 +154,8 @@ impl Default for TestUi {
             questions: Vec::new(),
             questions_closed: Vec::new(),
             hang_question: false,
+            compactions: Vec::new(),
+            compaction_failures: Vec::new(),
         }
     }
 }
@@ -170,6 +182,14 @@ impl AgentUi for TestUi {
 
     fn on_question_closed(&mut self, request_id: &str) {
         self.questions_closed.push(request_id.to_string());
+    }
+
+    fn on_compaction_finished(&mut self, outcome: &CompactionOutcome) {
+        self.compactions.push(outcome.clone());
+    }
+
+    fn on_compaction_failed(&mut self, message: &str) {
+        self.compaction_failures.push(message.to_string());
     }
 
     async fn ask_user(&mut self, request: &QuestionRequest) -> Option<QuestionResponse> {
@@ -221,6 +241,14 @@ fn setup() -> (tempfile::TempDir, SessionStore, Session) {
     let store = SessionStore::new(dir.path().join("sessions"));
     let session = store.create(project, "mock", "mock-model").unwrap();
     (dir, store, session)
+}
+
+fn with_usage(mut response: ChatResponse, input: u64, output: u64) -> ChatResponse {
+    response.usage = TokenUsage {
+        input_tokens: Some(input),
+        output_tokens: Some(output),
+    };
+    response
 }
 
 fn response_with_tool(call: ToolCall) -> ChatResponse {
@@ -394,6 +422,88 @@ async fn denied_tool_is_reported_as_error_result() {
         .expect("tool result entry");
     assert!(tool_result.1);
     assert!(tool_result.0.contains("denied"));
+}
+
+#[tokio::test]
+async fn denied_bash_command_never_executes() {
+    let (dir, store, mut session) = setup();
+    let marker = dir.path().join("should-not-exist");
+    let provider = Arc::new(MockProvider::new(vec![
+        response_with_tool(ToolCall {
+            id: "call_1".to_string(),
+            name: "bash".to_string(),
+            arguments: json!({
+                "command": format!("touch '{}'", marker.display())
+            }),
+        }),
+        final_response("ok"),
+    ]));
+    let agent = build_agent(provider, dir.path(), RuntimeConfig::default());
+    let mut ui = TestUi {
+        decision: ApprovalDecision::Reject,
+        ..TestUi::default()
+    };
+
+    agent
+        .run_turn(&store, &mut session, "run touch", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(ui.approvals.len(), 1);
+    assert!(!marker.exists(), "a rejected bash call must not execute");
+}
+
+#[tokio::test]
+async fn cancellation_kills_a_running_bash_command() {
+    let (dir, store, mut session) = setup();
+    let marker = dir.path().join("should-not-exist");
+    let provider = Arc::new(MockProvider::new(vec![
+        response_with_tool(ToolCall {
+            id: "call_1".to_string(),
+            name: "bash".to_string(),
+            arguments: json!({
+                "command": format!("sleep 1; touch '{}'", marker.display())
+            }),
+        }),
+        final_response("unreachable"),
+    ]));
+    let runtime = RuntimeConfig::default();
+    let agent = build_agent_with_permissions(
+        provider,
+        dir.path(),
+        runtime.clone(),
+        PermissionConfig {
+            auto_approve_shell: true,
+            ..PermissionConfig::default()
+        },
+    );
+    let mut ui = TestUi::default();
+    let cancellation = Cancellation::new();
+    let cancel = cancellation.clone();
+    let handle = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel.cancel();
+    });
+
+    let error = agent
+        .run_turn_with_cancel(
+            &store,
+            &mut session,
+            "run sleep",
+            None,
+            &mut ui,
+            &cancellation,
+        )
+        .await
+        .unwrap_err();
+    handle.await.unwrap();
+    assert!(matches!(error, HiloError::Cancelled));
+
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(
+        !marker.exists(),
+        "a cancelled bash command and its descendants must stop"
+    );
 }
 
 #[tokio::test]
@@ -1050,4 +1160,217 @@ async fn compact_rejects_an_empty_summary_without_appending() {
     let error = agent.compact(&store, &mut session, None).await.unwrap_err();
     assert!(matches!(error, HiloError::Provider(message) if message.contains("empty summary")));
     assert_eq!(session.entries.len(), 1);
+}
+
+#[tokio::test]
+async fn auto_compaction_triggers_at_ninety_percent_between_tool_rounds() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(MockProvider::new(vec![
+        with_usage(response_with_tool(bash_call("call_1")), 90_000, 1_000),
+        ChatResponse {
+            content: "earlier work".into(),
+            usage: TokenUsage {
+                input_tokens: Some(80_000),
+                output_tokens: Some(2_000),
+            },
+            ..ChatResponse::default()
+        },
+        with_usage(final_response("done"), 10_000, 1_000),
+    ]));
+    let agent = build_agent(provider.clone(), dir.path(), RuntimeConfig::default())
+        .with_context_window(Some(100_000));
+    let mut ui = TestUi::default();
+
+    let outcome = agent
+        .run_turn(&store, &mut session, "run it", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.text, "done");
+    assert_eq!(ui.compactions.len(), 1);
+    assert_eq!(ui.compactions[0].summary, "earlier work");
+    assert_eq!(ui.compaction_failures.len(), 0);
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3, "two streamed rounds plus one summary");
+    assert!(
+        requests[1].tools.is_empty(),
+        "compaction advertises no tools"
+    );
+    drop(requests);
+    assert!(
+        session.entries.iter().any(|entry| matches!(
+            &entry.kind,
+            hilo::session::EntryKind::Note { content } if content == "earlier work"
+        )),
+        "summary is appended as an append-only note"
+    );
+    assert_eq!(session.meta.last_context_tokens, Some(11_000));
+}
+
+#[tokio::test]
+async fn auto_compaction_waits_below_ninety_percent() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(MockProvider::new(vec![
+        with_usage(response_with_tool(bash_call("call_1")), 89_000, 999),
+        final_response("done"),
+    ]));
+    let agent = build_agent(provider.clone(), dir.path(), RuntimeConfig::default())
+        .with_context_window(Some(100_000));
+    let mut ui = TestUi::default();
+
+    let outcome = agent
+        .run_turn(&store, &mut session, "run it", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.text, "done");
+    assert!(ui.compactions.is_empty());
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+    assert!(
+        !session
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.kind, hilo::session::EntryKind::Note { .. }))
+    );
+}
+
+#[tokio::test]
+async fn auto_compaction_uses_persisted_context_usage_before_first_request() {
+    let (dir, store, mut session) = setup();
+    session.meta.last_context_tokens = Some(95_000);
+    store.save_meta(&mut session.meta).unwrap();
+    let provider = Arc::new(MockProvider::new(vec![
+        ChatResponse {
+            content: "summary from prior turn".into(),
+            usage: TokenUsage {
+                input_tokens: Some(50_000),
+                output_tokens: Some(1_000),
+            },
+            ..ChatResponse::default()
+        },
+        final_response("done"),
+    ]));
+    let agent = build_agent(provider.clone(), dir.path(), RuntimeConfig::default())
+        .with_context_window(Some(100_000));
+    let mut ui = TestUi::default();
+
+    let outcome = agent
+        .run_turn(&store, &mut session, "continue", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.text, "done");
+    assert_eq!(ui.compactions.len(), 1);
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].tools.is_empty());
+    drop(requests);
+    assert_eq!(session.meta.last_context_tokens, None);
+}
+
+#[tokio::test]
+async fn auto_compaction_failure_keeps_the_turn_running() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(MockProvider::new(vec![
+        with_usage(final_response("done"), 95_000, 1_000),
+        ChatResponse {
+            content: String::new(),
+            ..ChatResponse::default()
+        },
+    ]));
+    let agent = build_agent(provider, dir.path(), RuntimeConfig::default())
+        .with_context_window(Some(100_000));
+    let mut ui = TestUi::default();
+
+    let outcome = agent
+        .run_turn(&store, &mut session, "finish", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.text, "done");
+    assert_eq!(ui.compactions.len(), 0);
+    assert_eq!(ui.compaction_failures.len(), 1);
+}
+
+#[tokio::test]
+async fn cancelling_a_running_tool_returns_a_result_and_continues_the_turn() {
+    let (dir, store, mut session) = setup();
+    let marker = dir.path().join("should-not-exist");
+    let provider = Arc::new(MockProvider::new(vec![
+        response_with_tool(ToolCall {
+            id: "call_1".to_string(),
+            name: "bash".to_string(),
+            arguments: json!({
+                "command": format!("sleep 1; touch '{}'", marker.display())
+            }),
+        }),
+        final_response("the command was cancelled"),
+    ]));
+    let agent = build_agent_with_permissions(
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        dir.path(),
+        RuntimeConfig::default(),
+        PermissionConfig {
+            auto_approve_shell: true,
+            ..PermissionConfig::default()
+        },
+    );
+    let mut ui = TestUi::default();
+    let cancellation = Cancellation::new();
+    let cancel = cancellation.clone();
+    let handle = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel.cancel_tool();
+    });
+
+    let outcome = agent
+        .run_turn_with_cancel(
+            &store,
+            &mut session,
+            "run sleep",
+            None,
+            &mut ui,
+            &cancellation,
+        )
+        .await
+        .unwrap();
+    handle.await.unwrap();
+
+    assert_eq!(outcome.text, "the command was cancelled");
+    assert_eq!(outcome.tool_calls, 1);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(
+        !marker.exists(),
+        "a cancelled bash command and its descendants must stop"
+    );
+
+    let results: Vec<(String, bool)> = session
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            hilo::session::EntryKind::ToolResult {
+                tool_name,
+                content,
+                is_error,
+                ..
+            } => Some((format!("{tool_name}: {content}"), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert!(results[0].1);
+    assert!(results[0].0.contains("bash: tool call cancelled by user"));
+
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        2,
+        "the model gets another request after cancel"
+    );
+    let tool_message = requests[1]
+        .messages
+        .iter()
+        .find(|message| message.role == hilo::provider::Role::Tool)
+        .expect("the cancelled tool result is sent back to the model");
+    assert!(tool_message.content.contains("tool call cancelled by user"));
 }

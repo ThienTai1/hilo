@@ -351,6 +351,7 @@ mod tests {
                 model: "qwen".into(),
                 title: Some("  Renamed   session  ".into()),
                 parent_session_id: None,
+                last_context_tokens: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },

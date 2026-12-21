@@ -26,6 +26,8 @@ pub enum Speaker {
     Tool,
     System,
     Error,
+    /// Full-width rule marking an automatic or manual compaction boundary.
+    Divider,
 }
 #[derive(Debug, Clone)]
 pub struct TranscriptEntry {
@@ -233,6 +235,7 @@ pub enum Action {
     },
     Refresh,
     Interrupt,
+    CancelTool,
     SwitchModel(String),
     RunSubagent {
         prompt: String,
@@ -714,6 +717,9 @@ pub struct TuiState {
     pub rename: Option<RenameState>,
     pub focused_entry: usize,
     pub transcript_focus: bool,
+    /// First Esc pressed while a tool is running: the next Esc cancels it.
+    /// Cleared when another key is pressed, the tool finishes, or the turn ends.
+    pub cancel_armed: bool,
     /// Input tokens of the most recent model request (assembled context size).
     pub context_tokens: Option<u64>,
     /// Maximum context window for the active endpoint/model, from config or
@@ -740,6 +746,11 @@ pub(crate) fn format_duration(duration: Duration) -> String {
 }
 
 impl TuiState {
+    /// Whether any tool call is currently executing.
+    pub fn tool_running(&self) -> bool {
+        self.entries.iter().any(|entry| entry.tool_running)
+    }
+
     pub fn from_session(s: &Session) -> Self {
         let mut x = Self {
             entries: vec![],
@@ -799,6 +810,7 @@ impl TuiState {
             rename: None,
             focused_entry: 0,
             transcript_focus: false,
+            cancel_armed: false,
             context_tokens: None,
             context_window: None,
             turn_usage: TokenUsage::default(),
@@ -1315,6 +1327,7 @@ impl TuiState {
         }
         self.input.clear();
         self.cursor = 0;
+        self.cancel_armed = false;
         if let Some(rest) = prompt.strip_prefix('/') {
             let rest = rest.trim();
             let (name, argument) = match rest.split_once(char::is_whitespace) {
@@ -1692,6 +1705,9 @@ impl TuiState {
                 }
                 Err(error) => self.status = format!("MCP: {error}"),
             },
+            UiEvent::CompactionStarted => self.start_auto_compaction(),
+            UiEvent::AutoCompactionFinished(outcome) => self.finish_auto_compaction(&outcome),
+            UiEvent::AutoCompactionFailed(message) => self.fail_auto_compaction(&message),
             UiEvent::Reasoning(t) => self.push_reasoning(&t),
             UiEvent::Text(t) => self.push_stream(&t),
             UiEvent::Usage(usage) => {
@@ -1741,7 +1757,16 @@ impl TuiState {
             UiEvent::AuthFinished(result) => self.auth_finished(result),
             UiEvent::LogoutFinished(result) => self.logout_finished(result),
             UiEvent::CompactionFinished { result, .. } => self.finish_compaction(result),
-            UiEvent::ApprovalClosed { .. } | UiEvent::Finished { .. } => {}
+            UiEvent::ApprovalClosed { request_id } => {
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.info.request_id == request_id)
+                {
+                    self.pending = None;
+                }
+            }
+            UiEvent::Finished { .. } => {}
         }
     }
     fn follow_output(&mut self) {
@@ -1838,6 +1863,7 @@ impl TuiState {
         p: &str,
         ui_detail: Option<String>,
     ) {
+        self.cancel_armed = false;
         if !err && let Some(detail) = ui_detail.as_deref() {
             self.record_agent_files(detail);
         }
@@ -1873,9 +1899,32 @@ impl TuiState {
     /// Mark the input as busy while a `/compact` summary request is running.
     pub fn start_compaction(&mut self) {
         self.running = true;
+        self.cancel_armed = false;
         self.turn_started = Some(Instant::now());
         self.turn_elapsed = None;
         self.status = "compacting…".into();
+    }
+
+    /// Show that automatic compaction is running inside the current turn.
+    pub fn start_auto_compaction(&mut self) {
+        self.status = "compacting…".into();
+    }
+
+    /// Add the compaction divider after an automatic compaction completed
+    /// without ending the running turn.
+    pub fn finish_auto_compaction(&mut self, outcome: &CompactionOutcome) {
+        self.context_tokens = None;
+        self.entries.push(TranscriptEntry::new(
+            Speaker::Divider,
+            compaction_label(outcome),
+        ));
+        self.status = "working…".into();
+        self.follow_output();
+    }
+
+    /// Report a recoverable automatic compaction failure; the turn continues.
+    pub fn fail_auto_compaction(&mut self, message: &str) {
+        self.status = format!("auto-compact failed: {message}");
     }
 
     /// Apply a compaction result: append the summary as visible context and
@@ -1887,6 +1936,10 @@ impl TuiState {
         self.status = match result {
             Ok(outcome) => {
                 self.context_tokens = None;
+                self.entries.push(TranscriptEntry::new(
+                    Speaker::Divider,
+                    compaction_label(&outcome),
+                ));
                 self.entries.push(TranscriptEntry::new(
                     Speaker::System,
                     format!(
@@ -1912,6 +1965,7 @@ impl TuiState {
     pub fn finish(&mut self, r: hilo_core::Result<TurnOutcome>) {
         self.flush_stream();
         self.running = false;
+        self.cancel_armed = false;
         self.pending = None;
         self.question = None;
         self.turn_elapsed = self.turn_started.take().map(|started| started.elapsed());
@@ -2018,6 +2072,9 @@ impl TuiState {
         }
     }
     pub fn handle_key(&mut self, k: KeyEvent) -> Action {
+        if self.cancel_armed && k.code != KeyCode::Esc {
+            self.cancel_armed = false;
+        }
         if let Some(p) = &self.pending {
             let id = p.info.request_id.clone();
             let d = match k.code {
@@ -2426,6 +2483,17 @@ impl TuiState {
         }
         if self.settings.open {
             return self.settings_key(k);
+        }
+        if k.code == KeyCode::Esc && self.cancel_armed {
+            self.cancel_armed = false;
+            if self.running && self.tool_running() {
+                return Action::CancelTool;
+            }
+        }
+        if k.code == KeyCode::Esc && self.running && self.tool_running() {
+            self.cancel_armed = true;
+            self.palette_dismissed = true;
+            return Action::None;
         }
         if self.palette_visible() {
             let suggestions = self.suggestions();
@@ -2865,6 +2933,37 @@ fn preview(t: &str) -> String {
         .collect()
 }
 
+/// Format a compaction divider label using the summarization request's token
+/// usage, e.g. `Compaction - 100K in - 1K out`.
+fn compaction_label(outcome: &CompactionOutcome) -> String {
+    format!(
+        "Compaction - {} in - {} out",
+        compact_token_count(outcome.usage.input_tokens),
+        compact_token_count(outcome.usage.output_tokens)
+    )
+}
+
+fn compact_token_count(tokens: Option<u64>) -> String {
+    let Some(tokens) = tokens else {
+        return "?".into();
+    };
+    if tokens < 1_000 {
+        tokens.to_string()
+    } else if tokens < 1_000_000 {
+        format!("{}K", trim_compact_decimal(tokens as f64 / 1_000.0))
+    } else {
+        format!("{}M", trim_compact_decimal(tokens as f64 / 1_000_000.0))
+    }
+}
+
+fn trim_compact_decimal(value: f64) -> String {
+    let formatted = format!("{value:.1}");
+    formatted
+        .strip_suffix(".0")
+        .map(str::to_string)
+        .unwrap_or(formatted)
+}
+
 #[cfg(test)]
 mod model_picker_tests {
     use super::*;
@@ -3217,6 +3316,33 @@ mod model_picker_tests {
     }
 
     #[test]
+    fn approval_closed_clears_only_the_matching_prompt() {
+        let mut state = state();
+        let info = |id: &str| ApprovalInfo {
+            request_id: id.into(),
+            tool_name: "bash".into(),
+            risk: "Shell".into(),
+            summary: "run shell command: git push".into(),
+            arguments: "{}".into(),
+            ui_detail: None,
+            working_dir: "/repo".into(),
+        };
+        let (respond, _rx) = tokio::sync::oneshot::channel();
+        state.pending = Some(PendingApproval {
+            info: info("approval_1"),
+            respond,
+        });
+        state.apply_event(UiEvent::ApprovalClosed {
+            request_id: "approval_other".into(),
+        });
+        assert!(state.pending.is_some());
+        state.apply_event(UiEvent::ApprovalClosed {
+            request_id: "approval_1".into(),
+        });
+        assert!(state.pending.is_none());
+    }
+
+    #[test]
     fn git_command_opens_the_git_modal_only_without_arguments() {
         let mut state = state();
         state.input = "/git".into();
@@ -3457,6 +3583,35 @@ mod model_picker_tests {
     }
 
     #[test]
+    fn auto_compaction_shows_status_and_a_divider_with_token_usage() {
+        let mut state = state();
+        state.running = true;
+        state.apply_event(UiEvent::CompactionStarted);
+        assert_eq!(state.status, "compacting…");
+
+        state.apply_event(UiEvent::AutoCompactionFinished(CompactionOutcome {
+            summary: "handoff".into(),
+            entries_summarized: 7,
+            usage: TokenUsage {
+                input_tokens: Some(100_000),
+                output_tokens: Some(1_000),
+            },
+        }));
+        assert!(state.running, "the turn keeps running after compaction");
+        assert_eq!(state.status, "working…");
+        assert_eq!(state.context_tokens, None);
+        let divider = state
+            .entries
+            .iter()
+            .find(|entry| entry.speaker == Speaker::Divider)
+            .expect("compaction divider");
+        assert_eq!(divider.text, "Compaction - 100K in - 1K out");
+
+        state.apply_event(UiEvent::AutoCompactionFailed("timeout".into()));
+        assert_eq!(state.status, "auto-compact failed: timeout");
+    }
+
+    #[test]
     fn compact_command_runs_and_renders_the_summary() {
         let mut state = state();
         state.input = "/compact keep auth notes".into();
@@ -3473,6 +3628,10 @@ mod model_picker_tests {
         state.finish_compaction(Ok(CompactionOutcome {
             summary: "auth refactor is staged".into(),
             entries_summarized: 4,
+            usage: TokenUsage {
+                input_tokens: Some(100_000),
+                output_tokens: Some(1_000),
+            },
         }));
         assert!(!state.running);
         assert_eq!(state.status, "context compacted");
@@ -3755,5 +3914,62 @@ mod model_picker_tests {
         state.open_question(two_question_request(), respond);
         let action = state.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
         assert!(matches!(action, Action::Interrupt));
+    }
+
+    #[test]
+    fn esc_twice_cancels_a_running_tool() {
+        let mut state = state();
+        state.running = true;
+        state.start_tool("call_1", "bash", r#"{"command":"sleep 10"}"#);
+        assert!(state.tool_running());
+
+        assert!(matches!(press(&mut state, KeyCode::Esc), Action::None));
+        assert!(state.cancel_armed, "first Esc only arms the cancel prompt");
+        assert!(state.tool_running(), "tool keeps running after first Esc");
+
+        assert!(matches!(
+            press(&mut state, KeyCode::Esc),
+            Action::CancelTool
+        ));
+        assert!(
+            !state.cancel_armed,
+            "cancel prompt disarms after confirming"
+        );
+    }
+
+    #[test]
+    fn another_key_disarms_the_cancel_prompt() {
+        let mut state = state();
+        state.running = true;
+        state.start_tool("call_1", "bash", r#"{"command":"sleep 10"}"#);
+        press(&mut state, KeyCode::Esc);
+        assert!(state.cancel_armed);
+
+        press(&mut state, KeyCode::Char('x'));
+        assert!(!state.cancel_armed);
+
+        assert!(matches!(press(&mut state, KeyCode::Esc), Action::None));
+        assert!(state.cancel_armed, "Esc starts the confirmation again");
+    }
+
+    #[test]
+    fn esc_does_not_arm_cancel_without_a_running_tool() {
+        let mut state = state();
+        state.running = true;
+        state.input = "next prompt".into();
+        assert!(matches!(press(&mut state, KeyCode::Esc), Action::None));
+        assert!(!state.cancel_armed);
+        assert!(state.input.is_empty(), "normal Esc still clears input");
+    }
+
+    #[test]
+    fn tool_completion_disarms_the_cancel_prompt() {
+        let mut state = state();
+        state.running = true;
+        state.start_tool("call_1", "bash", r#"{"command":"sleep 10"}"#);
+        press(&mut state, KeyCode::Esc);
+        assert!(state.cancel_armed);
+        state.finish_tool("call_1", "bash", false, "done", None);
+        assert!(!state.cancel_armed);
     }
 }

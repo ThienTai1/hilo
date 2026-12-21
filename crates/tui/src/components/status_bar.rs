@@ -4,7 +4,7 @@ use hilo_core::auth::AuthPrompt;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -64,12 +64,16 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
             columns[1],
         );
     }
+    let hint_style = if s.cancel_armed && s.tool_running() {
+        Style::default()
+            .fg(theme::warning())
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::muted())
+    };
     f.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            format!("{hint} "),
-            Style::default().fg(theme::muted()),
-        )))
-        .alignment(Alignment::Right),
+        Paragraph::new(Line::from(Span::styled(format!("{hint} "), hint_style)))
+            .alignment(Alignment::Right),
         columns[2],
     )
 }
@@ -90,7 +94,9 @@ pub(crate) fn git_indicator(s: &TuiState) -> Option<String> {
 }
 
 fn footer_hint(s: &TuiState) -> &'static str {
-    if let Some(question) = &s.question {
+    if s.cancel_armed && s.tool_running() {
+        "press Esc again to cancel tool"
+    } else if let Some(question) = &s.question {
         if question.editing {
             "type answer · enter save · esc back"
         } else if question.current().multi_select {
@@ -198,5 +204,16 @@ mod tests {
 
         s.git_status = Some(GitStatus::default());
         assert!(git_indicator(&s).is_none());
+    }
+
+    #[test]
+    fn footer_prompts_for_a_second_escape_while_a_tool_is_running() {
+        let mut s = state();
+        s.running = true;
+        s.start_tool("call_1", "bash", r#"{"command":"sleep 10"}"#);
+        s.cancel_armed = true;
+        assert_eq!(footer_hint(&s), "press Esc again to cancel tool");
+        s.finish_tool("call_1", "bash", false, "done", None);
+        assert_ne!(footer_hint(&s), "press Esc again to cancel tool");
     }
 }

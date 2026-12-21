@@ -285,13 +285,32 @@ fn append_entry(
         tool_card::append(lines, entry, tick, width);
         return;
     }
+    if entry.speaker == Speaker::Divider {
+        let label = format!(" {} ", entry.text.trim());
+        let label_width = label.chars().count();
+        let target = width.max(label_width + 2);
+        let remaining = target - label_width;
+        let left = remaining / 2;
+        let right = remaining - left;
+        lines.push(Line::from(vec![
+            Span::styled("─".repeat(left), Style::default().fg(theme::muted())),
+            Span::styled(
+                label,
+                Style::default()
+                    .fg(theme::muted())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("─".repeat(right), Style::default().fg(theme::muted())),
+        ]));
+        return;
+    }
     let (label, color) = match entry.speaker {
         Speaker::User => ("", theme::accent()),
         Speaker::Assistant => ("", theme::assistant()),
         Speaker::Reasoning => ("", theme::muted()),
         Speaker::System => ("info", theme::muted()),
         Speaker::Error => ("error", theme::error()),
-        Speaker::Tool => unreachable!(),
+        Speaker::Divider | Speaker::Tool => unreachable!(),
     };
     if entry.speaker == Speaker::Reasoning {
         let (summary, detail) = entry.text.split_once('\n').unwrap_or((&entry.text, ""));
@@ -353,6 +372,33 @@ mod tests {
             "local",
             "qwen",
         )))
+    }
+
+    #[test]
+    fn compaction_divider_spans_the_transcript_width() {
+        let mut state = state();
+        state.entries.push(TranscriptEntry::new(
+            Speaker::Divider,
+            "Compaction - 100K in - 1K out",
+        ));
+        let composed = compose(&state, 48);
+        let line = composed
+            .lines
+            .iter()
+            .find(|line| {
+                line.spans
+                    .iter()
+                    .any(|span| span.content.contains("Compaction - 100K in - 1K out"))
+            })
+            .expect("divider line");
+        let text: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(text.contains("Compaction - 100K in - 1K out"));
+        assert!(text.starts_with('─') && text.ends_with('─'));
+        assert_eq!(text.chars().count(), 48);
     }
 
     #[test]

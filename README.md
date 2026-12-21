@@ -63,7 +63,7 @@ extend without learning a framework first.
   accepting a custom/free-text answer or follow-up. The structured answers are
   returned as a normal permission-checked tool result.
 - **Persistent local sessions.** Metadata and append-only JSONL history,
-  rename, resume, fork, import/export, and manual context compaction.
+  rename, resume, fork, import/export, and automatic/manual context compaction.
 - **Reasoning-aware streaming.** Provider reasoning is kept on a separate
   display channel and never replayed as assistant text.
 - **Code Mode.** Optionally replace the tool list with one `execute` tool that
@@ -448,6 +448,13 @@ summary as a new session entry. The context builder then replays the latest
 summary plus later entries, so older history is no longer sent to the model.
 Compaction does not rewrite or delete the log.
 
+When the model's context window is known, Hilo also compacts automatically once
+a request uses at least 90% of it. While the summary is being generated the TUI
+shows `compacting…`; when finished it inserts a full-width transcript divider
+such as `Compaction - 100K in - 1K out` showing the summarization request's
+token usage. A failed automatic compaction is reported without aborting the
+turn.
+
 The endpoint and model last selected in a session are remembered in a sibling
 `.state.json` next to the config file, so new sessions do not reset to the
 configured default on every launch.
@@ -693,7 +700,6 @@ workflow.
 Hilo is built in phases. The foundation, agent loop, tools, permissions,
 sessions, TUI, and Code Mode are implemented. Planned work includes:
 
-- Automatic context compaction (manual `/compact` is available today).
 - Skills, prompt templates, and project-local extensions.
 - Custom tool registration as an extension point.
 - Optional sandboxing for shell commands.

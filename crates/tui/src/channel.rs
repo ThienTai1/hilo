@@ -39,6 +39,9 @@ pub enum UiEvent {
     AuthEvent(AuthEvent),
     AuthFinished(Result<LoginOutcome>),
     LogoutFinished(Result<(String, bool)>),
+    CompactionStarted,
+    AutoCompactionFinished(CompactionOutcome),
+    AutoCompactionFailed(String),
     Reasoning(String),
     Text(String),
     Usage(TokenUsage),
@@ -119,6 +122,18 @@ impl AgentUi for ChannelUi {
 
     fn on_usage(&mut self, usage: &TokenUsage) {
         self.send(UiEvent::Usage(usage.clone()));
+    }
+
+    fn on_compaction_started(&mut self) {
+        self.send(UiEvent::CompactionStarted);
+    }
+
+    fn on_compaction_finished(&mut self, outcome: &CompactionOutcome) {
+        self.send(UiEvent::AutoCompactionFinished(outcome.clone()));
+    }
+
+    fn on_compaction_failed(&mut self, message: &str) {
+        self.send(UiEvent::AutoCompactionFailed(message.to_string()));
     }
 
     fn on_tool_pending(&mut self, call: &ToolCall) {

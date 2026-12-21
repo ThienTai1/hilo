@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 
+use super::core::CompactionOutcome;
 use crate::interaction::{QuestionRequest, QuestionResponse};
 use crate::permission::{ApprovalDecision, ApprovalRequest};
 use crate::provider::{TokenUsage, ToolCall};
@@ -29,6 +30,17 @@ pub trait AgentUi: Send {
 
     /// A tool call finished.
     fn on_tool_result(&mut self, call: &ToolCall, outcome: &ToolOutcome);
+
+    /// Automatic or manual context compaction started; clients can show a
+    /// progress status while the summarization request runs.
+    fn on_compaction_started(&mut self) {}
+
+    /// Context compaction finished and appended a summary note.
+    fn on_compaction_finished(&mut self, _outcome: &CompactionOutcome) {}
+
+    /// Automatic compaction failed; the turn continues with the existing
+    /// context instead of aborting.
+    fn on_compaction_failed(&mut self, _message: &str) {}
 
     /// A tool call was cancelled before or during execution.
     fn on_tool_cancelled(&mut self, call: &ToolCall) {

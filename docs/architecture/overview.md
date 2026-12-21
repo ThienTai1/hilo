@@ -80,11 +80,15 @@ Both interfaces are clients of `App` and `AgentUi`:
   and Cancelled. The TUI renders both a transcript row and an activity panel.
   `edit`/`write` results include a bounded unified diff: the approval prompt
   previews it, and the tool card expands automatically once the call finishes.
-- `Ctrl+C`/`Esc` request cooperative cancellation while a turn runs. The agent
-  observes cancellation during streaming, approval, question prompts, and tool
+- `Ctrl+C` aborts the whole turn with cooperative cancellation. The agent
+  observes it during streaming, approval, question prompts, and tool
   execution, persists cancelled tool results so history stays valid, and
   returns `HiloError::Cancelled`. `Esc` inside a question modal dismisses only
-  that question (an error tool result); `Ctrl+C` cancels the turn.
+  that question (an error tool result).
+- Pressing `Esc` twice while a tool is running cancels only that tool: the
+  footer first prompts for confirmation, the tool's process group is stopped,
+  and a `"tool call cancelled by user"` error result is returned so the model
+  can react and continue the turn.
 - Quitting the TUI cancels and aborts the task; ordinary completion/error paths
   return the updated session to the event loop.
 - Reasoner output is hidden by default and can be opened with `Ctrl+T`.

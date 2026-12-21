@@ -16,7 +16,7 @@ pub(crate) fn composer(f: &mut Frame, a: Rect, s: &TuiState) {
         theme::accent()
     };
     let b = Block::default()
-        .borders(Borders::TOP)
+        .borders(Borders::TOP | Borders::BOTTOM)
         .border_style(Style::default().fg(color));
     let inner = b.inner(a);
     f.render_widget(b, a);
@@ -61,5 +61,33 @@ pub(crate) fn composer_height(s: &TuiState, width: u16) -> u16 {
             .map(|line| line.chars().count().div_ceil(content_width).max(1))
             .sum::<usize>()
     };
+    // Top and bottom separators plus the wrapped input rows.
     (visual_rows.clamp(1, 6) as u16) + 2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    #[test]
+    fn height_is_input_rows_plus_top_and_bottom_separators() {
+        let mut s = state();
+        assert_eq!(composer_height(&s, 80), 3);
+        s.input = "hello".into();
+        assert_eq!(composer_height(&s, 80), 3);
+        s.input = "one\ntwo\nthree".into();
+        assert_eq!(composer_height(&s, 80), 5);
+        s.input = "🥳".repeat(100);
+        assert_eq!(composer_height(&s, 10), 8, "input rows stay capped");
+    }
 }

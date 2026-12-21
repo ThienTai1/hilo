@@ -139,6 +139,36 @@ mod tests {
     }
 
     #[test]
+    fn composer_and_footer_fill_the_bottom_rows() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut state = state();
+        state.input = "hello".into();
+        let width = 80;
+        let height = 24;
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(frame, &state);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = |y: u16| -> String {
+            (0..width)
+                .map(|x| buffer.cell((x, y)).unwrap().symbol())
+                .collect()
+        };
+        assert!(row(height - 3).contains("hello"));
+        let separator = row(height - 2);
+        assert!(
+            separator.chars().all(|ch| ch == '─'),
+            "expected a full-width separator above the footer: {separator:?}"
+        );
+        assert!(row(height - 1).contains("enter send"));
+    }
+
+    #[test]
     fn fit_path_keeps_the_tail_on_a_segment_boundary() {
         assert_eq!(fit_path("/repo", 20), "/repo");
         assert_eq!(fit_path("/repo", 1), "…");

@@ -263,21 +263,38 @@ Important details:
   custom/follow-up answer field; the CLI prints numbered choices and accepts a
   number, label, or custom text. `ask_user` is `ReadOnly`, so it needs no
   approval and works through Code Mode as a nested host call.
-- **Cancellation is cooperative.** Before execution and while waiting for
-  approval or a question answer, cancellation returns `HiloError::Cancelled`.
-  The approval prompt is closed with `on_approval_closed` and question prompts
-  with `on_question_closed` when they time out or are cancelled. During a
-  tool call, the select drops the execution future when cancellation fires;
-  tools remain responsible for their own bounded work. If a response contained
-  several tool calls and cancellation happens partway through, every remaining
-  unexecuted call is still appended as a `ToolResult` with
-  `"tool call cancelled by user"` so the session never has an assistant tool
-  call without a matching result. This keeps replayed provider conversations
-  structurally valid.
+- **Cancellation is cooperative and has two scopes.** Turn cancellation
+  (`Ctrl+C`, quitting, or an explicit `Cancellation::cancel`) returns
+  `HiloError::Cancelled`; before execution and while waiting for approval or a
+  question answer it stops immediately. The approval prompt is closed with
+  `on_approval_closed` and question prompts with `on_question_closed` when
+  they time out or are cancelled. During a tool call, the select drops the
+  execution future when cancellation fires; tools remain responsible for their
+  own bounded work. If a response contained several tool calls and turn
+  cancellation happens partway through, every remaining unexecuted call is
+  still appended as a `ToolResult` with `"tool call cancelled by user"` so the
+  session never has an assistant tool call without a matching result. This
+  keeps replayed provider conversations structurally valid.
+- **Cancelling a single tool keeps the turn alive.** `Cancellation::cancel_tool`
+  is a separate generation-based signal, used by the TUI's double-`Esc`
+  confirmation. The running tool future is dropped (bash kills its process
+  group), the call is recorded as an error `ToolResult` containing
+  `"tool call cancelled by user"`, and the agent immediately continues the
+  loop so the model sees the cancellation and can respond. Code Mode bridges
+  both signals into the interpreter's script-local cancellation flag.
 
 ## 5. Compaction is a separate operation
 
-`/compact` does not run the tool loop. `Agent::compact_with_cancel`:
+Compaction always runs as an appended summary note, never as part of the tool
+loop. It can be requested manually with `/compact` or triggered automatically
+when a request reported at least 90% of the model's known context window
+(`input_tokens + output_tokens`). The agent stores the latest request's total
+in session metadata so a resumed turn can also compact before its first request.
+Automatic compaction (and the `compacting…` TUI status / transcript divider) is
+implemented through `AgentUi` callbacks; a recoverable summarization failure is
+reported to the UI and the turn continues, while cancellation still aborts.
+
+`Agent::compact_with_cancel`:
 
 1. Finds the latest `Note` entry (or the beginning of the session).
 2. Refuses with `nothing new to compact since the last summary` unless there is
@@ -286,7 +303,8 @@ Important details:
    the active history, with no tools advertised.
 4. Calls `provider.chat` under the turn timeout and cancellation signal.
 5. Rejects an empty summary.
-6. Appends the summary as an `EntryKind::Note`.
+6. Appends the summary as an `EntryKind::Note` and clears the stored context
+   usage.
 
 The old history remains on disk. The next turn's context builder starts replay
 at that newest `Note`, so older entries are no longer sent to the model. A

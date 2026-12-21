@@ -6,6 +6,10 @@ use tokio::sync::watch;
 #[derive(Debug, Clone)]
 pub struct Cancellation {
     tx: watch::Sender<bool>,
+    /// Monotonic generation for "cancel the current tool" requests. A turn can
+    /// keep running after a tool is interrupted, so this is separate from the
+    /// turn-abort flag above.
+    tool_tx: watch::Sender<u64>,
 }
 
 impl Default for Cancellation {
@@ -17,7 +21,8 @@ impl Default for Cancellation {
 impl Cancellation {
     pub fn new() -> Self {
         let (tx, _rx) = watch::channel(false);
-        Self { tx }
+        let (tool_tx, _tool_rx) = watch::channel(0);
+        Self { tx, tool_tx }
     }
 
     pub fn cancel(&self) {
@@ -27,8 +32,35 @@ impl Cancellation {
         self.tx.send_replace(true);
     }
 
+    /// Ask the tool that is currently running to stop without aborting the
+    /// turn. The agent reports a cancelled tool result to the model and then
+    /// continues the loop so the model can react.
+    pub fn cancel_tool(&self) {
+        let next = self.tool_tx.borrow().wrapping_add(1);
+        self.tool_tx.send_replace(next);
+    }
+
     pub fn is_cancelled(&self) -> bool {
         *self.tx.borrow()
+    }
+
+    /// Generation of the current tool-cancellation request. Capture it before
+    /// starting a tool so an earlier cancellation does not affect it.
+    pub fn tool_generation(&self) -> u64 {
+        *self.tool_tx.borrow()
+    }
+
+    /// Resolve when a tool cancellation is requested after `generation`.
+    pub async fn tool_cancelled(&self, generation: u64) {
+        let mut rx = self.tool_tx.subscribe();
+        if *rx.borrow() != generation {
+            return;
+        }
+        while rx.changed().await.is_ok() {
+            if *rx.borrow() != generation {
+                return;
+            }
+        }
     }
 
     /// Resolve as soon as cancellation is requested.
@@ -63,6 +95,27 @@ mod tests {
         });
         cancellation.cancel();
         assert!(task.await.unwrap());
+        assert!(cancellation.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn tool_cancellation_is_separate_and_consumable_by_generation() {
+        let cancellation = Cancellation::new();
+        let before = cancellation.tool_generation();
+
+        // An earlier cancellation must not affect a new tool.
+        cancellation.cancel_tool();
+        assert!(!cancellation.is_cancelled());
+        let current = cancellation.tool_generation();
+        assert_ne!(before, current);
+
+        let waiter = cancellation.clone();
+        let task = tokio::spawn(async move { waiter.tool_cancelled(current).await });
+        cancellation.cancel_tool();
+        task.await.unwrap();
+
+        // Turn abort remains fatal and independent.
+        cancellation.cancel();
         assert!(cancellation.is_cancelled());
     }
 }

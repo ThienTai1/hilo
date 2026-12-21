@@ -12,6 +12,7 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 futures-util = "0.3"
 hilo-program = { path = "../program" }
+libc = "0.2"
 hilo-mcp = { path = "../mcp" }
 p256 = { version = "0.13", features = ["ecdsa"] }
 regex = "1"

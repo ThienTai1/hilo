@@ -17,12 +17,22 @@ use crate::tools::{ToolContext, ToolOutcome, ToolRegistry, default_registry};
 
 use super::{AgentUi, Cancellation};
 
+/// Auto-compaction triggers once a request is projected to use at least this
+/// percentage of the model's context window.
+pub const AUTO_COMPACT_THRESHOLD_PERCENT: u64 = 90;
+
+/// Tool result returned to the model when the user cancels a running tool.
+const TOOL_CANCELLED_RESULT: &str =
+    "tool call cancelled by user; the tool was interrupted and did not complete";
+
 /// Result of compacting a session's active history into an append-only summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompactionOutcome {
     pub summary: String,
     /// Entries replaced in the active model context by this summary.
     pub entries_summarized: usize,
+    /// Token usage reported by the summarization request.
+    pub usage: TokenUsage,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -38,6 +48,18 @@ pub struct TurnOutcome {
     pub context_tokens: Option<u64>,
     /// Wall-clock runtime of the turn.
     pub elapsed: Duration,
+}
+
+/// Total tokens a request occupied in the context window, or `None` when the
+/// provider omitted usage. Output tokens are included because they become
+/// part of the next request's context.
+fn usage_total(usage: &TokenUsage) -> Option<u64> {
+    (usage.input_tokens.is_some() || usage.output_tokens.is_some()).then(|| {
+        usage
+            .input_tokens
+            .unwrap_or(0)
+            .saturating_add(usage.output_tokens.unwrap_or(0))
+    })
 }
 
 struct StreamedResponse {
@@ -56,6 +78,9 @@ pub struct Agent {
     context: ContextBuilder,
     runtime: crate::config::RuntimeConfig,
     tool_context: ToolContext,
+    /// Maximum context window of the active model, when known. Enables
+    /// automatic compaction before a request nears the limit.
+    context_window: Option<usize>,
 }
 
 impl Agent {
@@ -74,6 +99,7 @@ impl Agent {
             context,
             runtime,
             tool_context,
+            context_window: None,
         }
     }
 
@@ -143,6 +169,50 @@ impl Agent {
     pub fn with_max_iterations(mut self, max_iterations: usize) -> Self {
         self.runtime.max_tool_iterations = max_iterations;
         self
+    }
+
+    /// Supply the active model's context window so the agent can compact
+    /// automatically when a turn approaches it.
+    pub fn with_context_window(mut self, context_window: Option<usize>) -> Self {
+        self.context_window = context_window.filter(|window| *window > 0);
+        self
+    }
+
+    fn should_auto_compact(&self, used_tokens: Option<u64>) -> bool {
+        let Some(window) = self.context_window else {
+            return false;
+        };
+        let Some(used) = used_tokens else {
+            return false;
+        };
+        let threshold = (window as u64).saturating_mul(AUTO_COMPACT_THRESHOLD_PERCENT) / 100;
+        threshold > 0 && used >= threshold
+    }
+
+    /// Compact automatically without aborting the user's turn on a recoverable
+    /// summarization failure. Cancellation is still fatal so Ctrl+C always stops.
+    async fn try_auto_compact<U: AgentUi>(
+        &self,
+        store: &SessionStore,
+        session: &mut Session,
+        ui: &mut U,
+        cancellation: &Cancellation,
+    ) -> Result<bool> {
+        ui.on_compaction_started();
+        match self
+            .compact_with_cancel(store, session, None, cancellation)
+            .await
+        {
+            Ok(outcome) => {
+                ui.on_compaction_finished(&outcome);
+                Ok(true)
+            }
+            Err(HiloError::Cancelled) => Err(HiloError::Cancelled),
+            Err(error) => {
+                ui.on_compaction_failed(&error.to_string());
+                Ok(false)
+            }
+        }
     }
 
     /// Tools advertised to the model for the active tool mode.
@@ -225,9 +295,12 @@ impl Agent {
                 content: summary.clone(),
             },
         )?;
+        session.meta.last_context_tokens = None;
+        store.save_meta(&mut session.meta)?;
         Ok(CompactionOutcome {
             summary,
             entries_summarized,
+            usage: response.usage,
         })
     }
 
@@ -280,6 +353,7 @@ impl Agent {
         let mut total_tool_calls = 0usize;
         let mut total_usage = TokenUsage::default();
         let mut context_tokens = None;
+        let mut last_context_tokens = session.meta.last_context_tokens;
 
         for _ in 0..self.runtime.max_tool_iterations {
             if cancellation.is_cancelled() {
@@ -287,6 +361,18 @@ impl Agent {
             }
             if started.elapsed() > Duration::from_secs(self.runtime.max_turn_secs) {
                 return Err(HiloError::Timeout(self.runtime.max_turn_secs));
+            }
+
+            // A previous round reported near-full usage and has now finished
+            // all of its tool calls, so it is safe to summarize before the next
+            // model request. This keeps call/result pairs intact in history.
+            if self.should_auto_compact(last_context_tokens) {
+                let compacted = self
+                    .try_auto_compact(store, session, ui, cancellation)
+                    .await?;
+                if compacted {
+                    context_tokens = None;
+                }
             }
 
             let messages = self
@@ -304,6 +390,9 @@ impl Agent {
             if let Some(input) = response.usage.input_tokens {
                 context_tokens = Some(input);
             }
+            let response_usage = response.usage.clone();
+            let response_tokens = usage_total(&response_usage);
+            session.meta.last_context_tokens = response_tokens;
 
             if !response.reasoning.trim().is_empty() {
                 store.append(
@@ -322,6 +411,14 @@ impl Agent {
             )?;
 
             if response.tool_calls.is_empty() {
+                if self.should_auto_compact(response_tokens) {
+                    let compacted = self
+                        .try_auto_compact(store, session, ui, cancellation)
+                        .await?;
+                    if compacted {
+                        context_tokens = None;
+                    }
+                }
                 return Ok(TurnOutcome {
                     text: response.text,
                     tool_calls: total_tool_calls,
@@ -331,6 +428,7 @@ impl Agent {
                     elapsed: started.elapsed(),
                 });
             }
+            last_context_tokens = response_tokens;
 
             let calls = response.tool_calls;
             for (index, call) in calls.iter().enumerate() {
@@ -380,7 +478,7 @@ impl Agent {
                 EntryKind::ToolResult {
                     tool_call_id: call.id.clone(),
                     tool_name: call.name.clone(),
-                    content: "tool call cancelled by user".to_string(),
+                    content: TOOL_CANCELLED_RESULT.to_string(),
                     is_error: true,
                 },
             )?;
@@ -455,6 +553,7 @@ impl Agent {
         if cancellation.is_cancelled() {
             return Err(HiloError::Cancelled);
         }
+        let tool_generation = cancellation.tool_generation();
 
         // Code Mode: one tool replaces the list, and its nested calls come back
         // through this same method so permissions and presentation match.
@@ -494,6 +593,12 @@ impl Agent {
                     _ = cancellation.cancelled() => {
                         ui.on_approval_closed(&request.id);
                         return Err(HiloError::Cancelled);
+                    }
+                    _ = cancellation.tool_cancelled(tool_generation) => {
+                        ui.on_approval_closed(&request.id);
+                        let outcome = ToolOutcome::error(TOOL_CANCELLED_RESULT);
+                        ui.on_tool_result(call, &outcome);
+                        return Ok(outcome);
                     }
                     result = tokio::time::timeout(
                         Duration::from_secs(self.runtime.approval_timeout_secs),
@@ -537,6 +642,11 @@ impl Agent {
         if cancellation.is_cancelled() {
             return Err(HiloError::Cancelled);
         }
+        if cancellation.tool_generation() != tool_generation {
+            let outcome = ToolOutcome::error(TOOL_CANCELLED_RESULT);
+            ui.on_tool_result(call, &outcome);
+            return Ok(outcome);
+        }
 
         ui.on_tool_start(call);
         let outcome = match tool {
@@ -554,6 +664,9 @@ impl Agent {
                         _ = cancellation.cancelled() => {
                             return Err(HiloError::Cancelled);
                         }
+                        _ = cancellation.tool_cancelled(tool_generation) => {
+                            ToolOutcome::error(TOOL_CANCELLED_RESULT)
+                        }
                         result = tokio::time::timeout(
                             timeout,
                             tool.execute(&self.tool_context, call.arguments.clone()),
@@ -570,7 +683,10 @@ impl Agent {
                     }
                 }
             }
-            None => self.run_program(call, ui, cancellation).await?,
+            None => {
+                self.run_program(call, ui, cancellation, tool_generation)
+                    .await?
+            }
         };
 
         ui.on_tool_result(call, &outcome);
@@ -631,6 +747,7 @@ impl Agent {
         call: &ToolCall,
         ui: &mut U,
         cancellation: &Cancellation,
+        tool_generation: u64,
     ) -> Result<ToolOutcome> {
         let Some(code) = call
             .arguments
@@ -646,7 +763,21 @@ impl Agent {
         let limits = program::limits(&self.runtime);
         let names = self.tools.names();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<program::HostCall>();
-        let script_cancel = cancellation.clone();
+        // The interpreter only understands one cancellation flag, so bridge
+        // both turn abort and cancel-current-tool requests into a script-local
+        // signal. That keeps the outer turn alive when only the tool is
+        // cancelled.
+        let script_cancel = Cancellation::new();
+        let bridge = {
+            let turn_cancel = cancellation.clone();
+            let script_cancel = script_cancel.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = turn_cancel.cancelled() => script_cancel.cancel(),
+                    _ = turn_cancel.tool_cancelled(tool_generation) => script_cancel.cancel(),
+                }
+            })
+        };
         let mut handle = tokio::task::spawn_blocking(move || {
             let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
             program::run(&code, &name_refs, tx, limits, script_cancel)
@@ -689,6 +820,15 @@ impl Agent {
             }
         };
 
+        bridge.abort();
+        if cancellation.is_cancelled() {
+            ui.on_tool_cancelled(call);
+            return Err(HiloError::Cancelled);
+        }
+        if cancellation.tool_generation() != tool_generation {
+            return Ok(ToolOutcome::error(TOOL_CANCELLED_RESULT));
+        }
+
         let outcome = match finished {
             Ok(Ok(output)) => ToolOutcome::ok(output.text),
             Ok(Err(program::ProgramError::Cancelled)) => {
@@ -700,11 +840,6 @@ impl Agent {
             }
             Err(error) => ToolOutcome::error(format!("execute task failed: {error}")),
         };
-
-        if cancellation.is_cancelled() {
-            ui.on_tool_cancelled(call);
-            return Err(HiloError::Cancelled);
-        }
 
         Ok(outcome)
     }

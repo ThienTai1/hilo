@@ -1186,6 +1186,7 @@ dependencies = [
  "futures-util",
  "hilo-mcp",
  "hilo-program",
+ "libc",
  "p256",
  "regex",
  "reqwest 0.12.28",
