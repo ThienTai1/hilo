@@ -7,15 +7,39 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Padding},
 };
 
+/// Below this size the TUI shows a resize prompt instead of squeezing the
+/// transcript, composer, header, and footer into unusable rows.
+pub(crate) const MIN_TERMINAL_WIDTH: u16 = 40;
+pub(crate) const MIN_TERMINAL_HEIGHT: u16 = 10;
+const MIN_TRANSCRIPT_HEIGHT: u16 = 4;
+const MAX_COMPOSER_ROWS: u16 = 6;
+
 pub fn draw(f: &mut Frame, s: &mut TuiState) -> components::transcript::TranscriptLayout {
     crate::theme::apply(s.settings.values.theme);
     let area = f.area();
-    let input = components::composer::composer_height(s, area.width);
+    if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
+        draw_too_small(f, area);
+        return components::transcript::TranscriptLayout {
+            area,
+            offset: 0,
+            regions: Vec::new(),
+            background_regions: Vec::new(),
+        };
+    }
+    // Keep the transcript usable first: on short terminals the header loses
+    // its blank spacer row and the composer shrinks before the transcript.
+    let header_height = if area.height < 16 { 1 } else { 2 };
+    let reserved = header_height + 1 + MIN_TRANSCRIPT_HEIGHT;
+    let available_rows = area
+        .height
+        .saturating_sub(reserved + 2)
+        .clamp(1, MAX_COMPOSER_ROWS);
+    let input = components::composer::composer_height_limited(s, area.width, available_rows);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(2),
-            Constraint::Min(4),
+            Constraint::Length(header_height),
+            Constraint::Min(MIN_TRANSCRIPT_HEIGHT),
             Constraint::Length(input),
             Constraint::Length(1),
         ])
@@ -99,6 +123,60 @@ pub fn draw(f: &mut Frame, s: &mut TuiState) -> components::transcript::Transcri
         components::modals::palette(f, chunks[2], s);
     }
     transcript_layout
+}
+
+fn draw_too_small(f: &mut Frame, area: ratatui::layout::Rect) {
+    use ratatui::{
+        layout::{Alignment, Rect},
+        style::{Modifier, Style},
+        text::{Line, Text},
+        widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    };
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    f.render_widget(Clear, area);
+    let lines = vec![
+        Line::from(Span::styled(
+            "Terminal too small",
+            Style::default()
+                .fg(crate::theme::warning())
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(format!(
+            "Need {}×{} · current {}×{}",
+            MIN_TERMINAL_WIDTH, MIN_TERMINAL_HEIGHT, area.width, area.height
+        )),
+        Line::from("Resize the window to continue"),
+    ];
+    if area.width >= 28 && area.height >= 5 {
+        let width = area.width.min(44);
+        let height = 5.min(area.height);
+        let popup = Rect {
+            x: area.x + area.width.saturating_sub(width) / 2,
+            y: area.y + area.height.saturating_sub(height) / 2,
+            width,
+            height,
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(crate::theme::warning()));
+        let inner = block.inner(popup);
+        f.render_widget(block, popup);
+        f.render_widget(
+            Paragraph::new(lines)
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true }),
+            inner,
+        );
+    } else {
+        f.render_widget(
+            Paragraph::new(Text::from(lines))
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true }),
+            area,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +263,89 @@ mod tests {
         assert!(fitted.ends_with("/hilo"));
         assert!(fitted.chars().count() <= 20);
     }
+    fn rendered(state: &mut TuiState, width: u16, height: u16) -> String {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(frame, state);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer.cell((x, y)).unwrap().symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn tiny_terminal_shows_resize_prompt_instead_of_panicking() {
+        let mut state = state();
+        let text = rendered(&mut state, 30, 8);
+        assert!(text.contains("Terminal too small"), "{text}");
+        assert!(text.contains("current 30×8"), "{text}");
+
+        // Exactly at the threshold works, one row short falls back.
+        let at_threshold = rendered(&mut state, MIN_TERMINAL_WIDTH, MIN_TERMINAL_HEIGHT);
+        assert!(at_threshold.contains("Transcript"), "{at_threshold}");
+        assert!(
+            !at_threshold.contains("Terminal too small"),
+            "{at_threshold}"
+        );
+        let short = rendered(&mut state, MIN_TERMINAL_WIDTH, MIN_TERMINAL_HEIGHT - 1);
+        assert!(short.contains("Terminal too small"), "{short}");
+    }
+
+    #[test]
+    fn small_terminal_reserves_transcript_space_for_a_large_composer() {
+        let mut state = state();
+        state.input = (1..=30)
+            .map(|index| format!("line {index:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        state.cursor = state.input.chars().count();
+        let text = rendered(&mut state, 40, 10);
+        assert!(text.contains("Transcript"), "{text}");
+        assert!(text.contains("line 30"), "{text}");
+        assert!(text.contains("Input · line 30/30"), "{text}");
+        assert!(text.contains("enter send"), "{text}");
+        // The sidebar is hidden below 100 columns even on a normal terminal.
+        let normal = rendered(&mut state, 80, 24);
+        assert!(!normal.contains("Servers"), "{normal}");
+    }
+
+    #[test]
+    fn small_terminal_renders_modals_within_bounds() {
+        let mut help_state = state();
+        help_state.help_open = true;
+        let help = rendered(&mut help_state, 40, 10);
+        assert!(help.contains("Help"), "{help}");
+
+        let mut status_state = state();
+        status_state.status_open = true;
+        let status = rendered(&mut status_state, 40, 10);
+        assert!(status.contains("Status"), "{status}");
+
+        let mut settings_state = state();
+        settings_state.settings.open = true;
+        let settings = rendered(&mut settings_state, 40, 10);
+        assert!(settings.contains("Settings"), "{settings}");
+
+        let mut rename_state = state();
+        rename_state.rename = Some(crate::tui::state::RenameState {
+            input: "a new title for a small terminal".into(),
+            cursor: 6,
+        });
+        let rename = rendered(&mut rename_state, 40, 10);
+        assert!(rename.contains("Rename session"), "{rename}");
+    }
+
     #[test]
     fn permissions_modal_renders_policy_rows_and_session_grants() {
         use hilo_core::tools::Risk;

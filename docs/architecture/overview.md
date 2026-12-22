@@ -100,7 +100,11 @@ Both interfaces are clients of `App` and `AgentUi`:
   return the updated session to the event loop.
 - Reasoner output is hidden by default and can be opened with `Ctrl+T`.
 - Terminal restoration is guaranteed by a `Drop`-based session, including the
-  keyboard-enhancement flag used for `Shift+Enter`.
+  keyboard-enhancement flag used for `Shift+Enter` and bracketed paste.
+  Rendering is responsive: the sidebar hides below 100 columns, the header and
+  footer compact on narrow widths, the composer caps its height on short
+  terminals to preserve transcript rows, and screens below 40×10 show a resize
+  prompt.
 
 ## The agent loop
 

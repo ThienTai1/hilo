@@ -447,6 +447,15 @@ when the prompt is queued or sent. While the composer holds a long or multiline
 draft, its top border shows the cursor line, total lines, character count, and
 any stored paste blocks; the visible rows scroll to follow the cursor.
 
+The layout responds to smaller terminals. The sidebar hides below 100 columns;
+below 90 columns the header drops context usage and the session label, below 60
+columns it keeps only the Hilo badge and project path, and below 80 columns the
+footer switches to shorter key hints while keeping the status message visible.
+The composer's maximum height shrinks on short terminals so the transcript
+always retains rows, and modals clamp to the available area. Below the minimum
+usable size of 40×10, Hilo shows a centered resize prompt instead of squeezing
+the interface further.
+
 Drag across transcript messages to select them, then press `Ctrl+Y` to copy
 their text. On an empty composer, `Up`/`Down` recalls earlier prompts (the
 current draft is restored when cycling back; consecutive duplicates and slash

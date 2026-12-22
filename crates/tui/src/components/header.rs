@@ -8,16 +8,50 @@ use ratatui::{
     widgets::Paragraph,
 };
 pub(crate) fn header(f: &mut Frame, a: Rect, s: &TuiState) {
+    if a.width == 0 || a.height == 0 {
+        return;
+    }
+    let path = compact_home(&s.project);
+    let badge = Span::styled(
+        " HILO ",
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme::accent())
+            .add_modifier(Modifier::BOLD),
+    );
+    // Narrow terminals keep only the identity badge and the project path;
+    // session, context usage, and the endpoint would otherwise crowd each
+    // other out.
+    if a.width < 60 {
+        let budget = a.width.saturating_sub(8).max(1) as usize;
+        let line = Line::from(vec![
+            badge,
+            Span::raw("  "),
+            Span::styled(
+                fit_path(&path, budget),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]);
+        f.render_widget(Paragraph::new(line), a);
+        return;
+    }
+    let full = a.width >= 90;
     let (usage, usage_style) = context_usage(s);
-    let show_usage = s.settings.values.show_context_usage;
+    let show_usage = full && s.settings.values.show_context_usage;
     let context = if show_usage {
         format!("  {} / {}  ·  {usage} ", s.endpoint, s.model)
     } else {
         format!("  {} / {} ", s.endpoint, s.model)
     };
-    let context_width = (context.chars().count() as u16)
-        .min(a.width.saturating_sub(12))
-        .min(a.width);
+    let context_width = if full {
+        (context.chars().count() as u16)
+            .min(a.width.saturating_sub(12))
+            .min(a.width)
+    } else {
+        (context.chars().count() as u16).min(a.width.saturating_sub(20))
+    };
     let columns =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(context_width)]).split(a);
     let branch = s
@@ -25,32 +59,30 @@ pub(crate) fn header(f: &mut Frame, a: Rect, s: &TuiState) {
         .as_deref()
         .map(|branch| format!("  ({branch})"))
         .unwrap_or_default();
-    let session_label = match s.session_title.as_deref().map(str::trim) {
-        Some(title) if !title.is_empty() => {
-            let mut label: String = title.chars().take(24).collect();
-            if title.chars().count() > 24 {
-                label.push('…');
+    let session_label = if !full {
+        String::new()
+    } else {
+        match s.session_title.as_deref().map(str::trim) {
+            Some(title) if !title.is_empty() => {
+                let mut label: String = title.chars().take(24).collect();
+                if title.chars().count() > 24 {
+                    label.push('…');
+                }
+                format!("  ·  {label}")
             }
-            format!("  ·  {label}")
+            _ => format!("  ·  #{}", s.session_id),
         }
-        _ => format!("  ·  #{}", s.session_id),
     };
     let left_budget = columns[0].width as usize;
     let path_budget = left_budget
         .saturating_sub(8 + branch.chars().count() + session_label.chars().count())
         .max(1);
-    let path = fit_path(&compact_home(&s.project), path_budget);
+    let fitted = fit_path(&path, path_budget);
     let line = Line::from(vec![
-        Span::styled(
-            " HILO ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(theme::accent())
-                .add_modifier(Modifier::BOLD),
-        ),
+        badge,
         Span::raw("  "),
         Span::styled(
-            path,
+            fitted,
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
@@ -59,27 +91,27 @@ pub(crate) fn header(f: &mut Frame, a: Rect, s: &TuiState) {
         Span::styled(session_label, Style::default().fg(theme::accent())),
     ]);
     f.render_widget(Paragraph::new(line), columns[0]);
+    let spans = if show_usage {
+        vec![
+            Span::styled(
+                format!("{} / {}", s.endpoint, s.model),
+                Style::default().fg(theme::accent()),
+            ),
+            Span::styled("  ·  ", Style::default().fg(theme::muted())),
+            Span::styled(usage, usage_style),
+            Span::raw(" "),
+        ]
+    } else {
+        vec![
+            Span::styled(
+                format!("{} / {}", s.endpoint, s.model),
+                Style::default().fg(theme::accent()),
+            ),
+            Span::raw(" "),
+        ]
+    };
     f.render_widget(
-        Paragraph::new(Line::from(if show_usage {
-            vec![
-                Span::styled(
-                    format!("{} / {}", s.endpoint, s.model),
-                    Style::default().fg(theme::accent()),
-                ),
-                Span::styled("  ·  ", Style::default().fg(theme::muted())),
-                Span::styled(usage, usage_style),
-                Span::raw(" "),
-            ]
-        } else {
-            vec![
-                Span::styled(
-                    format!("{} / {}", s.endpoint, s.model),
-                    Style::default().fg(theme::accent()),
-                ),
-                Span::raw(" "),
-            ]
-        }))
-        .alignment(Alignment::Right),
+        Paragraph::new(Line::from(spans)).alignment(Alignment::Right),
         columns[1],
     )
 }
@@ -145,4 +177,62 @@ pub(crate) fn context_usage(s: &TuiState) -> (String, Style) {
         ),
         style,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::path::PathBuf;
+
+    fn rendered(width: u16) -> String {
+        let mut session = Session::new(SessionMeta::new(
+            PathBuf::from("/workspace/hilo"),
+            "local",
+            "qwen",
+        ));
+        session.meta.title = Some("Refactor the terminal layout".into());
+        let mut state = TuiState::from_session(&session);
+        state.project_branch = Some("dev".into());
+        state.context_window = Some(128_000);
+        state.context_tokens = Some(8_200);
+        let backend = TestBackend::new(width, 1);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| header(frame, frame.area(), &state))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..width)
+            .map(|x| buffer.cell((x, 0)).unwrap().symbol())
+            .collect()
+    }
+
+    #[test]
+    fn narrow_header_keeps_only_badge_and_path() {
+        let row = rendered(40);
+        assert!(row.contains("HILO"), "{row}");
+        assert!(row.contains("hilo"), "{row}");
+        assert!(!row.contains("qwen"), "{row}");
+        assert!(!row.contains("dev"), "{row}");
+    }
+
+    #[test]
+    fn medium_header_drops_usage_and_session_but_keeps_endpoint() {
+        let row = rendered(70);
+        assert!(row.contains("HILO"), "{row}");
+        assert!(row.contains("qwen"), "{row}");
+        assert!(row.contains("dev"), "{row}");
+        assert!(!row.contains("%"), "{row}");
+        assert!(!row.contains("Refactor"), "{row}");
+    }
+
+    #[test]
+    fn wide_header_shows_session_and_context_usage() {
+        let row = rendered(110);
+        assert!(row.contains("HILO"), "{row}");
+        assert!(row.contains("dev"), "{row}");
+        assert!(row.contains("Refactor"), "{row}");
+        assert!(row.contains("(6.4%)"), "{row}");
+    }
 }

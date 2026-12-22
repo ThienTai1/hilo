@@ -80,7 +80,14 @@ pub(crate) fn composer(f: &mut Frame, a: Rect, s: &TuiState) {
     f.render_widget(&textarea, text_area);
 }
 
+#[cfg(test)]
 pub(crate) fn composer_height(s: &TuiState, width: u16) -> u16 {
+    composer_height_limited(s, width, 6)
+}
+
+/// Wrapped-row height capped by the caller so short terminals can reserve
+/// space for the transcript.
+pub(crate) fn composer_height_limited(s: &TuiState, width: u16, max_rows: u16) -> u16 {
     let content_width = width.saturating_sub(4).max(1) as usize;
     let visual_rows = if s.input.is_empty() {
         1
@@ -90,8 +97,9 @@ pub(crate) fn composer_height(s: &TuiState, width: u16) -> u16 {
             .map(|line| line.chars().count().div_ceil(content_width).max(1))
             .sum::<usize>()
     };
+    let max_rows = max_rows.max(1) as usize;
     // Top and bottom separators plus the wrapped input rows.
-    (visual_rows.clamp(1, 6) as u16) + 2
+    (visual_rows.clamp(1, max_rows) as u16) + 2
 }
 
 #[cfg(test)]
@@ -119,6 +127,18 @@ mod tests {
         s.input = "🥳".repeat(100);
         assert_eq!(composer_height(&s, 10), 8, "input rows stay capped");
     }
+    #[test]
+    fn limited_height_clamps_for_short_terminals() {
+        let mut s = state();
+        s.input = (1..=12)
+            .map(|index| format!("line {index:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(composer_height_limited(&s, 80, 6), 8);
+        assert_eq!(composer_height_limited(&s, 80, 2), 4);
+        assert_eq!(composer_height_limited(&s, 80, 0), 3);
+    }
+
     #[test]
     fn large_multiline_input_shows_cursor_line_indicator_and_scrolls_to_end() {
         use ratatui::{Terminal, backend::TestBackend};

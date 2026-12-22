@@ -161,6 +161,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "Diffs",
                 "edit/write cards auto-expand; press d while focused or use /diff",
             ),
+            (
+                "Small layouts",
+                "sidebar hides below 100 cols; header/footer compact; minimum 40×10",
+            ),
         ],
     ),
 ];

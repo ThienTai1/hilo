@@ -10,7 +10,15 @@ use ratatui::{
 };
 const SPINNER: [&str; 4] = ["·", "⠋", "⠙", "⠸"];
 pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
-    let hint = footer_hint(s);
+    if a.width == 0 || a.height == 0 {
+        return;
+    }
+    let full_hint = a.width >= 80;
+    let hint = if full_hint {
+        footer_hint(s)
+    } else {
+        footer_hint_compact(s)
+    };
     let (marker, marker_style) = footer_marker(s);
     let mut status = if let Some(question) = &s.question {
         format!(
@@ -45,8 +53,17 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
         status.push_str(" · ");
         status.push_str(&label);
     }
-    let hint_width = (hint.chars().count() as u16).min(a.width);
-    let git = git_indicator(s);
+    // On narrow terminals leave room for the status text and use a shorter
+    // hint instead of letting the full key reference swallow the footer.
+    let max_hint = if full_hint {
+        a.width
+    } else {
+        a.width.saturating_sub(12).max(8)
+    };
+    let hint_width = (hint.chars().count() as u16).min(a.width).min(max_hint);
+    // The git badge is useful context but the first thing to drop when the
+    // terminal is narrower than a full desktop layout.
+    let git = (a.width >= 100).then(|| git_indicator(s)).flatten();
     let git_width = git
         .as_ref()
         .map(|label| {
@@ -88,6 +105,62 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
             .alignment(Alignment::Right),
         columns[2],
     )
+}
+
+/// Short single-line key hints used below 80 columns so the status message
+/// stays visible.
+fn footer_hint_compact(s: &TuiState) -> &'static str {
+    if s.cancel_armed && s.cancel_tool_armed {
+        "Esc again: cancel tool"
+    } else if s.cancel_armed && s.running {
+        "Esc again: stop turn"
+    } else if let Some(question) = &s.question {
+        if question.editing {
+            "type · enter save · esc back"
+        } else if question.current().multi_select {
+            "↑↓ · space/enter · esc"
+        } else {
+            "↑↓ · enter choose · esc"
+        }
+    } else if s.pending.is_some() {
+        "y allow · a always · n reject"
+    } else if let Some(prompt) = &s.auth_prompt {
+        if matches!(prompt.prompt, AuthPrompt::Select { .. }) {
+            "↑↓ · enter · esc"
+        } else {
+            "enter submit · esc"
+        }
+    } else if s.help_open {
+        "↑↓ scroll · enter/esc"
+    } else if s.permissions_modal.is_some() {
+        "↑↓ · enter · x · c · esc"
+    } else if s.status_open {
+        "↑↓ scroll · enter/esc"
+    } else if s.transcript_focus {
+        "↑↓ · enter · d · r · esc"
+    } else if s.search_active() && s.input.is_empty() && !s.running {
+        "n/N match · esc clear"
+    } else if s.history_index.is_some() && !s.running {
+        "↑↓ history · enter send"
+    } else if s.settings.open {
+        "↑↓ · enter · s save · esc"
+    } else if s.session_picker_open && s.session_picker_filtering {
+        "type · enter/esc · ^U clear"
+    } else if s.session_picker_open {
+        "↑↓ · / filter · r · d · enter"
+    } else if s.model_picker_open {
+        "↑↓ · enter choose · esc"
+    } else if s.fork_picker_open {
+        "↑↓ · enter fork · esc"
+    } else if s.auth_busy {
+        "waiting for sign-in"
+    } else if s.running {
+        "enter queue · esc cancel"
+    } else if !s.prompt_history.is_empty() {
+        "enter send · ↑↓ history"
+    } else {
+        "enter send · / help · ^C quit"
+    }
 }
 
 fn queue_label(s: &TuiState) -> Option<String> {
@@ -320,6 +393,56 @@ mod tests {
         assert!(row.contains("working…"));
         assert!(row.contains("↑1.2k ↓80"));
         assert!(row.contains("enter queue"));
+    }
+
+    #[test]
+    fn narrow_footer_uses_compact_hints_and_preserves_status() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut s = state();
+        s.status = "ready".into();
+        let backend = TestBackend::new(40, 1);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| footer(frame, frame.area(), &s))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..40)
+            .map(|x| buffer.cell((x, 0)).unwrap().symbol())
+            .collect();
+        assert!(row.contains("ready"), "{row}");
+        assert!(row.contains("enter send"), "{row}");
+        assert!(!row.contains("ctrl-c quit"), "{row}");
+    }
+
+    #[test]
+    fn narrow_footer_hides_git_badge_but_wide_footer_shows_it() {
+        use hilo_core::project::git::{GitFileChange, GitStatus};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut s = state();
+        s.status = "ready".into();
+        s.git_status = Some(GitStatus {
+            dirty: true,
+            files: vec![GitFileChange {
+                status: " M".into(),
+                path: "src/lib.rs".into(),
+                original_path: None,
+            }],
+        });
+        let render = |width: u16, state: &TuiState| -> String {
+            let backend = TestBackend::new(width, 1);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| footer(frame, frame.area(), state))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..width)
+                .map(|x| buffer.cell((x, 0)).unwrap().symbol())
+                .collect()
+        };
+        assert!(!render(80, &s).contains("git dirty"));
+        assert!(render(120, &s).contains("git dirty"));
     }
 
     #[test]
