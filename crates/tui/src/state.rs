@@ -245,6 +245,25 @@ pub struct PastedChunk {
     pub text: String,
 }
 
+/// Point-in-time composer contents stored on the undo/redo stacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposerSnapshot {
+    pub input: String,
+    pub cursor: usize,
+    pub paste_chunks: Vec<PastedChunk>,
+}
+
+/// Adjacent edits of the same kind collapse into one undo step so typing or
+/// holding Backspace does not require one Ctrl+Z per character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ComposerEditKind {
+    Typing,
+    Deleting,
+}
+
+/// Maximum undo snapshots retained; bounds memory for very large drafts.
+pub const MAX_COMPOSER_UNDO: usize = 100;
+
 /// Pasted text at or above either threshold collapses to a placeholder token.
 pub const LARGE_PASTE_CHARS: usize = 800;
 pub const LARGE_PASTE_LINES: usize = 10;
@@ -293,6 +312,53 @@ fn paste_token(index: usize, text: &str) -> String {
 
 fn single_line_paste(text: &str) -> String {
     text.replace('\n', " ")
+}
+
+fn word_char_class(character: char) -> u8 {
+    if character.is_whitespace() {
+        0
+    } else if character.is_alphanumeric() || character == '_' {
+        1
+    } else {
+        2
+    }
+}
+
+/// Cursor index at the start of the previous word/punctuation run.
+fn word_left_index(chars: &[char], cursor: usize) -> usize {
+    let mut index = cursor.min(chars.len());
+    while index > 0 && chars[index - 1].is_whitespace() {
+        index -= 1;
+    }
+    if index == 0 {
+        return 0;
+    }
+    let class = word_char_class(chars[index - 1]);
+    while index > 0
+        && !chars[index - 1].is_whitespace()
+        && word_char_class(chars[index - 1]) == class
+    {
+        index -= 1;
+    }
+    index
+}
+
+/// Cursor index at the end of the next word/punctuation run, skipping any
+/// intervening whitespace.
+fn word_right_index(chars: &[char], cursor: usize) -> usize {
+    let len = chars.len();
+    let mut index = cursor.min(len);
+    while index < len && chars[index].is_whitespace() {
+        index += 1;
+    }
+    if index >= len {
+        return len;
+    }
+    let class = word_char_class(chars[index]);
+    while index < len && !chars[index].is_whitespace() && word_char_class(chars[index]) == class {
+        index += 1;
+    }
+    index
 }
 pub enum Action {
     None,
@@ -827,6 +893,10 @@ pub struct TuiState {
     pub cursor: usize,
     /// Large paste blocks referenced by placeholder tokens in `input`.
     pub paste_chunks: Vec<PastedChunk>,
+    /// Composer undo/redo history and the edit kind currently being coalesced.
+    pub undo_stack: Vec<ComposerSnapshot>,
+    pub redo_stack: Vec<ComposerSnapshot>,
+    last_composer_edit: Option<ComposerEditKind>,
     pub running: bool,
     pub pending: Option<PendingApproval>,
     pub question: Option<PendingQuestion>,
@@ -1009,6 +1079,7 @@ impl TuiState {
         self.input.clear();
         self.cursor = 0;
         self.paste_chunks.clear();
+        self.clear_composer_undo();
         self.reset_history_nav();
         self.palette_dismissed = true;
         self.cancel_armed = false;
@@ -1061,6 +1132,159 @@ impl TuiState {
         }
     }
 
+    fn composer_snapshot(&self) -> ComposerSnapshot {
+        ComposerSnapshot {
+            input: self.input.clone(),
+            cursor: self.cursor,
+            paste_chunks: self.paste_chunks.clone(),
+        }
+    }
+
+    fn restore_composer_snapshot(&mut self, snapshot: ComposerSnapshot) {
+        self.input = snapshot.input;
+        self.cursor = snapshot.cursor.min(self.input.chars().count());
+        self.paste_chunks = snapshot.paste_chunks;
+    }
+
+    /// Save the current composer before a mutation. `kind` merges consecutive
+    /// typing/deletion runs into a single undo entry; `None` always starts a
+    /// new entry.
+    fn record_composer_edit(&mut self, kind: Option<ComposerEditKind>) {
+        let merge =
+            kind.is_some() && kind == self.last_composer_edit && !self.undo_stack.is_empty();
+        if !merge {
+            self.undo_stack.push(self.composer_snapshot());
+            if self.undo_stack.len() > MAX_COMPOSER_UNDO {
+                let overflow = self.undo_stack.len() - MAX_COMPOSER_UNDO;
+                self.undo_stack.drain(..overflow);
+            }
+        }
+        self.redo_stack.clear();
+        self.last_composer_edit = kind;
+    }
+
+    fn break_composer_edit(&mut self) {
+        self.last_composer_edit = None;
+    }
+
+    fn clear_composer_undo(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_composer_edit = None;
+    }
+
+    fn undo_composer(&mut self) {
+        let Some(previous) = self.undo_stack.pop() else {
+            self.status = "nothing to undo".into();
+            return;
+        };
+        let current = self.composer_snapshot();
+        self.redo_stack.push(current);
+        self.restore_composer_snapshot(previous);
+        self.last_composer_edit = None;
+        self.reset_history_nav();
+        self.status = "undo".into();
+    }
+
+    fn redo_composer(&mut self) {
+        let Some(next) = self.redo_stack.pop() else {
+            self.status = "nothing to redo".into();
+            return;
+        };
+        let current = self.composer_snapshot();
+        self.undo_stack.push(current);
+        if self.undo_stack.len() > MAX_COMPOSER_UNDO {
+            let overflow = self.undo_stack.len() - MAX_COMPOSER_UNDO;
+            self.undo_stack.drain(..overflow);
+        }
+        self.restore_composer_snapshot(next);
+        self.last_composer_edit = None;
+        self.reset_history_nav();
+        self.status = "redo".into();
+    }
+
+    /// Drop placeholder chunks whose tokens are no longer present in the
+    /// composer after an edit touched part of the token text.
+    fn prune_paste_chunks(&mut self) {
+        let input = &self.input;
+        self.paste_chunks
+            .retain(|chunk| input.contains(&chunk.token));
+    }
+
+    /// Move the cursor one word left (Ctrl/Alt+Left).
+    fn move_cursor_word_left(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        self.cursor = word_left_index(&chars, self.cursor);
+        self.break_composer_edit();
+    }
+
+    /// Move the cursor one word right (Ctrl/Alt+Right).
+    fn move_cursor_word_right(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        self.cursor = word_right_index(&chars, self.cursor);
+        self.break_composer_edit();
+    }
+
+    /// Delete from the cursor back to the start of the previous word.
+    fn delete_word_before_cursor(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        let start = word_left_index(&chars, self.cursor);
+        if start >= self.cursor {
+            return;
+        }
+        self.record_composer_edit(None);
+        let bytes: Vec<usize> = self.input.char_indices().map(|(index, _)| index).collect();
+        let start_byte = bytes.get(start).copied().unwrap_or(self.input.len());
+        let end_byte = bytes.get(self.cursor).copied().unwrap_or(self.input.len());
+        self.input.replace_range(start_byte..end_byte, "");
+        self.cursor = start;
+        self.prune_paste_chunks();
+        self.reset_history_nav();
+    }
+
+    /// Delete from the cursor forward to the end of the next word.
+    fn delete_word_after_cursor(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        let end = word_right_index(&chars, self.cursor);
+        if end <= self.cursor {
+            return;
+        }
+        self.record_composer_edit(None);
+        let bytes: Vec<usize> = self.input.char_indices().map(|(index, _)| index).collect();
+        let start_byte = bytes.get(self.cursor).copied().unwrap_or(self.input.len());
+        let end_byte = bytes.get(end).copied().unwrap_or(self.input.len());
+        self.input.replace_range(start_byte..end_byte, "");
+        self.prune_paste_chunks();
+        self.reset_history_nav();
+    }
+
+    /// Delete the character after the cursor, treating a paste placeholder as
+    /// one atomic unit when it starts at the cursor.
+    fn delete_after_cursor(&mut self) {
+        let byte = self.byte_index();
+        let after = &self.input[byte..];
+        if let Some(chunk) = self
+            .paste_chunks
+            .iter()
+            .find(|chunk| after.starts_with(&chunk.token))
+        {
+            let token = chunk.token.clone();
+            self.record_composer_edit(None);
+            self.input.replace_range(byte..byte + token.len(), "");
+            self.paste_chunks.retain(|chunk| chunk.token != token);
+            self.reset_history_nav();
+            return;
+        }
+        if byte >= self.input.len() {
+            return;
+        }
+        self.record_composer_edit(Some(ComposerEditKind::Deleting));
+        let n = self.input[byte..].chars().next().unwrap().len_utf8();
+        self.input.replace_range(byte..byte + n, "");
+        self.prune_paste_chunks();
+        self.reset_history_nav();
+    }
+
     /// Replace placeholder tokens in composer text with their full pasted
     /// contents, preserving order and any surrounding typed text.
     fn expand_pastes(&self, input: &str) -> String {
@@ -1095,6 +1319,7 @@ impl TuiState {
     /// Insert arbitrary pasted text at the composer cursor. Small pastes stay
     /// inline; large pastes become placeholder tokens that expand on submit.
     fn insert_composer_paste(&mut self, text: &str) {
+        self.record_composer_edit(None);
         let lines = text.split('\n').count();
         let chars = text.chars().count();
         let large = chars >= LARGE_PASTE_CHARS || lines >= LARGE_PASTE_LINES;
@@ -1282,6 +1507,7 @@ impl TuiState {
         if older {
             match self.history_index {
                 None => {
+                    self.record_composer_edit(None);
                     self.history_draft = self.input.clone();
                     let index = self.prompt_history.len() - 1;
                     self.history_index = Some(index);
@@ -1289,6 +1515,7 @@ impl TuiState {
                 }
                 Some(0) => return,
                 Some(index) => {
+                    self.record_composer_edit(None);
                     self.history_index = Some(index - 1);
                     self.input = self.prompt_history[index - 1].clone();
                 }
@@ -1298,9 +1525,11 @@ impl TuiState {
                 return;
             };
             if index + 1 < self.prompt_history.len() {
+                self.record_composer_edit(None);
                 self.history_index = Some(index + 1);
                 self.input = self.prompt_history[index + 1].clone();
             } else {
+                self.record_composer_edit(None);
                 self.history_index = None;
                 self.input = std::mem::take(&mut self.history_draft);
             }
@@ -1465,6 +1694,9 @@ impl TuiState {
             input: String::new(),
             cursor: 0,
             paste_chunks: Vec::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_composer_edit: None,
             running: false,
             pending: None,
             question: None,
@@ -1860,6 +2092,7 @@ impl TuiState {
     }
 
     fn accept_suggestion(&mut self, suggestion: &Suggestion) {
+        self.record_composer_edit(None);
         self.input = suggestion.completion.clone();
         self.cursor = suggestion
             .cursor
@@ -2245,6 +2478,7 @@ impl TuiState {
         self.input.clear();
         self.cursor = 0;
         self.paste_chunks.clear();
+        self.clear_composer_undo();
         self.reset_history_nav();
         self.cancel_armed = false;
         self.cancel_tool_armed = false;
@@ -3311,8 +3545,9 @@ impl TuiState {
                 }
                 KeyCode::Enter if self.resource_skills_tab => {
                     if let Some(index) = self.resource_skill_indices().get(self.mcp_selected)
-                        && let Some((name, _)) = self.skill_commands.get(*index)
+                        && let Some((name, _)) = self.skill_commands.get(*index).cloned()
                     {
+                        self.record_composer_edit(None);
                         self.input = format!("/skills {name} ");
                         self.cursor = self.input.chars().count();
                         self.mcp_open = false;
@@ -3647,8 +3882,10 @@ impl TuiState {
                             self.status =
                                 "only failed or cancelled bash commands can be retried".into();
                         } else if let Some(command) = entry.tool_command.clone() {
+                            self.record_composer_edit(None);
                             self.input = command;
                             self.cursor = self.input.chars().count();
+                            self.paste_chunks.clear();
                             self.transcript_focus = false;
                             self.palette_dismissed = true;
                             self.status =
@@ -3695,6 +3932,43 @@ impl TuiState {
             return Action::None;
         }
         if k.modifiers.contains(KeyModifiers::CONTROL) {
+            if !self.settings.open {
+                if matches!(k.code, KeyCode::Char('z') | KeyCode::Char('Z')) {
+                    if k.modifiers.contains(KeyModifiers::SHIFT) {
+                        self.redo_composer();
+                    } else {
+                        self.undo_composer();
+                    }
+                    return Action::None;
+                }
+                if matches!(k.code, KeyCode::Char('r') | KeyCode::Char('R')) {
+                    self.redo_composer();
+                    return Action::None;
+                }
+                if matches!(k.code, KeyCode::Char('w') | KeyCode::Char('W')) {
+                    self.delete_word_before_cursor();
+                    return Action::None;
+                }
+                match k.code {
+                    KeyCode::Left => {
+                        self.move_cursor_word_left();
+                        return Action::None;
+                    }
+                    KeyCode::Right => {
+                        self.move_cursor_word_right();
+                        return Action::None;
+                    }
+                    KeyCode::Backspace => {
+                        self.delete_word_before_cursor();
+                        return Action::None;
+                    }
+                    KeyCode::Delete => {
+                        self.delete_word_after_cursor();
+                        return Action::None;
+                    }
+                    _ => {}
+                }
+            }
             if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
                 return self.copy_command(None);
             }
@@ -3725,6 +3999,7 @@ impl TuiState {
             }
             return match k.code {
                 KeyCode::Char('j') => {
+                    self.record_composer_edit(None);
                     self.reset_history_nav();
                     self.input.insert(self.byte_index(), '\n');
                     self.cursor += 1;
@@ -3814,6 +4089,7 @@ impl TuiState {
                 if k.modifiers
                     .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
             {
+                self.record_composer_edit(None);
                 self.reset_history_nav();
                 self.input.insert(self.byte_index(), '\n');
                 self.cursor += 1;
@@ -3825,6 +4101,7 @@ impl TuiState {
                 Action::SaveSettings(self.settings.values.clone())
             }
             KeyCode::Char(c) => {
+                self.record_composer_edit(Some(ComposerEditKind::Typing));
                 self.reset_history_nav();
                 let i = self
                     .input
@@ -3838,9 +4115,25 @@ impl TuiState {
                 self.palette_dismissed = false;
                 Action::None
             }
+            KeyCode::Backspace
+                if k.modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.delete_word_before_cursor();
+                Action::None
+            }
             KeyCode::Backspace => {
                 self.reset_history_nav();
-                if !self.remove_paste_token_before_cursor() && self.cursor > 0 {
+                let index = self.byte_index();
+                let token_before = self
+                    .paste_chunks
+                    .iter()
+                    .any(|chunk| self.input[..index].ends_with(&chunk.token));
+                if token_before {
+                    self.record_composer_edit(None);
+                    self.remove_paste_token_before_cursor();
+                } else if self.cursor > 0 {
+                    self.record_composer_edit(Some(ComposerEditKind::Deleting));
                     let i = self
                         .input
                         .char_indices()
@@ -3849,23 +4142,53 @@ impl TuiState {
                         .unwrap_or(0);
                     let n = self.input[i..].chars().next().unwrap().len_utf8();
                     self.input.replace_range(i..i + n, "");
-                    self.cursor -= 1
+                    self.cursor -= 1;
+                    self.prune_paste_chunks();
                 }
                 Action::None
             }
+            KeyCode::Delete
+                if k.modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.delete_word_after_cursor();
+                Action::None
+            }
+            KeyCode::Delete => {
+                self.delete_after_cursor();
+                Action::None
+            }
+            KeyCode::Left
+                if k.modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.move_cursor_word_left();
+                Action::None
+            }
             KeyCode::Left => {
+                self.break_composer_edit();
                 self.cursor = self.cursor.saturating_sub(1);
                 Action::None
             }
+            KeyCode::Right
+                if k.modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.move_cursor_word_right();
+                Action::None
+            }
             KeyCode::Right => {
+                self.break_composer_edit();
                 self.cursor = (self.cursor + 1).min(self.input.chars().count());
                 Action::None
             }
             KeyCode::Home => {
+                self.break_composer_edit();
                 self.cursor = 0;
                 Action::None
             }
             KeyCode::End => {
+                self.break_composer_edit();
                 self.cursor = self.input.chars().count();
                 Action::None
             }
@@ -3882,9 +4205,12 @@ impl TuiState {
                 Action::None
             }
             KeyCode::Esc => {
-                self.input.clear();
-                self.cursor = 0;
-                self.paste_chunks.clear();
+                if !self.input.is_empty() || !self.paste_chunks.is_empty() {
+                    self.record_composer_edit(None);
+                    self.input.clear();
+                    self.cursor = 0;
+                    self.paste_chunks.clear();
+                }
                 self.reset_history_nav();
                 Action::None
             }
@@ -6716,5 +7042,277 @@ mod paste_tests {
         state.paste_text("ignored");
         assert!(state.input.is_empty());
         assert!(state.paste_chunks.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod composer_edit_tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn press_mod(state: &mut TuiState, code: KeyCode, modifiers: KeyModifiers) -> Action {
+        state.handle_key(KeyEvent::new(code, modifiers))
+    }
+
+    fn type_text(state: &mut TuiState, text: &str) {
+        for character in text.chars() {
+            press(state, KeyCode::Char(character));
+        }
+    }
+
+    fn ctrl(state: &mut TuiState, character: char) {
+        press_mod(state, KeyCode::Char(character), KeyModifiers::CONTROL);
+    }
+
+    #[test]
+    fn typing_run_undoes_and_redoes_as_one_step() {
+        let mut state = state();
+        type_text(&mut state, "hello");
+        assert_eq!(state.input, "hello");
+        assert_eq!(state.cursor, 5);
+
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, "");
+        assert_eq!(state.cursor, 0);
+        assert_eq!(state.status, "undo");
+
+        press_mod(
+            &mut state,
+            KeyCode::Char('z'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        assert_eq!(state.input, "hello");
+        assert_eq!(state.cursor, 5);
+        assert_eq!(state.status, "redo");
+
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, "");
+        ctrl(&mut state, 'r');
+        assert_eq!(state.input, "hello");
+
+        ctrl(&mut state, 'z');
+        type_text(&mut state, "x");
+        assert_eq!(state.input, "x");
+        ctrl(&mut state, 'r');
+        assert_eq!(state.input, "x", "a fresh edit clears the redo stack");
+        assert_eq!(state.status, "nothing to redo");
+    }
+
+    #[test]
+    fn consecutive_deletions_group_but_new_typing_does_not() {
+        let mut state = state();
+        type_text(&mut state, "abc");
+        press(&mut state, KeyCode::Backspace);
+        press(&mut state, KeyCode::Backspace);
+        assert_eq!(state.input, "a");
+
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, "abc");
+        assert_eq!(state.cursor, 3);
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, "");
+        ctrl(&mut state, 'r');
+        assert_eq!(state.input, "abc");
+        ctrl(&mut state, 'r');
+        assert_eq!(state.input, "a");
+    }
+
+    #[test]
+    fn cursor_movement_breaks_the_typing_undo_group() {
+        let mut state = state();
+        type_text(&mut state, "hello");
+        press(&mut state, KeyCode::Left);
+        press(&mut state, KeyCode::Left);
+        assert_eq!(state.cursor, 3);
+        type_text(&mut state, "X");
+        assert_eq!(state.input, "helXlo");
+        assert_eq!(state.cursor, 4);
+
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, "hello");
+        assert_eq!(state.cursor, 3);
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, "");
+    }
+
+    #[test]
+    fn word_motion_steps_over_words_punctuation_and_unicode() {
+        let mut state = state();
+        state.input = "foo bar.baz  qux".into();
+        state.cursor = state.input.chars().count();
+
+        press_mod(&mut state, KeyCode::Left, KeyModifiers::CONTROL);
+        assert_eq!(state.cursor, 13, "start of qux");
+        press_mod(&mut state, KeyCode::Left, KeyModifiers::ALT);
+        assert_eq!(state.cursor, 8, "start of baz");
+        press_mod(&mut state, KeyCode::Left, KeyModifiers::CONTROL);
+        assert_eq!(state.cursor, 7, "the dot is its own punctuation run");
+        press_mod(&mut state, KeyCode::Left, KeyModifiers::CONTROL);
+        assert_eq!(state.cursor, 4, "start of bar");
+        press_mod(&mut state, KeyCode::Left, KeyModifiers::CONTROL);
+        assert_eq!(state.cursor, 0, "start of foo");
+
+        press_mod(&mut state, KeyCode::Right, KeyModifiers::CONTROL);
+        assert_eq!(state.cursor, 3, "end of foo");
+        press_mod(&mut state, KeyCode::Right, KeyModifiers::ALT);
+        assert_eq!(state.cursor, 7, "end of bar");
+        press_mod(&mut state, KeyCode::Right, KeyModifiers::CONTROL);
+        assert_eq!(state.cursor, 8, "end of the dot");
+        press_mod(&mut state, KeyCode::Right, KeyModifiers::CONTROL);
+        assert_eq!(state.cursor, 11, "end of baz");
+        press_mod(&mut state, KeyCode::Right, KeyModifiers::CONTROL);
+        assert_eq!(state.cursor, 16, "end of qux");
+
+        state.input = "héllo 世界".into();
+        state.cursor = state.input.chars().count();
+        press_mod(&mut state, KeyCode::Left, KeyModifiers::CONTROL);
+        assert_eq!(state.cursor, 6);
+        press_mod(&mut state, KeyCode::Left, KeyModifiers::CONTROL);
+        assert_eq!(state.cursor, 0);
+        press_mod(&mut state, KeyCode::Right, KeyModifiers::CONTROL);
+        assert_eq!(state.cursor, 5);
+    }
+
+    #[test]
+    fn word_deletion_handles_backward_forward_and_ctrl_w() {
+        let mut state = state();
+        state.input = "foo bar.baz  qux".into();
+        state.cursor = state.input.chars().count();
+
+        press_mod(&mut state, KeyCode::Backspace, KeyModifiers::CONTROL);
+        assert_eq!(state.input, "foo bar.baz  ");
+        assert_eq!(state.cursor, 13);
+        press_mod(&mut state, KeyCode::Backspace, KeyModifiers::ALT);
+        assert_eq!(state.input, "foo bar.");
+        assert_eq!(state.cursor, 8);
+        ctrl(&mut state, 'w');
+        assert_eq!(state.input, "foo bar");
+        assert_eq!(state.cursor, 7);
+        ctrl(&mut state, 'w');
+        assert_eq!(state.input, "foo ");
+        assert_eq!(state.cursor, 4);
+
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, "foo bar");
+        assert_eq!(state.cursor, 7);
+
+        state.input = "foo bar".into();
+        state.cursor = 0;
+        press_mod(&mut state, KeyCode::Delete, KeyModifiers::CONTROL);
+        assert_eq!(state.input, " bar");
+        assert_eq!(state.cursor, 0);
+        press_mod(&mut state, KeyCode::Delete, KeyModifiers::ALT);
+        assert_eq!(state.input, "");
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, " bar");
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, "foo bar");
+    }
+
+    #[test]
+    fn plain_delete_removes_forward_and_is_undoable() {
+        let mut state = state();
+        state.input = "abc".into();
+        state.cursor = 1;
+        press(&mut state, KeyCode::Delete);
+        assert_eq!(state.input, "ac");
+        assert_eq!(state.cursor, 1);
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, "abc");
+        assert_eq!(state.cursor, 1);
+
+        // Delete at the end is a no-op and does not add an undo step.
+        state.cursor = 3;
+        press(&mut state, KeyCode::Delete);
+        assert_eq!(state.input, "abc");
+        assert!(state.undo_stack.is_empty());
+        assert_eq!(state.redo_stack.len(), 1, "no-op delete kept redo intact");
+    }
+
+    #[test]
+    fn paste_placeholders_are_atomic_for_delete_and_restored_by_undo() {
+        let mut state = state();
+        let body = (1..=12)
+            .map(|index| format!("line {index:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        state.paste_text(&format!("{body}\n"));
+        assert_eq!(state.paste_chunks.len(), 1);
+        let token = state.input.clone();
+
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, "");
+        assert!(state.paste_chunks.is_empty());
+        ctrl(&mut state, 'r');
+        assert_eq!(state.input, token);
+        assert_eq!(state.paste_chunks.len(), 1);
+
+        press(&mut state, KeyCode::Home);
+        press(&mut state, KeyCode::Delete);
+        assert_eq!(state.input, "");
+        assert!(state.paste_chunks.is_empty());
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, token);
+        assert_eq!(state.paste_chunks.len(), 1);
+        assert!(
+            matches!(press(&mut state, KeyCode::Enter), Action::Submit(prompt) if prompt == body)
+        );
+        assert!(state.undo_stack.is_empty());
+    }
+
+    #[test]
+    fn escape_clear_and_history_recall_are_undoable() {
+        let mut edit_state = state();
+        type_text(&mut edit_state, "hello");
+        press(&mut edit_state, KeyCode::Esc);
+        assert_eq!(edit_state.input, "");
+        ctrl(&mut edit_state, 'z');
+        assert_eq!(edit_state.input, "hello");
+        assert_eq!(edit_state.cursor, 5);
+
+        let mut history_state = state();
+        history_state.prompt_history = vec!["first".into(), "second".into()];
+        type_text(&mut history_state, "draft");
+        press(&mut history_state, KeyCode::Up);
+        assert_eq!(history_state.input, "second");
+        ctrl(&mut history_state, 'z');
+        assert_eq!(history_state.input, "draft");
+        assert_eq!(history_state.cursor, 5);
+    }
+
+    #[test]
+    fn undo_history_is_bounded_and_starts_fresh_after_submit() {
+        let mut state = state();
+        for index in 0..(MAX_COMPOSER_UNDO + 20) {
+            press(&mut state, KeyCode::Left);
+            type_text(&mut state, "x");
+            press(&mut state, KeyCode::End);
+            let _ = index;
+        }
+        assert_eq!(state.undo_stack.len(), MAX_COMPOSER_UNDO);
+
+        state.input.clear();
+        state.cursor = 0;
+        state.clear_composer_undo();
+        type_text(&mut state, "hello");
+        assert!(
+            matches!(press(&mut state, KeyCode::Enter), Action::Submit(prompt) if prompt == "hello")
+        );
+        ctrl(&mut state, 'z');
+        assert_eq!(state.input, "");
+        assert_eq!(state.status, "nothing to undo");
     }
 }

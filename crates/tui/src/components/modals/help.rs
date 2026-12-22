@@ -112,6 +112,19 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "recall earlier prompts (or tool cards with Alt)",
             ),
             ("Shift+Enter / Alt+Enter", "insert a newline"),
+            (
+                "Ctrl+Z / Ctrl+Shift+Z",
+                "undo / redo composer edits (Ctrl+R redoes)",
+            ),
+            ("Ctrl/Alt+← / →", "move the composer cursor by word"),
+            (
+                "Ctrl+Backspace / Delete",
+                "delete previous / next word (Ctrl+W deletes backward)",
+            ),
+            (
+                "Delete",
+                "delete the character or paste block at the cursor",
+            ),
             ("Ctrl+C", "interrupt a turn; quit when idle"),
             ("Ctrl+F", "search the transcript (n/N cycle, Esc clears)"),
             (

@@ -346,6 +346,10 @@ reported to the model.
 | `Enter` | Send the message (queues it while a turn is running); accepts a highlighted `@file` mention |
 | `Tab` | Complete the highlighted slash command or `@file` mention |
 | `Shift+Enter`, `Alt+Enter`, `Ctrl+J` | Insert a newline |
+| `Delete` | Delete the character (or paste placeholder) at the cursor |
+| `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+R`) | Undo / redo composer edits |
+| `Ctrl+←` / `Ctrl+→` (or `Alt+←` / `Alt+→`) | Move by word |
+| `Ctrl+Backspace` / `Ctrl+Delete` | Delete the previous / next word (`Ctrl+W` also deletes backward) |
 | `Up` / `Down` | Recall earlier submitted prompts (preserves the current draft) |
 | `Alt+Up` / `Alt+Down` | Focus and move between tool cards when the input is empty |
 | `Enter` / `Space` | Expand or collapse the focused tool card |
@@ -445,7 +449,13 @@ collapse into a compact `[Pasted text #N · ...]` placeholder in the composer;
 Backspace removes a placeholder as one unit, and the full text is expanded again
 when the prompt is queued or sent. While the composer holds a long or multiline
 draft, its top border shows the cursor line, total lines, character count, and
-any stored paste blocks; the visible rows scroll to follow the cursor.
+any stored paste blocks; the visible rows scroll to follow the cursor. The
+composer keeps a bounded undo/redo history: typing or deleting runs coalesce
+into one step, cursor movement starts a new step, and paste placeholders are
+restored together with their blocks. `Esc` clearing a draft and recalling a
+history entry are undoable too; submitting or queueing starts a fresh history.
+Word editing treats letters/digits/underscore as words and punctuation as its
+own runs, so `Ctrl+Backspace` after `foo.bar` removes `bar`.
 
 The layout responds to smaller terminals. The sidebar hides below 100 columns;
 below 90 columns the header drops context usage and the session label, below 60

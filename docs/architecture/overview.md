@@ -66,9 +66,10 @@ Both interfaces are clients of `App` and `AgentUi`:
   question modals, and a spinner tick.
 - The TUI keeps a typed `TuiCommand` boundary for key actions, and a typed
   `UiEvent` boundary for agent events. Input is multiline with history,
-  bracketed multi-line paste, and collapsed placeholder tokens for large pastes
-  that expand before submission; the
-  transcript supports basic Markdown and fenced code blocks.
+  bracketed multi-line paste, collapsed placeholder tokens for large pastes
+  that expand before submission, bounded undo/redo with coalesced typing runs,
+  and word-wise cursor movement/deletion; the transcript supports basic
+  Markdown and fenced code blocks.
 - Slash commands are presentation commands handled by the TUI state: `/help`,
   `/model`, `/login`, `/logout`, `/settings`, `/clear`, `/reasoning`, and
   `/quit`. `/model <name>` switches the session metadata to another configured
