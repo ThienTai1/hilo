@@ -128,6 +128,8 @@ fn footer_hint(s: &TuiState) -> &'static str {
         "↑/↓ card · enter expand · d diff · r retry · esc close"
     } else if s.search_active() && s.input.is_empty() && !s.running {
         "n/N match · esc clear search · / commands"
+    } else if s.history_index.is_some() && !s.running {
+        "↑/↓ history · esc clear · enter send"
     } else if s.settings.open {
         "↑/↓ move · enter edit · ←/→ theme · s save · esc cancel"
     } else if s.session_picker_open {
@@ -140,6 +142,8 @@ fn footer_hint(s: &TuiState) -> &'static str {
         "waiting for sign-in"
     } else if s.running {
         "enter queue · esc cancel · pgup/pgdn scroll"
+    } else if !s.prompt_history.is_empty() {
+        "enter send · ↑/↓ history · / commands · ctrl-c quit"
     } else {
         "enter send · / commands · ctrl-b sidebar · ctrl-c quit"
     }

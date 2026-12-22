@@ -126,6 +126,22 @@ fn build_state(app: &App, session: &Session) -> TuiState {
     state
 }
 
+/// Persist composer recall history into session metadata before a turn starts.
+fn persist_prompt_history(
+    app: &App,
+    session: &mut Session,
+    history: &[String],
+    status: &mut String,
+) {
+    if session.meta.prompt_history == history {
+        return;
+    }
+    session.meta.prompt_history = history.to_vec();
+    if let Err(error) = app.store.save_meta(&mut session.meta) {
+        *status = format!("could not save prompt history: {error}");
+    }
+}
+
 /// Ask the active provider for the model's native context window when the
 /// endpoint does not configure one explicitly. The reply arrives as a
 /// `UiEvent::ContextWindow` so the header updates without blocking input.
@@ -211,6 +227,12 @@ async fn run_loop(
                         task = None;
                         cancellation = None;
                         if let Some(prompt) = state.pop_queued_prompt() {
+                            persist_prompt_history(
+                                &app,
+                                &mut current_session,
+                                &state.prompt_history,
+                                &mut state.status,
+                            );
                             let (handle, cancel) = spawn_turn(
                                 &app,
                                 &ui_tx,
@@ -511,6 +533,12 @@ async fn run_loop(
                             if task.is_some() {
                                 continue;
                             }
+                            persist_prompt_history(
+                                &app,
+                                &mut current_session,
+                                &state.prompt_history,
+                                &mut state.status,
+                            );
                             let (handle, cancel) = spawn_turn(
                                 &app,
                                 &ui_tx,
@@ -535,6 +563,12 @@ async fn run_loop(
                                 state.status = "wait for the current turn to finish".to_string();
                                 continue;
                             }
+                            persist_prompt_history(
+                                &app,
+                                &mut current_session,
+                                &state.prompt_history,
+                                &mut state.status,
+                            );
                             let app_task = Arc::clone(&app);
                             let session_snapshot = current_session.clone();
                             let tx = ui_tx.clone();

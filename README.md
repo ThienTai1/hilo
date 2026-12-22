@@ -345,7 +345,8 @@ reported to the model.
 |-----|--------|
 | `Enter` | Send the message (queues it while a turn is running) |
 | `Shift+Enter`, `Alt+Enter`, `Ctrl+J` | Insert a newline |
-| `Up` / `Down` | Focus and move between tool cards when the input is empty |
+| `Up` / `Down` | Recall earlier submitted prompts (preserves the current draft) |
+| `Alt+Up` / `Alt+Down` | Focus and move between tool cards when the input is empty |
 | `Enter` / `Space` | Expand or collapse the focused tool card |
 | `PageUp` / `PageDown` | Scroll the transcript |
 | `Esc` | Close a modal, clear the input, or reject an approval |
@@ -406,9 +407,13 @@ names, `/login `/`/logout ` filter provider IDs, and `/skills ` filters discover
 | `/quit` | Exit Hilo |
 
 Drag across transcript messages to select them, then press `Ctrl+Y` to copy
-their text. Focus a tool card with arrow keys and press `d` to open its diff;
-on a failed or cancelled `bash` card, press `r` to load its command back into
-the composer for editing or retrying. Press `Ctrl+F` or run `/find <text>` to
+their text. On an empty composer, `Up`/`Down` recalls earlier prompts (the
+current draft is restored when cycling back; consecutive duplicates and slash
+commands are skipped) and history is persisted in session metadata across
+resumes, `/clear`, and compaction. When a tool card is present, `Alt+Up`/`Alt+Down`
+focuses the cards instead. Press `d` to open a focused card's diff; on a failed
+or cancelled `bash` card, press `r` to load its command back into the composer
+for editing or retrying. Press `Ctrl+F` or run `/find <text>` to
 highlight matches across messages and tool cards (case-insensitive); with an
 empty composer, `n`/`N` jump to the next/previous match and `Esc` clears the
 search. The active match uses the accent highlight and other hits use warning.

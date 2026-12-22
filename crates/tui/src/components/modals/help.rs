@@ -99,6 +99,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Keys",
         &[
             ("Enter", "send the message"),
+            (
+                "Up / Down",
+                "recall earlier prompts (or tool cards with Alt)",
+            ),
             ("Shift+Enter / Alt+Enter", "insert a newline"),
             ("Ctrl+C", "interrupt a turn; quit when idle"),
             ("Ctrl+F", "search the transcript (n/N cycle, Esc clears)"),
@@ -118,7 +122,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("/", "command palette: Up/Down, Tab, Enter to run"),
             (
                 "Tool cards",
-                "click, or press Up/Down then Enter/Space, to expand or collapse",
+                "Alt+Up/Down focuses cards; Enter/Space expands or collapses (or click)",
             ),
             (
                 "Diffs",

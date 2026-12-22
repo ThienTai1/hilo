@@ -22,6 +22,10 @@ pub struct SessionMeta {
     /// whenever a compaction summary is appended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_context_tokens: Option<u64>,
+    /// Submitted composer prompts for Up/Down recall, oldest first. Kept in
+    /// metadata so history survives `/clear`, compaction, and skill expansion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt_history: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -63,6 +67,7 @@ impl SessionMeta {
             title: None,
             parent_session_id: None,
             last_context_tokens: None,
+            prompt_history: Vec::new(),
             created_at: now,
             updated_at: now,
         }

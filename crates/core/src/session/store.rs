@@ -340,6 +340,33 @@ mod tests {
     }
 
     #[test]
+    fn prompt_history_round_trips_in_session_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        let mut session = store.create(project(), "ollama", "qwen2.5").unwrap();
+        session.meta.prompt_history = vec!["first prompt".into(), "second prompt".into()];
+        store.save_meta(&mut session.meta).unwrap();
+
+        let loaded = store.load(&session.meta.id).unwrap();
+        assert_eq!(
+            loaded.meta.prompt_history,
+            vec!["first prompt".to_string(), "second prompt".to_string()]
+        );
+    }
+
+    #[test]
+    fn metadata_without_prompt_history_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        let session = store.create(project(), "ollama", "qwen2.5").unwrap();
+        let path = store.meta_path(&session.meta.id);
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("prompt_history"));
+        let meta: SessionMeta = serde_json::from_str(&raw).unwrap();
+        assert!(meta.prompt_history.is_empty());
+    }
+
+    #[test]
     fn imports_as_a_new_session_with_fresh_ids_and_links() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path());
@@ -352,6 +379,7 @@ mod tests {
                 title: Some("  Renamed   session  ".into()),
                 parent_session_id: None,
                 last_context_tokens: None,
+                prompt_history: Vec::new(),
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },

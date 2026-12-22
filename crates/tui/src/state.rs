@@ -729,6 +729,12 @@ pub struct TuiState {
     pub cancel_tool_armed: bool,
     /// Prompts typed while a turn is running, sent in order when it ends.
     pub prompt_queue: Vec<String>,
+    /// Previously submitted prompts for Up/Down recall, oldest first.
+    pub prompt_history: Vec<String>,
+    /// Current position while browsing history; `None` means the draft.
+    pub history_index: Option<usize>,
+    /// Composer text saved before history browsing started.
+    pub history_draft: String,
     /// Whether the transcript search prompt is open for typing.
     pub search_open: bool,
     /// Active transcript search query; highlights stay after the prompt closes.
@@ -783,6 +789,7 @@ impl TuiState {
         }
         self.input.clear();
         self.cursor = 0;
+        self.reset_history_nav();
         self.palette_dismissed = true;
         self.cancel_armed = false;
         self.cancel_tool_armed = false;
@@ -801,6 +808,7 @@ impl TuiState {
             return None;
         }
         let prompt = self.prompt_queue.remove(0);
+        self.record_prompt_history(&prompt);
         self.push_user(prompt.clone());
         self.running = true;
         self.status = "working…".into();
@@ -808,6 +816,100 @@ impl TuiState {
         self.turn_started = Some(Instant::now());
         self.turn_elapsed = None;
         Some(prompt)
+    }
+
+    /// Record a submitted prompt at the end of history, ignoring consecutive
+    /// duplicates and keeping the list bounded.
+    fn record_prompt_history(&mut self, prompt: &str) {
+        let prompt = prompt.trim();
+        if prompt.is_empty() {
+            return;
+        }
+        if self
+            .prompt_history
+            .last()
+            .is_some_and(|last| last == prompt)
+        {
+            return;
+        }
+        self.prompt_history.push(prompt.to_string());
+        const MAX_HISTORY: usize = 200;
+        if self.prompt_history.len() > MAX_HISTORY {
+            let overflow = self.prompt_history.len() - MAX_HISTORY;
+            self.prompt_history.drain(..overflow);
+        }
+    }
+
+    /// Drop history browsing state after the composer is edited or submitted.
+    fn reset_history_nav(&mut self) {
+        self.history_index = None;
+        self.history_draft.clear();
+    }
+
+    fn has_focusable_transcript_entries(&self) -> bool {
+        self.entries.iter().any(|entry| {
+            matches!(entry.speaker, Speaker::Tool)
+                || (self.show_reasoning && matches!(entry.speaker, Speaker::Reasoning))
+        })
+    }
+
+    /// Select the first tool/reasoning card for keyboard navigation.
+    fn focus_transcript(&mut self) -> bool {
+        let Some(index) = self.entries.iter().position(|entry| {
+            matches!(entry.speaker, Speaker::Tool)
+                || (self.show_reasoning && matches!(entry.speaker, Speaker::Reasoning))
+        }) else {
+            return false;
+        };
+        self.transcript_focus = true;
+        self.focused_entry = index;
+        true
+    }
+
+    fn recall_history(&mut self, older: bool) {
+        let single_line = !self.input.contains('\n');
+        if !single_line {
+            return;
+        }
+        if self.prompt_history.is_empty() {
+            return;
+        }
+        if older {
+            match self.history_index {
+                None => {
+                    self.history_draft = self.input.clone();
+                    let index = self.prompt_history.len() - 1;
+                    self.history_index = Some(index);
+                    self.input = self.prompt_history[index].clone();
+                }
+                Some(0) => return,
+                Some(index) => {
+                    self.history_index = Some(index - 1);
+                    self.input = self.prompt_history[index - 1].clone();
+                }
+            }
+        } else {
+            let Some(index) = self.history_index else {
+                return;
+            };
+            if index + 1 < self.prompt_history.len() {
+                self.history_index = Some(index + 1);
+                self.input = self.prompt_history[index + 1].clone();
+            } else {
+                self.history_index = None;
+                self.input = std::mem::take(&mut self.history_draft);
+            }
+        }
+        self.cursor = self.input.chars().count();
+        self.palette_dismissed = true;
+        self.status = match self.history_index {
+            Some(index) => format!(
+                "history {}/{} · ↑/↓ browse · Esc clear",
+                index + 1,
+                self.prompt_history.len()
+            ),
+            None => "draft restored".into(),
+        };
     }
 
     /// Whether a transcript search query is currently active.
@@ -1012,6 +1114,9 @@ impl TuiState {
             cancel_armed: false,
             cancel_tool_armed: false,
             prompt_queue: Vec::new(),
+            prompt_history: Vec::new(),
+            history_index: None,
+            history_draft: String::new(),
             search_open: false,
             search_query: String::new(),
             search_matches: Vec::new(),
@@ -1075,6 +1180,16 @@ impl TuiState {
                     .entries
                     .push(TranscriptEntry::new(Speaker::System, content)),
                 _ => {}
+            }
+        }
+        for prompt in &s.meta.prompt_history {
+            x.record_prompt_history(prompt);
+        }
+        if x.prompt_history.is_empty() {
+            for entry in &s.entries {
+                if let EntryKind::User { content } = &entry.kind {
+                    x.record_prompt_history(content);
+                }
             }
         }
         x
@@ -1556,6 +1671,7 @@ impl TuiState {
         }
         self.input.clear();
         self.cursor = 0;
+        self.reset_history_nav();
         self.cancel_armed = false;
         self.cancel_tool_armed = false;
         if let Some(rest) = prompt.strip_prefix('/') {
@@ -1801,6 +1917,7 @@ impl TuiState {
                     } else {
                         (None, trimmed.to_string())
                     };
+                    self.record_prompt_history(&format!("/subagent {trimmed}"));
                     self.push_user(format!("/subagent {trimmed}"));
                     self.running = true;
                     self.status = "subagent working…".into();
@@ -1809,6 +1926,7 @@ impl TuiState {
                 _ => {}
             }
         }
+        self.record_prompt_history(&prompt);
         self.push_user(prompt.clone());
         self.running = true;
         self.status = "working…".into();
@@ -2714,20 +2832,20 @@ impl TuiState {
         }
         if self.input.is_empty()
             && matches!(k.code, KeyCode::Up | KeyCode::Down)
-            && self.entries.iter().any(|entry| {
-                matches!(entry.speaker, Speaker::Tool)
-                    || (self.show_reasoning && matches!(entry.speaker, Speaker::Reasoning))
-            })
+            && !self.prompt_history.is_empty()
+            && !k
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
-            self.transcript_focus = true;
-            self.focused_entry = self
-                .entries
-                .iter()
-                .position(|entry| {
-                    matches!(entry.speaker, Speaker::Tool)
-                        || (self.show_reasoning && matches!(entry.speaker, Speaker::Reasoning))
-                })
-                .unwrap_or(0);
+            self.recall_history(k.code == KeyCode::Up);
+            return Action::None;
+        }
+        if self.input.is_empty()
+            && matches!(k.code, KeyCode::Up | KeyCode::Down)
+            && (k.modifiers.contains(KeyModifiers::ALT) || self.prompt_history.is_empty())
+            && self.has_focusable_transcript_entries()
+        {
+            self.focus_transcript();
             return Action::None;
         }
         if k.modifiers.contains(KeyModifiers::CONTROL) {
@@ -2761,6 +2879,7 @@ impl TuiState {
             }
             return match k.code {
                 KeyCode::Char('j') => {
+                    self.reset_history_nav();
                     self.input.insert(self.byte_index(), '\n');
                     self.cursor += 1;
                     Action::None
@@ -2828,11 +2947,22 @@ impl TuiState {
                 _ => {}
             }
         }
+        if matches!(k.code, KeyCode::Up | KeyCode::Down)
+            && !k
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && (self.input.is_empty() || !self.input.contains('\n'))
+            && (!self.prompt_history.is_empty() || self.history_index.is_some())
+        {
+            self.recall_history(k.code == KeyCode::Up);
+            return Action::None;
+        }
         match k.code {
             KeyCode::Enter
                 if k.modifiers
                     .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
             {
+                self.reset_history_nav();
                 self.input.insert(self.byte_index(), '\n');
                 self.cursor += 1;
                 Action::None
@@ -2843,6 +2973,7 @@ impl TuiState {
                 Action::SaveSettings(self.settings.values.clone())
             }
             KeyCode::Char(c) => {
+                self.reset_history_nav();
                 let i = self
                     .input
                     .char_indices()
@@ -2856,6 +2987,7 @@ impl TuiState {
                 Action::None
             }
             KeyCode::Backspace => {
+                self.reset_history_nav();
                 if self.cursor > 0 {
                     let i = self
                         .input
@@ -2900,6 +3032,7 @@ impl TuiState {
             KeyCode::Esc => {
                 self.input.clear();
                 self.cursor = 0;
+                self.reset_history_nav();
                 Action::None
             }
             _ => Action::None,
@@ -4632,5 +4765,215 @@ mod search_tests {
         press(&mut s, KeyCode::Backspace);
         assert_eq!(s.search_query, "NEEDL");
         assert_eq!(s.search_matches.len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionEntry, SessionMeta};
+    use std::path::PathBuf;
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn alt(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::ALT))
+    }
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    fn submit(state: &mut TuiState, prompt: &str) {
+        state.running = false;
+        state.input = prompt.into();
+        assert!(matches!(
+            press(state, KeyCode::Enter),
+            Action::Submit(submitted) if submitted == prompt
+        ));
+    }
+
+    #[test]
+    fn submitted_prompts_are_recalled_newest_first_and_restore_the_draft() {
+        let mut s = state();
+        submit(&mut s, "first");
+        submit(&mut s, "second");
+        s.input.clear();
+        s.cursor = 0;
+
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.input, "second");
+        assert_eq!(s.history_index, Some(1));
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.input, "first");
+        assert_eq!(s.history_index, Some(0));
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.input, "first", "oldest entry stays selected");
+
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.input, "second");
+        press(&mut s, KeyCode::Down);
+        assert!(s.input.is_empty());
+        assert_eq!(s.history_index, None);
+    }
+
+    #[test]
+    fn browsing_history_preserves_an_existing_draft() {
+        let mut s = state();
+        submit(&mut s, "earlier prompt");
+        s.input = "unfinished draft".into();
+        s.cursor = s.input.chars().count();
+
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.input, "earlier prompt");
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.input, "unfinished draft");
+        assert_eq!(s.cursor, s.input.chars().count());
+    }
+
+    #[test]
+    fn editing_a_recalled_prompt_leaves_history_mode() {
+        let mut s = state();
+        submit(&mut s, "old prompt");
+        s.input.clear();
+        s.cursor = 0;
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.input, "old prompt");
+        press(&mut s, KeyCode::Char('!'));
+        assert_eq!(s.history_index, None);
+        assert_eq!(s.input, "old prompt!");
+    }
+
+    #[test]
+    fn commands_are_not_added_to_prompt_history() {
+        let mut s = state();
+        s.input = "/find nothing".into();
+        press(&mut s, KeyCode::Enter);
+        assert!(s.prompt_history.is_empty());
+
+        s.input = "/help".into();
+        press(&mut s, KeyCode::Enter);
+        assert!(s.prompt_history.is_empty());
+    }
+
+    #[test]
+    fn consecutive_duplicates_are_not_recorded_twice() {
+        let mut s = state();
+        submit(&mut s, "again");
+        submit(&mut s, "again");
+        assert_eq!(s.prompt_history, vec!["again".to_string()]);
+    }
+
+    #[test]
+    fn multiline_input_does_not_trigger_history_navigation() {
+        let mut s = state();
+        submit(&mut s, "previous");
+        s.input = "line one\nline two".into();
+        let cursor = s.cursor;
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.input, "line one\nline two");
+        assert_eq!(s.cursor, cursor);
+        assert_eq!(s.history_index, None);
+    }
+
+    #[test]
+    fn session_user_entries_restore_prompt_history() {
+        let mut session = Session::new(SessionMeta::new(PathBuf::from("/repo"), "local", "qwen"));
+        session.entries.push(SessionEntry::new(
+            None,
+            EntryKind::User {
+                content: "restored question".into(),
+            },
+        ));
+        session.entries.push(SessionEntry::new(
+            None,
+            EntryKind::Assistant {
+                content: "answer".into(),
+                tool_calls: Vec::new(),
+            },
+        ));
+        session.entries.push(SessionEntry::new(
+            None,
+            EntryKind::User {
+                content: "follow-up".into(),
+            },
+        ));
+        let mut s = TuiState::from_session(&session);
+        assert_eq!(
+            s.prompt_history,
+            vec!["restored question".to_string(), "follow-up".to_string()]
+        );
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.input, "follow-up");
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.input, "restored question");
+    }
+
+    #[test]
+    fn persisted_metadata_history_takes_precedence_over_entries() {
+        let mut meta = SessionMeta::new(PathBuf::from("/repo"), "local", "qwen");
+        meta.prompt_history = vec!["saved prompt".into(), "latest saved".into()];
+        let mut session = Session::new(meta);
+        session.entries.push(SessionEntry::new(
+            None,
+            EntryKind::User {
+                content: "expanded skill body that should not replace metadata history".into(),
+            },
+        ));
+        let mut s = TuiState::from_session(&session);
+        assert_eq!(
+            s.prompt_history,
+            vec!["saved prompt".to_string(), "latest saved".to_string()]
+        );
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.input, "latest saved");
+    }
+
+    #[test]
+    fn queued_prompts_enter_history_when_they_are_sent() {
+        let mut s = state();
+        s.running = true;
+        s.input = "queued prompt".into();
+        press(&mut s, KeyCode::Enter);
+        assert!(s.prompt_history.is_empty());
+
+        s.running = false;
+        assert_eq!(s.pop_queued_prompt().as_deref(), Some("queued prompt"));
+        assert_eq!(s.prompt_history, vec!["queued prompt".to_string()]);
+    }
+
+    #[test]
+    fn palette_navigation_keeps_priority_over_history() {
+        let mut s = state();
+        submit(&mut s, "previous");
+        s.input = "/model".into();
+        press(&mut s, KeyCode::Down);
+        assert_ne!(s.input, "previous");
+        assert_eq!(s.history_index, None);
+    }
+
+    #[test]
+    fn alt_up_focuses_tool_cards_even_when_history_exists() {
+        let mut s = state();
+        submit(&mut s, "previous");
+        s.entries
+            .push(TranscriptEntry::new(Speaker::Tool, "bash\necho hi"));
+        s.input.clear();
+        s.cursor = 0;
+
+        alt(&mut s, KeyCode::Up);
+        assert!(s.transcript_focus);
+        assert_eq!(s.focused_entry, 1);
+        assert!(s.input.is_empty());
+
+        s.transcript_focus = false;
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.input, "previous");
     }
 }
