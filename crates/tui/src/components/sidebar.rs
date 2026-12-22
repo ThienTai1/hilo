@@ -7,7 +7,7 @@ use ratatui::{
     widgets::{Block, LineGauge, Padding, Paragraph, Wrap},
 };
 
-use super::super::state::{Speaker, TuiState};
+use super::super::state::{Speaker, TuiState, format_duration, format_tokens};
 use crate::theme;
 
 pub const SIDEBAR_WIDTH: u16 = 28;
@@ -92,6 +92,10 @@ pub fn sidebar(f: &mut Frame, area: Rect, s: &TuiState) {
             Style::default().fg(theme::body()),
         )));
     }
+    if bottom_area.is_none() {
+        top_lines.push(Line::default());
+        top_lines.extend(metrics_lines(s));
+    }
     f.render_widget(
         Paragraph::new(top_lines).wrap(Wrap { trim: false }),
         top_area,
@@ -115,7 +119,8 @@ pub fn sidebar(f: &mut Frame, area: Rect, s: &TuiState) {
         return;
     };
 
-    let mut bottom_lines: Vec<Line<'static>> = Vec::new();
+    let mut bottom_lines: Vec<Line<'static>> = metrics_lines(s);
+    bottom_lines.push(Line::default());
     bottom_lines.push(Line::from(Span::styled(
         "Sessions",
         Style::default()
@@ -192,4 +197,83 @@ pub fn sidebar(f: &mut Frame, area: Rect, s: &TuiState) {
         Paragraph::new(bottom_lines).wrap(Wrap { trim: false }),
         b_area,
     );
+}
+
+fn metrics_lines(s: &TuiState) -> Vec<Line<'static>> {
+    let metrics = &s.session_metrics;
+    let (wall, average) = if metrics.turns == 0 {
+        ("—".to_string(), "—".to_string())
+    } else {
+        (
+            format_duration(std::time::Duration::from_millis(metrics.elapsed_ms)),
+            format_duration(std::time::Duration::from_millis(
+                metrics.elapsed_ms / metrics.turns as u64,
+            )),
+        )
+    };
+    vec![
+        Line::from(Span::styled(
+            "Metrics",
+            Style::default()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            format!("  {} turn(s) · {} tools", metrics.turns, metrics.tool_calls),
+            Style::default().fg(theme::body()),
+        )),
+        Line::from(Span::styled(
+            format!(
+                "  tok ↑{} ↓{}",
+                format_tokens(metrics.input_tokens),
+                format_tokens(metrics.output_tokens)
+            ),
+            Style::default().fg(theme::body()),
+        )),
+        Line::from(Span::styled(
+            format!("  time {wall} · avg {average}"),
+            Style::default().fg(theme::muted()),
+        )),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta, SessionMetrics};
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::path::PathBuf;
+
+    #[test]
+    fn sidebar_shows_session_metrics() {
+        let mut session = Session::new(SessionMeta::new(PathBuf::from("/repo"), "local", "qwen"));
+        session.meta.metrics = SessionMetrics {
+            turns: 3,
+            tool_calls: 5,
+            input_tokens: 12_300,
+            output_tokens: 1_200,
+            elapsed_ms: 6_000,
+        };
+        let mut s = TuiState::from_session(&session);
+        s.context_tokens = Some(8_200);
+        s.context_window = Some(128_000);
+        let backend = TestBackend::new(SIDEBAR_WIDTH, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| sidebar(frame, frame.area(), &s))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..32)
+            .map(|y| {
+                (0..SIDEBAR_WIDTH)
+                    .map(|x| buffer.cell((x, y)).unwrap().symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Metrics"));
+        assert!(text.contains("3 turn(s) · 5 tools"));
+        assert!(text.contains("tok ↑12.3k ↓1.2k"));
+        assert!(text.contains("time 6.0s · avg 2.0s"));
+    }
 }

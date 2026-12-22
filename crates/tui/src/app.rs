@@ -224,6 +224,7 @@ async fn run_loop(
                     UiEvent::Finished { session, result } => {
                         current_session = *session;
                         state.finish(result);
+                        state.session_metrics = current_session.meta.metrics.clone();
                         state.refresh_project_files();
                         state.git_status = app.git_status();
                         task = None;

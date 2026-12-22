@@ -64,6 +64,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "inspect policy toggles and revoke session Always Allow grants",
             ),
             (
+                "/status",
+                "show session metrics, context usage, and live turn status",
+            ),
+            (
                 "/find [text]",
                 "search transcript text; n/N cycles matches, Esc clears",
             ),

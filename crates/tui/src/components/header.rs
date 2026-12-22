@@ -1,5 +1,5 @@
 use crate::theme;
-use crate::tui::state::TuiState;
+use crate::tui::state::{TuiState, format_tokens};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
@@ -145,22 +145,4 @@ pub(crate) fn context_usage(s: &TuiState) -> (String, Style) {
         ),
         style,
     )
-}
-
-fn format_tokens(tokens: u64) -> String {
-    if tokens < 1_000 {
-        tokens.to_string()
-    } else if tokens < 1_000_000 {
-        format!("{}k", trim_decimal(tokens as f64 / 1_000.0))
-    } else {
-        format!("{}m", trim_decimal(tokens as f64 / 1_000_000.0))
-    }
-}
-
-fn trim_decimal(value: f64) -> String {
-    let formatted = format!("{value:.1}");
-    formatted
-        .strip_suffix(".0")
-        .map(str::to_string)
-        .unwrap_or(formatted)
 }

@@ -78,6 +78,9 @@ Both interfaces are clients of `App` and `AgentUi`:
   inline palette completes commands, endpoint names, and provider IDs.
 - Tool activity has an explicit lifecycle: Pending, Running, Completed, Failed,
   and Cancelled. The TUI renders both a transcript row and an activity panel.
+  Completed turns fold usage and timing into `SessionMeta.metrics`, which is
+  persisted for `/status`; the footer shows live elapsed time/tokens while a
+  turn runs.
   `AgentUi` carries a `ToolScope` (parent call id and depth) so Code Mode host
   calls appear as an indented call tree beneath their `execute` card.
   `edit`/`write` results include a bounded unified diff: the approval prompt

@@ -89,6 +89,8 @@ pub fn draw(f: &mut Frame, s: &mut TuiState) -> components::transcript::Transcri
         components::modals::fork_picker(f, area, s);
     } else if s.permissions_modal.is_some() {
         components::modals::permissions(f, area, s);
+    } else if s.status_open {
+        components::modals::status(f, area, s);
     } else if s.settings.open {
         components::modals::settings(f, area, s);
     } else if s.search_open {

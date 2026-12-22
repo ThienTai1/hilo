@@ -14,7 +14,7 @@ use hilo_core::{
     interaction::{QuestionAnswer, QuestionRequest, QuestionResponse, UserQuestion},
     permission::ApprovalDecision,
     provider::TokenUsage,
-    session::{EntryKind, Session, SessionMeta},
+    session::{EntryKind, Session, SessionMeta, SessionMetrics},
     tools::Risk,
 };
 use tokio::sync::oneshot;
@@ -787,6 +787,9 @@ pub struct TuiState {
     pub resource_skills_tab: bool,
     pub resource_filter: String,
     pub help_scroll: usize,
+    /// Open `/status` metrics overlay and its scroll offset.
+    pub status_open: bool,
+    pub status_scroll: usize,
     pub settings: SettingsState,
     pub endpoints: Vec<hilo_core::app::EndpointSummary>,
     pub palette_selected: usize,
@@ -854,7 +857,49 @@ pub struct TuiState {
     pub turn_usage: TokenUsage,
     pub turn_started: Option<Instant>,
     pub turn_elapsed: Option<Duration>,
+    /// Tool cards started in the current (or last) turn, including nested
+    /// Code Mode calls.
+    pub turn_tool_calls: usize,
+    /// Cumulative completed-turn metrics restored from and persisted to the
+    /// session metadata.
+    pub session_metrics: SessionMetrics,
 }
+/// Compact input/output token summary for status lines, or `None` when the
+/// provider has not reported any usage.
+pub(crate) fn token_summary(usage: &TokenUsage) -> Option<String> {
+    match (usage.input_tokens, usage.output_tokens) {
+        (None, None) => None,
+        (input, output) => {
+            let mut parts = Vec::new();
+            if let Some(input) = input {
+                parts.push(format!("↑{}", format_tokens(input)));
+            }
+            if let Some(output) = output {
+                parts.push(format!("↓{}", format_tokens(output)));
+            }
+            Some(parts.join(" "))
+        }
+    }
+}
+
+/// Format a token count for compact display (`999`, `12.3k`, `1.2m`).
+pub(crate) fn format_tokens(tokens: u64) -> String {
+    fn trim_decimal(value: f64) -> String {
+        let formatted = format!("{value:.1}");
+        formatted
+            .strip_suffix(".0")
+            .map(str::to_string)
+            .unwrap_or(formatted)
+    }
+    if tokens < 1_000 {
+        tokens.to_string()
+    } else if tokens < 1_000_000 {
+        format!("{}k", trim_decimal(tokens as f64 / 1_000.0))
+    } else {
+        format!("{}m", trim_decimal(tokens as f64 / 1_000_000.0))
+    }
+}
+
 /// Compact wall-clock label for turn runtimes.
 pub(crate) fn format_duration(duration: Duration) -> String {
     if duration.as_secs_f64() < 1.0 {
@@ -915,6 +960,7 @@ impl TuiState {
         self.turn_usage = TokenUsage::default();
         self.turn_started = Some(Instant::now());
         self.turn_elapsed = None;
+        self.turn_tool_calls = 0;
         Some(prompt)
     }
 
@@ -1184,6 +1230,8 @@ impl TuiState {
             resource_skills_tab: false,
             resource_filter: String::new(),
             help_scroll: 0,
+            status_open: false,
+            status_scroll: 0,
             settings: SettingsState::new(EditableSettings::default()),
             endpoints: Vec::new(),
             palette_selected: 0,
@@ -1229,6 +1277,8 @@ impl TuiState {
             turn_usage: TokenUsage::default(),
             turn_started: None,
             turn_elapsed: None,
+            turn_tool_calls: 0,
+            session_metrics: s.meta.metrics.clone(),
         };
         let mut tool_commands = std::collections::HashMap::new();
         for entry in &s.entries {
@@ -1663,6 +1713,7 @@ impl TuiState {
             ("/diff", "open the latest tool diff"),
             ("/git", "show git status and diff (UI only)"),
             ("/permissions", "inspect policy and manage session grants"),
+            ("/status", "show session metrics and live status"),
             ("/copy", "copy latest reply to clipboard"),
             ("/find", "search transcript text; n/N cycles matches"),
             ("/clear", "clear transcript"),
@@ -1909,6 +1960,18 @@ impl TuiState {
                     self.palette_dismissed = true;
                     return Action::None;
                 }
+                "status" | "metrics" => {
+                    if argument.is_some() {
+                        self.status = "usage: /status".into();
+                        return Action::None;
+                    }
+                    self.status_open = true;
+                    self.status_scroll = 0;
+                    self.palette_dismissed = true;
+                    self.cancel_armed = false;
+                    self.cancel_tool_armed = false;
+                    return Action::None;
+                }
                 "settings" | "config" => {
                     self.settings.open = true;
                     return Action::None;
@@ -2149,6 +2212,10 @@ impl TuiState {
                     self.push_user(format!("/subagent {trimmed}"));
                     self.running = true;
                     self.status = "subagent working…".into();
+                    self.turn_usage = TokenUsage::default();
+                    self.turn_tool_calls = 0;
+                    self.turn_started = Some(Instant::now());
+                    self.turn_elapsed = None;
                     return Action::RunSubagent { prompt, endpoint };
                 }
                 _ => {}
@@ -2161,6 +2228,7 @@ impl TuiState {
         self.turn_usage = TokenUsage::default();
         self.turn_started = Some(Instant::now());
         self.turn_elapsed = None;
+        self.turn_tool_calls = 0;
         Action::Submit(prompt)
     }
 
@@ -2423,6 +2491,7 @@ impl TuiState {
         e.tool_parent_id = scope.parent_id;
         e.tool_depth = scope.depth;
         self.entries.push(e);
+        self.turn_tool_calls = self.turn_tool_calls.saturating_add(1);
         self.follow_output();
     }
 
@@ -2449,6 +2518,7 @@ impl TuiState {
         entry.tool_parent_id = scope.parent_id;
         entry.tool_depth = scope.depth;
         self.entries.push(entry);
+        self.turn_tool_calls = self.turn_tool_calls.saturating_add(1);
         self.follow_output();
     }
     /// Track files edited by `write`/`edit` tool diffs for presentation only.
@@ -2525,6 +2595,7 @@ impl TuiState {
             e.tool_parent_id = scope.parent_id;
             e.tool_depth = scope.depth;
             self.entries.push(e);
+            self.turn_tool_calls = self.turn_tool_calls.saturating_add(1);
         }
         self.follow_output();
     }
@@ -2536,6 +2607,8 @@ impl TuiState {
         self.turn_started = Some(Instant::now());
         self.turn_elapsed = None;
         self.status = "compacting…".into();
+        self.turn_usage = TokenUsage::default();
+        self.turn_tool_calls = 0;
     }
 
     /// Show that automatic compaction is running inside the current turn.
@@ -2566,6 +2639,7 @@ impl TuiState {
     pub fn finish_compaction(&mut self, result: hilo_core::Result<CompactionOutcome>) {
         self.running = false;
         self.turn_elapsed = self.turn_started.take().map(|started| started.elapsed());
+        self.turn_tool_calls = 0;
         self.status = match result {
             Ok(outcome) => {
                 self.context_tokens = None;
@@ -2605,16 +2679,24 @@ impl TuiState {
         self.turn_elapsed = self.turn_started.take().map(|started| started.elapsed());
         self.status = match r {
             Ok(o) => {
+                if o.elapsed > Duration::ZERO {
+                    self.session_metrics
+                        .record(o.tool_calls, &o.total_usage, o.elapsed);
+                }
+                self.turn_tool_calls = o.tool_calls;
                 self.turn_usage = o.total_usage;
                 if let Some(input) = o.context_tokens {
                     self.context_tokens = Some(input);
                 }
                 self.turn_elapsed = Some(o.elapsed);
                 let seconds = format_duration(o.elapsed);
+                let tokens = token_summary(&self.turn_usage)
+                    .map(|summary| format!(" · {summary}"))
+                    .unwrap_or_default();
                 if o.tool_calls == 0 {
-                    format!("done · {seconds}")
+                    format!("done{tokens} · {seconds}")
                 } else {
-                    format!("done · {} tool call(s) · {seconds}", o.tool_calls)
+                    format!("done · {} tool call(s){tokens} · {seconds}", o.tool_calls)
                 }
             }
             Err(HiloError::Cancelled) => "interrupted".into(),
@@ -2663,6 +2745,7 @@ impl TuiState {
             && self.rename.is_none()
             && !self.mcp_open
             && !self.help_open
+            && !self.status_open
             && !self.session_picker_open
             && !self.model_picker_open
             && !self.fork_picker_open
@@ -2971,6 +3054,31 @@ impl TuiState {
                 }
                 KeyCode::PageDown => {
                     self.help_scroll = self.help_scroll.saturating_add(7);
+                    Action::None
+                }
+                _ => Action::None,
+            };
+        }
+        if self.status_open {
+            return match k.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {
+                    self.status_open = false;
+                    Action::None
+                }
+                KeyCode::Up => {
+                    self.status_scroll = self.status_scroll.saturating_sub(1);
+                    Action::None
+                }
+                KeyCode::Down => {
+                    self.status_scroll = self.status_scroll.saturating_add(1);
+                    Action::None
+                }
+                KeyCode::PageUp => {
+                    self.status_scroll = self.status_scroll.saturating_sub(8);
+                    Action::None
+                }
+                KeyCode::PageDown => {
+                    self.status_scroll = self.status_scroll.saturating_add(8);
                     Action::None
                 }
                 _ => Action::None,
@@ -5721,5 +5829,161 @@ mod call_tree_tests {
         assert!(!tools[0].tool_pending_approval);
         assert_eq!(tools[0].tool_depth, 1);
         assert_eq!(tools[0].tool_parent_id.as_deref(), Some("exec_1"));
+    }
+}
+
+#[cfg(test)]
+mod status_modal_tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta, SessionMetrics};
+    use std::path::PathBuf;
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    #[test]
+    fn slash_status_and_alias_open_modal_only_without_arguments() {
+        let mut state = state();
+        state.input = "/status".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert!(state.status_open);
+        assert!(!state.transcript_mouse_active());
+
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::PageDown);
+        assert_eq!(state.status_scroll, 10);
+        press(&mut state, KeyCode::Up);
+        assert_eq!(state.status_scroll, 9);
+        press(&mut state, KeyCode::Esc);
+        assert!(!state.status_open);
+        assert!(state.transcript_mouse_active());
+
+        state.input = "/metrics".into();
+        press(&mut state, KeyCode::Enter);
+        assert!(state.status_open);
+        press(&mut state, KeyCode::Char('q'));
+        assert!(!state.status_open);
+
+        state.input = "/status extra".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert!(!state.status_open);
+        assert_eq!(state.status, "usage: /status");
+    }
+
+    #[test]
+    fn status_palette_completion_lists_the_command() {
+        let mut state = state();
+        state.input = "/sta".into();
+        let suggestions = state.suggestions();
+        assert!(
+            suggestions
+                .iter()
+                .any(|suggestion| suggestion.label == "/status")
+        );
+    }
+
+    #[test]
+    fn finish_accumulates_session_metrics_and_restores_them() {
+        let mut state = state();
+        state.running = true;
+        state.turn_started = Some(Instant::now());
+        state.finish(Ok(TurnOutcome {
+            text: "done".into(),
+            tool_calls: 2,
+            usage: TokenUsage {
+                input_tokens: Some(500),
+                output_tokens: Some(40),
+            },
+            total_usage: TokenUsage {
+                input_tokens: Some(900),
+                output_tokens: Some(60),
+            },
+            context_tokens: Some(500),
+            elapsed: Duration::from_millis(2_400),
+        }));
+        assert!(state.status.contains("2 tool call(s)"));
+        assert!(state.status.contains("↑900 ↓60"));
+        assert_eq!(state.session_metrics.turns, 1);
+        assert_eq!(state.session_metrics.tool_calls, 2);
+        assert_eq!(state.session_metrics.input_tokens, 900);
+        assert_eq!(state.session_metrics.output_tokens, 60);
+        assert_eq!(state.session_metrics.elapsed_ms, 2_400);
+        assert_eq!(state.turn_tool_calls, 2);
+
+        state.running = true;
+        state.turn_started = Some(Instant::now());
+        state.finish(Ok(TurnOutcome {
+            text: "again".into(),
+            tool_calls: 1,
+            usage: TokenUsage::default(),
+            total_usage: TokenUsage {
+                input_tokens: Some(600),
+                output_tokens: Some(50),
+            },
+            context_tokens: Some(700),
+            elapsed: Duration::from_millis(1_100),
+        }));
+        assert_eq!(state.session_metrics.turns, 2);
+        assert_eq!(state.session_metrics.tool_calls, 3);
+        assert_eq!(state.session_metrics.input_tokens, 1_500);
+        assert_eq!(state.session_metrics.output_tokens, 110);
+        assert_eq!(state.session_metrics.elapsed_ms, 3_500);
+
+        let mut session = Session::new(SessionMeta::new(PathBuf::from("/repo"), "local", "qwen"));
+        session.meta.metrics = state.session_metrics.clone();
+        let restored = TuiState::from_session(&session);
+        assert_eq!(restored.session_metrics, state.session_metrics);
+    }
+
+    #[test]
+    fn default_subagent_outcome_does_not_create_a_fake_turn() {
+        let mut state = state();
+        state.running = true;
+        state.finish(Ok(TurnOutcome::default()));
+        assert_eq!(state.session_metrics, SessionMetrics::default());
+    }
+
+    #[test]
+    fn live_turn_tool_count_tracks_pending_and_started_cards_once() {
+        let mut state = state();
+        state.pending_tool("call_1", "bash", r#"{"command":"echo hi"}"#);
+        assert_eq!(state.turn_tool_calls, 1);
+        state.start_tool("call_1", "bash", r#"{"command":"echo hi"}"#);
+        assert_eq!(state.turn_tool_calls, 1);
+        state.finish_tool("call_1", "bash", false, "ok", None);
+        assert_eq!(state.turn_tool_calls, 1);
+        state.start_tool("call_2", "read", r#"{"path":"a"}"#);
+        assert_eq!(state.turn_tool_calls, 2);
+    }
+
+    #[test]
+    fn token_summary_handles_partial_usage() {
+        assert_eq!(token_summary(&TokenUsage::default()), None);
+        assert_eq!(
+            token_summary(&TokenUsage {
+                input_tokens: None,
+                output_tokens: Some(80),
+            })
+            .as_deref(),
+            Some("↓80")
+        );
+        assert_eq!(
+            token_summary(&TokenUsage {
+                input_tokens: Some(1_200),
+                output_tokens: None,
+            })
+            .as_deref(),
+            Some("↑1.2k")
+        );
     }
 }

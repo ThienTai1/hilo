@@ -605,7 +605,7 @@ impl App {
         .with_tools(tools)
         .with_subagent_runner(runner)
         .with_context_window(context_window);
-        agent
+        let outcome = agent
             .run_turn_with_cancel(
                 &self.store,
                 session,
@@ -614,7 +614,13 @@ impl App {
                 ui,
                 cancellation,
             )
-            .await
+            .await?;
+        session
+            .meta
+            .metrics
+            .record(outcome.tool_calls, &outcome.total_usage, outcome.elapsed);
+        self.store.save_meta(&mut session.meta)?;
+        Ok(outcome)
     }
 
     /// Expand an explicit `/skills <name> [request]` invocation. The skill body

@@ -94,6 +94,7 @@ pub enum SlashCommand {
     Reload,
     Git,
     Permissions,
+    Status,
     Unknown(String),
 }
 
@@ -135,6 +136,7 @@ impl SlashCommand {
             "reload" if argument.is_none() => Self::Reload,
             "git" if argument.is_none() => Self::Git,
             "permissions" | "perms" if argument.is_none() => Self::Permissions,
+            "status" | "metrics" if argument.is_none() => Self::Status,
             _ => Self::Unknown(input.to_string()),
         })
     }
@@ -277,6 +279,8 @@ mod tests {
             SlashCommand::parse("/permissions"),
             Some(SlashCommand::Permissions)
         );
+        assert_eq!(SlashCommand::parse("/status"), Some(SlashCommand::Status));
+        assert_eq!(SlashCommand::parse("/metrics"), Some(SlashCommand::Status));
         assert_eq!(
             Action::Copy("answer".into()).into_command(),
             Some(TuiCommand::Copy("answer".into()))

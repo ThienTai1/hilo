@@ -415,6 +415,7 @@ and `/reload`.
 | `/diff [entry-number]` | Open a tool diff in a scrollable modal |
 | `/git` | Show Git status and diff in a modal (footer shows dirty state) |
 | `/permissions` | Edit policy toggles and revoke or clear session Always Allow grants |
+| `/status` | Show live status, context usage, and cumulative session metrics (`/metrics` alias) |
 | `/find [text]` | Search the transcript; `n`/`N` cycle matches, `Esc` clears |
 | `/clear` | Clear the visible transcript (history on disk is kept) |
 | `/reasoning` | Toggle the reasoning view |
@@ -427,6 +428,15 @@ to toggle a policy setting or revoke the selected grant, `x`/`Delete` to revoke
 a grant, `c` to clear all session grants, and `Esc` to close. Policy changes are
 persisted to config and apply to future turns; grants live only in the current
 session.
+
+`/status` (alias `/metrics`) opens a scrollable status and metrics overlay.
+It shows the active endpoint/model, session state, context usage and remaining
+window, auto-compaction threshold, current-turn elapsed time/tokens/tool calls,
+and cumulative session totals (turns, tool calls, input/output tokens, wall
+time, and average turn time). The sidebar also summarizes session metrics, and
+while a turn is running the footer shows live elapsed time and token usage
+(`↑` input / `↓` output). Cumulative metrics are persisted in session metadata
+and restored on resume; they are never added to the model context.
 
 Drag across transcript messages to select them, then press `Ctrl+Y` to copy
 their text. On an empty composer, `Up`/`Down` recalls earlier prompts (the
@@ -463,7 +473,8 @@ The interactive CLI supports a smaller command set: `/help`, `/session`,
 
 Sessions are stored locally as `<id>.json` metadata plus an append-only
 `<id>.jsonl` entry log. Prompts, assistant replies, tool calls, tool results,
-and reasoning entries are appended as a turn runs.
+and reasoning entries are appended as a turn runs. Session metadata also keeps
+the cumulative turn/tool/token/time metrics shown by `/status`.
 
 ```bash
 hilo --list-sessions                     # or: hilo session list

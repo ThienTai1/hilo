@@ -1,9 +1,55 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::provider::ToolCall;
+use crate::provider::{TokenUsage, ToolCall};
+
+/// Cumulative usage metrics for completed turns in one session. Purely
+/// informational: never sent to the model, but persisted so `/status`
+/// reports the same totals after a restart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMetrics {
+    #[serde(default)]
+    pub turns: usize,
+    #[serde(default)]
+    pub tool_calls: usize,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+}
+
+impl SessionMetrics {
+    pub fn is_empty(&self) -> bool {
+        self.turns == 0
+            && self.tool_calls == 0
+            && self.input_tokens == 0
+            && self.output_tokens == 0
+            && self.elapsed_ms == 0
+    }
+
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+
+    /// Fold one completed turn into the running session totals.
+    pub fn record(&mut self, tool_calls: usize, usage: &TokenUsage, elapsed: Duration) {
+        self.turns = self.turns.saturating_add(1);
+        self.tool_calls = self.tool_calls.saturating_add(tool_calls);
+        self.input_tokens = self
+            .input_tokens
+            .saturating_add(usage.input_tokens.unwrap_or(0));
+        self.output_tokens = self
+            .output_tokens
+            .saturating_add(usage.output_tokens.unwrap_or(0));
+        self.elapsed_ms = self
+            .elapsed_ms
+            .saturating_add(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+    }
+}
 
 /// Session-level metadata, stored next to the append-only entry log.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +72,9 @@ pub struct SessionMeta {
     /// metadata so history survives `/clear`, compaction, and skill expansion.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompt_history: Vec<String>,
+    /// Totals across completed turns, persisted for `/status`.
+    #[serde(default, skip_serializing_if = "SessionMetrics::is_empty")]
+    pub metrics: SessionMetrics,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -68,6 +117,7 @@ impl SessionMeta {
             parent_session_id: None,
             last_context_tokens: None,
             prompt_history: Vec::new(),
+            metrics: SessionMetrics::default(),
             created_at: now,
             updated_at: now,
         }
@@ -157,5 +207,39 @@ impl Session {
 
     pub fn entry(&self, id: &str) -> Option<&SessionEntry> {
         self.entries.iter().find(|entry| entry.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_metrics_record_and_accumulate_usage() {
+        let mut metrics = SessionMetrics::default();
+        assert!(metrics.is_empty());
+        metrics.record(
+            2,
+            &TokenUsage {
+                input_tokens: Some(1_200),
+                output_tokens: Some(80),
+            },
+            Duration::from_millis(2_400),
+        );
+        metrics.record(
+            1,
+            &TokenUsage {
+                input_tokens: None,
+                output_tokens: Some(20),
+            },
+            Duration::from_millis(600),
+        );
+        assert!(!metrics.is_empty());
+        assert_eq!(metrics.turns, 2);
+        assert_eq!(metrics.tool_calls, 3);
+        assert_eq!(metrics.input_tokens, 1_200);
+        assert_eq!(metrics.output_tokens, 100);
+        assert_eq!(metrics.elapsed_ms, 3_000);
+        assert_eq!(metrics.total_tokens(), 1_300);
     }
 }

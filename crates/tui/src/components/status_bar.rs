@@ -1,4 +1,4 @@
-use super::super::state::TuiState;
+use super::super::state::{TuiState, format_duration, token_summary};
 use crate::theme;
 use hilo_core::auth::AuthPrompt;
 use ratatui::{
@@ -26,6 +26,8 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
         "help".to_string()
     } else if s.permissions_modal.is_some() {
         "permissions".to_string()
+    } else if s.status_open {
+        "status".to_string()
     } else {
         s.status.clone()
     };
@@ -33,7 +35,11 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
         && let Some(started) = s.turn_started
     {
         status.push_str(" · ");
-        status.push_str(&super::super::state::format_duration(started.elapsed()));
+        status.push_str(&format_duration(started.elapsed()));
+        if let Some(tokens) = token_summary(&s.turn_usage) {
+            status.push_str(" · ");
+            status.push_str(&tokens);
+        }
     }
     if let Some(label) = queue_label(s) {
         status.push_str(" · ");
@@ -128,6 +134,8 @@ fn footer_hint(s: &TuiState) -> &'static str {
         "↑/↓ scroll · enter/esc close"
     } else if s.permissions_modal.is_some() {
         "↑/↓ move · enter toggle/revoke · x revoke · c clear · esc close"
+    } else if s.status_open {
+        "↑/↓ scroll · enter/esc close"
     } else if s.transcript_focus {
         "↑/↓ card · enter expand · d diff · r retry · esc close"
     } else if s.search_active() && s.input.is_empty() && !s.running {
@@ -158,7 +166,11 @@ fn footer_marker(s: &TuiState) -> (&'static str, Style) {
         ("?", Style::default().fg(theme::accent()))
     } else if s.pending.is_some() {
         ("!", Style::default().fg(theme::warning()))
-    } else if s.auth_prompt.is_some() || s.help_open || s.permissions_modal.is_some() {
+    } else if s.auth_prompt.is_some()
+        || s.help_open
+        || s.permissions_modal.is_some()
+        || s.status_open
+    {
         ("?", Style::default().fg(theme::accent()))
     } else if s.running || s.auth_busy {
         (
@@ -274,5 +286,44 @@ mod tests {
         s.prompt_queue.push("one".into());
         s.prompt_queue.push("two".into());
         assert_eq!(queue_label(&s).as_deref(), Some("2 queued"));
+    }
+    #[test]
+    fn running_footer_shows_elapsed_and_live_token_usage() {
+        use hilo_core::provider::TokenUsage;
+        use hilo_core::session::{Session, SessionMeta};
+        use ratatui::{Terminal, backend::TestBackend};
+        use std::path::PathBuf;
+
+        let mut s = TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )));
+        s.running = true;
+        s.turn_started = Some(std::time::Instant::now());
+        s.turn_usage = TokenUsage {
+            input_tokens: Some(1_200),
+            output_tokens: Some(80),
+        };
+        s.status = "working…".into();
+        let backend = TestBackend::new(100, 1);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| footer(frame, frame.area(), &s))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..100)
+            .map(|x| buffer.cell((x, 0)).unwrap().symbol())
+            .collect();
+        assert!(row.contains("working…"));
+        assert!(row.contains("↑1.2k ↓80"));
+        assert!(row.contains("enter queue"));
+    }
+
+    #[test]
+    fn status_modal_has_its_own_footer_hint() {
+        let mut s = state();
+        s.status_open = true;
+        assert_eq!(footer_hint(&s), "↑/↓ scroll · enter/esc close");
     }
 }

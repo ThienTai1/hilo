@@ -364,6 +364,24 @@ mod tests {
         assert!(!raw.contains("prompt_history"));
         let meta: SessionMeta = serde_json::from_str(&raw).unwrap();
         assert!(meta.prompt_history.is_empty());
+        assert_eq!(meta.metrics, crate::session::SessionMetrics::default());
+    }
+
+    #[test]
+    fn session_metrics_round_trip_through_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        let mut session = store.create(project(), "ollama", "qwen2.5").unwrap();
+        session.meta.metrics = crate::session::SessionMetrics {
+            turns: 4,
+            tool_calls: 7,
+            input_tokens: 12_000,
+            output_tokens: 900,
+            elapsed_ms: 8_500,
+        };
+        store.save_meta(&mut session.meta).unwrap();
+        let loaded = store.load(&session.meta.id).unwrap();
+        assert_eq!(loaded.meta.metrics, session.meta.metrics);
     }
 
     #[test]
@@ -380,6 +398,7 @@ mod tests {
                 parent_session_id: None,
                 last_context_tokens: None,
                 prompt_history: Vec::new(),
+                metrics: crate::session::SessionMetrics::default(),
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
