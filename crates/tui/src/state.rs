@@ -281,11 +281,20 @@ pub enum Action {
     OpenGit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestionKind {
+    Command,
+    File,
+}
+
 #[derive(Debug, Clone)]
 pub struct Suggestion {
     pub label: String,
     pub completion: String,
     pub detail: String,
+    pub kind: SuggestionKind,
+    /// Cursor position (in chars) after accepting; defaults to end of input.
+    pub cursor: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -701,6 +710,8 @@ pub struct TuiState {
     pub model_picker_selected: usize,
     pub project_branch: Option<String>,
     pub context_files: Vec<String>,
+    /// Project-relative paths offered by `@file` mention completion.
+    pub project_files: Vec<String>,
     pub skill_commands: Vec<(String, String)>,
     pub selected_entries: Option<(usize, usize)>,
     pub mouse_selection_anchor: Option<usize>,
@@ -1094,6 +1105,7 @@ impl TuiState {
             model_picker_selected: 0,
             project_branch: None,
             context_files: Vec::new(),
+            project_files: Vec::new(),
             skill_commands: Vec::new(),
             selected_entries: None,
             mouse_selection_anchor: None,
@@ -1406,6 +1418,27 @@ impl TuiState {
     pub fn palette_visible(&self) -> bool {
         !self.palette_dismissed && !self.suggestions().is_empty()
     }
+
+    fn accept_suggestion(&mut self, suggestion: &Suggestion) {
+        self.input = suggestion.completion.clone();
+        self.cursor = suggestion
+            .cursor
+            .unwrap_or_else(|| self.input.chars().count());
+        self.palette_selected = 0;
+        self.reset_history_nav();
+    }
+    pub fn palette_title(&self) -> &'static str {
+        if self
+            .suggestions()
+            .first()
+            .is_some_and(|suggestion| suggestion.kind == SuggestionKind::File)
+        {
+            " Files "
+        } else {
+            " Commands "
+        }
+    }
+
     pub fn suggestions(&self) -> Vec<Suggestion> {
         if self.settings.open
             || self.pending.is_some()
@@ -1419,9 +1452,13 @@ impl TuiState {
             return Vec::new();
         }
         let text = self.input.trim_start();
-        let Some(rest) = text.strip_prefix('/') else {
-            return Vec::new();
-        };
+        if let Some(rest) = text.strip_prefix('/') {
+            return self.slash_suggestions(rest);
+        }
+        self.mention_suggestions()
+    }
+
+    fn slash_suggestions(&self, rest: &str) -> Vec<Suggestion> {
         if let Some(prefix) = rest.strip_prefix("model ") {
             return self
                 .endpoints
@@ -1431,6 +1468,8 @@ impl TuiState {
                     label: e.name.clone(),
                     completion: format!("/model {} ", e.name),
                     detail: format!("{}/{}", e.provider, e.model),
+                    kind: SuggestionKind::Command,
+                    cursor: None,
                 })
                 .collect();
         }
@@ -1451,6 +1490,8 @@ impl TuiState {
                         format!("/login {} ", spec.id)
                     },
                     detail: spec.name.to_string(),
+                    kind: SuggestionKind::Command,
+                    cursor: None,
                 })
                 .collect();
         }
@@ -1471,6 +1512,8 @@ impl TuiState {
                         format!("/logout {} ", spec.id)
                     },
                     detail: spec.name.to_string(),
+                    kind: SuggestionKind::Command,
+                    cursor: None,
                 })
                 .collect();
         }
@@ -1489,6 +1532,8 @@ impl TuiState {
                     label: format!("/skills {name}"),
                     completion: format!("/skills {name} "),
                     detail: description.clone(),
+                    kind: SuggestionKind::Command,
+                    cursor: None,
                 })
                 .collect();
         }
@@ -1538,8 +1583,90 @@ impl TuiState {
             label: label.into(),
             completion: format!("{label} "),
             detail: detail.into(),
+            kind: SuggestionKind::Command,
+            cursor: None,
         })
         .collect()
+    }
+
+    /// Refresh the cached file list used by `@file` mention completion.
+    pub fn refresh_project_files(&mut self) {
+        self.project_files = hilo_core::project::list_files(Path::new(&self.project));
+    }
+
+    /// Current `@mention` token around the cursor: (start, end, prefix after `@`).
+    fn mention_token(&self) -> Option<(usize, usize, String)> {
+        let chars: Vec<char> = self.input.chars().collect();
+        let cursor = self.cursor.min(chars.len());
+        let mut start = cursor;
+        while start > 0 && !chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        if chars.get(start) != Some(&'@') {
+            return None;
+        }
+        let mut end = cursor;
+        while end < chars.len() && !chars[end].is_whitespace() {
+            end += 1;
+        }
+        let prefix: String = chars[start + 1..end].iter().collect();
+        if prefix.starts_with('@') {
+            return None;
+        }
+        Some((start, end, prefix))
+    }
+
+    fn mention_suggestions(&self) -> Vec<Suggestion> {
+        let Some((start, end, prefix)) = self.mention_token() else {
+            return Vec::new();
+        };
+        let needle = prefix.to_lowercase();
+        let mut matches: Vec<(u8, &String)> = self
+            .project_files
+            .iter()
+            .filter_map(|path| {
+                if needle.is_empty() {
+                    return Some((0, path));
+                }
+                let lower = path.to_lowercase();
+                let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+                if lower.starts_with(&needle) {
+                    Some((0, path))
+                } else if file_name.starts_with(&needle) {
+                    Some((1, path))
+                } else if lower.contains(&needle) {
+                    Some((2, path))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        matches.truncate(50);
+
+        let chars: Vec<char> = self.input.chars().collect();
+        let before: String = chars[..start].iter().collect();
+        let after: String = chars[end..].iter().collect();
+        let after = after.trim_start();
+        matches
+            .into_iter()
+            .map(|(_, path)| {
+                let mention = if path.chars().any(char::is_whitespace) {
+                    format!("@\"{path}\"")
+                } else {
+                    format!("@{path}")
+                };
+                let completion = format!("{before}{mention} {after}");
+                let cursor = before.chars().count() + mention.chars().count() + 1;
+                Suggestion {
+                    label: path.clone(),
+                    completion,
+                    detail: "file".into(),
+                    kind: SuggestionKind::File,
+                    cursor: Some(cursor),
+                }
+            })
+            .collect()
     }
 
     fn directory_suggestions(&self, typed: &str) -> Vec<Suggestion> {
@@ -1603,6 +1730,8 @@ impl TuiState {
                     label: format!("{name}/"),
                     completion: format!("/cd {argument}"),
                     detail: "directory".into(),
+                    kind: SuggestionKind::Command,
+                    cursor: None,
                 }
             })
             .collect()
@@ -2919,9 +3048,9 @@ impl TuiState {
                     return Action::None;
                 }
                 KeyCode::Tab => {
-                    if let Some(s) = suggestions.get(self.palette_selected) {
-                        self.input = s.completion.clone();
-                        self.cursor = self.input.chars().count();
+                    if let Some(suggestion) = suggestions.get(self.palette_selected) {
+                        let suggestion = suggestion.clone();
+                        self.accept_suggestion(&suggestion);
                     }
                     return Action::None;
                 }
@@ -2935,7 +3064,13 @@ impl TuiState {
                         .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
                 {
                     if let Some(suggestion) = suggestions.get(self.palette_selected) {
-                        self.input = suggestion.completion.trim_end().to_string();
+                        if suggestion.kind == SuggestionKind::File {
+                            let suggestion = suggestion.clone();
+                            self.accept_suggestion(&suggestion);
+                            return Action::None;
+                        }
+                        self.accept_suggestion(suggestion);
+                        self.input = self.input.trim_end().to_string();
                         self.cursor = self.input.chars().count();
                     }
                     self.palette_dismissed = true;
@@ -4975,5 +5110,154 @@ mod history_tests {
         s.transcript_focus = false;
         press(&mut s, KeyCode::Up);
         assert_eq!(s.input, "previous");
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn state() -> TuiState {
+        let mut state = TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )));
+        state.project_files = vec![
+            "README.md".into(),
+            "docs/guide.md".into(),
+            "docs/with space.md".into(),
+            "src/lib.rs".into(),
+            "src/main.rs".into(),
+            "tests/mentions.rs".into(),
+        ];
+        state
+    }
+
+    #[test]
+    fn at_mentions_filter_project_files_and_rank_prefix_matches() {
+        let mut s = state();
+        s.input = "please inspect @src/m".into();
+        s.cursor = s.input.chars().count();
+        let suggestions = s.suggestions();
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0].label, "src/main.rs");
+        assert_eq!(suggestions[0].detail, "file");
+        assert_eq!(suggestions[0].kind, SuggestionKind::File);
+        assert_eq!(suggestions[0].completion, "please inspect @src/main.rs ");
+        assert_eq!(s.palette_title(), " Files ");
+
+        s.input = "see @guide".into();
+        s.cursor = s.input.chars().count();
+        let labels: Vec<String> = s.suggestions().into_iter().map(|s| s.label).collect();
+        assert_eq!(labels, vec!["docs/guide.md".to_string()]);
+    }
+
+    #[test]
+    fn bare_at_lists_files_and_ignores_email_like_tokens() {
+        let mut s = state();
+        s.input = "@".into();
+        s.cursor = 1;
+        assert_eq!(s.suggestions().len(), 6);
+
+        s.input = "mail me at user@example.com".into();
+        s.cursor = s.input.chars().count();
+        assert!(s.suggestions().is_empty());
+    }
+
+    #[test]
+    fn tab_completes_a_mention_and_preserves_the_rest_of_the_prompt() {
+        let mut s = state();
+        s.input = "compare @src/ma later".into();
+        s.cursor = "compare @src/ma".chars().count();
+        assert_eq!(s.suggestions().len(), 1);
+
+        assert!(matches!(press(&mut s, KeyCode::Tab), Action::None));
+        assert_eq!(s.input, "compare @src/main.rs later");
+        assert_eq!(s.cursor, "compare @src/main.rs ".chars().count());
+        assert!(s.suggestions().is_empty());
+    }
+
+    #[test]
+    fn enter_accepts_a_mention_without_sending() {
+        let mut s = state();
+        s.input = "check @docs/gu".into();
+        s.cursor = s.input.chars().count();
+        assert!(matches!(press(&mut s, KeyCode::Enter), Action::None));
+        assert_eq!(s.input, "check @docs/guide.md ");
+        assert!(s.entries.is_empty(), "accepting a mention does not submit");
+
+        let action = press(&mut s, KeyCode::Enter);
+        assert!(matches!(action, Action::Submit(prompt) if prompt == "check @docs/guide.md"));
+    }
+
+    #[test]
+    fn paths_with_spaces_are_quoted_on_completion() {
+        let mut s = state();
+        s.input = "open @with".into();
+        s.cursor = s.input.chars().count();
+        let suggestions = s.suggestions();
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0].completion, "open @\"docs/with space.md\" ");
+        press(&mut s, KeyCode::Tab);
+        assert_eq!(s.input, "open @\"docs/with space.md\" ");
+    }
+
+    #[test]
+    fn escape_dismisses_mentions_until_typing_resumes() {
+        let mut s = state();
+        s.input = "@sr".into();
+        s.cursor = 3;
+        assert!(s.palette_visible());
+        assert!(matches!(press(&mut s, KeyCode::Esc), Action::None));
+        assert!(s.palette_dismissed);
+        assert!(!s.palette_visible());
+        assert_eq!(s.input, "@sr");
+
+        press(&mut s, KeyCode::Char('c'));
+        assert!(!s.palette_dismissed);
+        assert_eq!(s.input, "@src");
+    }
+
+    #[test]
+    fn up_down_select_mentions_and_escape_after_dismissal_clears() {
+        let mut s = state();
+        s.input = "@s".into();
+        s.cursor = 2;
+        let labels: Vec<String> = s.suggestions().into_iter().map(|s| s.label).collect();
+        assert!(labels.len() >= 2);
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.palette_selected, 1);
+        let selected = s.suggestions()[1].label.clone();
+        assert!(matches!(press(&mut s, KeyCode::Tab), Action::None));
+        assert_eq!(s.input, format!("@{selected} "));
+
+        s.input = "@sr".into();
+        s.cursor = 3;
+        s.palette_dismissed = true;
+        press(&mut s, KeyCode::Esc);
+        assert!(s.input.is_empty());
+    }
+
+    #[test]
+    fn slash_completion_still_works_with_tab_and_enter() {
+        let mut s = state();
+        s.input = "/sk".into();
+        s.cursor = 3;
+        assert_eq!(s.palette_title(), " Commands ");
+        assert!(matches!(press(&mut s, KeyCode::Tab), Action::None));
+        assert_eq!(s.input, "/skills ");
+
+        s.input = "/hel".into();
+        s.cursor = 4;
+        assert!(matches!(press(&mut s, KeyCode::Enter), Action::None));
+        assert!(s.help_open);
+        assert!(s.input.is_empty(), "submitted slash command clears input");
     }
 }

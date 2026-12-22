@@ -343,7 +343,8 @@ reported to the model.
 
 | Key | Action |
 |-----|--------|
-| `Enter` | Send the message (queues it while a turn is running) |
+| `Enter` | Send the message (queues it while a turn is running); accepts a highlighted `@file` mention |
+| `Tab` | Complete the highlighted slash command or `@file` mention |
 | `Shift+Enter`, `Alt+Enter`, `Ctrl+J` | Insert a newline |
 | `Up` / `Down` | Recall earlier submitted prompts (preserves the current draft) |
 | `Alt+Up` / `Alt+Down` | Focus and move between tool cards when the input is empty |
@@ -375,7 +376,19 @@ response/turn. `Ctrl+C` always cancels the whole turn immediately.
 
 Commands are handled by the TUI and are never sent to the model. Typing `/`
 opens an inline palette that filters command names; `/model ` filters endpoint
-names, `/login `/`/logout ` filter provider IDs, and `/skills ` filters discovered skills.
+names, `/login `/`/logout ` filter provider IDs, `/cd ` browses project folders,
+and `/skills ` filters discovered skills. Press `Tab` or `Enter` to accept the
+highlighted completion; `Up`/`Down` moves through results and `Esc` dismisses.
+
+Typing `@` at the start of the composer or after whitespace opens file mention
+completion for the current project. Results come from tracked and untracked
+non-ignored files in Git repositories (or a safe recursive fallback elsewhere),
+match path prefixes, file names, and substrings, and are capped to 50 visible
+suggestions. `Tab` completes the highlighted path in place (preserving the rest
+of the prompt and wrapping paths with spaces in quotes); `Enter` accepts the
+mention without sending so you can continue editing, then press `Enter` again to
+send. Up to 50 files are shown and the completion cache refreshes after turns
+and `/reload`.
 
 | Command | Action |
 |---------|--------|

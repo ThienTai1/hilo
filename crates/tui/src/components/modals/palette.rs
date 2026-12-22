@@ -26,7 +26,7 @@ pub(crate) fn palette(f: &mut Frame, input: Rect, s: &TuiState) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::accent()))
-        .title(" Commands ");
+        .title(s.palette_title());
     let inner = block.inner(area);
     f.render_widget(block, area);
     let visible = inner.height as usize;

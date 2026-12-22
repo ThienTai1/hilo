@@ -5,6 +5,54 @@ use std::{
 
 pub mod git;
 
+/// Project files for composer @mentions. Git repositories use `ls-files` so
+/// ignored/build output stays hidden; other directories use a bounded,
+/// best-effort fallback that skips `.git`, `target`, and `node_modules`.
+pub fn list_files(root: &Path) -> Vec<String> {
+    if let Some(files) = git::list_files(root) {
+        return files.into_iter().take(10_000).collect();
+    }
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if files.len() >= 10_000 {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.filter_map(|entry| entry.ok()) {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                if matches!(
+                    name.as_ref(),
+                    ".git" | ".hg" | ".svn" | "target" | "node_modules"
+                ) || (dir == root && name.starts_with('.'))
+                {
+                    continue;
+                }
+                stack.push(path);
+            } else if file_type.is_file()
+                && let Ok(relative) = path.strip_prefix(root)
+            {
+                files.push(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    files.truncate(10_000);
+    files
+}
+
 /// Read-only project snapshot used by presentation clients. It never mutates
 /// the repository and never runs a shell command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,5 +218,28 @@ mod tests {
 
         let info = ProjectInfo::detect(dir.path());
         assert_eq!(info.git_branch.as_deref(), Some("detached@01234567"));
+    }
+
+    #[test]
+    fn lists_project_files_with_safe_fallback_exclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/guide.md"), "# Guide").unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::write(root.join("target/debug/binary"), "bin").unwrap();
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::write(root.join("node_modules/pkg/index.js"), "js").unwrap();
+
+        let files = list_files(root);
+        assert!(files.contains(&"src/main.rs".to_string()));
+        assert!(files.contains(&"docs/guide.md".to_string()));
+        assert!(!files.iter().any(|path| path.starts_with(".git/")));
+        assert!(!files.iter().any(|path| path.starts_with("target/")));
+        assert!(!files.iter().any(|path| path.starts_with("node_modules/")));
     }
 }

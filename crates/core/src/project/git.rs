@@ -88,6 +88,32 @@ pub fn status(root: &Path) -> Option<GitStatus> {
     Some(parse_status(&output))
 }
 
+/// Repository-visible files (tracked plus untracked, respecting ignore rules),
+/// returned as sorted paths relative to `root`. `None` outside a Git repository.
+pub fn list_files(root: &Path) -> Option<Vec<String>> {
+    let (ok, output) = run_git(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+    )?;
+    if !ok {
+        return None;
+    }
+    let mut files: Vec<String> = output
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect();
+    files.sort();
+    files.dedup();
+    Some(files)
+}
+
 /// Unified diff of tracked changes against `HEAD` (falling back to the
 /// unstaged diff before the first commit). Untracked files appear in
 /// [`status`] but have no diff here.
@@ -269,5 +295,26 @@ mod tests {
     fn non_repository_has_no_status() {
         let dir = tempfile::tempdir().unwrap();
         assert!(status(dir.path()).is_none());
+    }
+
+    #[test]
+    fn lists_tracked_and_untracked_files_but_not_ignored_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        if !git(root, &["init", "-q"]) {
+            return;
+        }
+        fs::write(root.join("tracked.txt"), "tracked\n").unwrap();
+        fs::write(root.join(".gitignore"), "ignored.log\n").unwrap();
+        assert!(git(root, &["add", "tracked.txt", ".gitignore"]));
+        assert!(git(root, &["commit", "-q", "-m", "initial"]));
+        fs::write(root.join("untracked.txt"), "new\n").unwrap();
+        fs::write(root.join("ignored.log"), "ignore me\n").unwrap();
+
+        let files = list_files(root).unwrap();
+        assert!(files.contains(&"tracked.txt".to_string()));
+        assert!(files.contains(&"untracked.txt".to_string()));
+        assert!(!files.contains(&"ignored.log".to_string()));
+        assert!(!files.contains(&".git/HEAD".to_string()));
     }
 }

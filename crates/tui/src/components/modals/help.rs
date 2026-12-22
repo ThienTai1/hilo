@@ -106,6 +106,14 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Shift+Enter / Alt+Enter", "insert a newline"),
             ("Ctrl+C", "interrupt a turn; quit when idle"),
             ("Ctrl+F", "search the transcript (n/N cycle, Esc clears)"),
+            (
+                "@file",
+                "type @ to complete project files; Tab/Enter accepts",
+            ),
+            (
+                "Tab",
+                "complete the highlighted slash command or @file mention",
+            ),
             ("Ctrl+L", "refresh the screen"),
             ("Ctrl+Y", "copy latest reply or focused entry"),
             (
@@ -120,6 +128,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Tips",
         &[
             ("/", "command palette: Up/Down, Tab, Enter to run"),
+            (
+                "Composer",
+                "@ completes project files; / completes commands and arguments",
+            ),
             (
                 "Tool cards",
                 "Alt+Up/Down focuses cards; Enter/Space expands or collapses (or click)",

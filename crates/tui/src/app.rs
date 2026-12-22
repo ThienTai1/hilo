@@ -122,6 +122,7 @@ fn build_state(app: &App, session: &Session) -> TuiState {
     state.project = project.root.display().to_string();
     state.configure_context(project.git_branch, Vec::new());
     state.apply_resources(&app.resources());
+    state.refresh_project_files();
     state.git_status = app.git_status();
     state
 }
@@ -223,6 +224,7 @@ async fn run_loop(
                     UiEvent::Finished { session, result } => {
                         current_session = *session;
                         state.finish(result);
+                        state.refresh_project_files();
                         state.git_status = app.git_status();
                         task = None;
                         cancellation = None;
@@ -470,6 +472,7 @@ async fn run_loop(
                         Some(TuiCommand::ReloadResources) => {
                             let resources = app.reload_resources();
                             state.apply_resources(&resources);
+                            state.refresh_project_files();
                             state.git_status = app.git_status();
                             state.status = format!(
                                 "reloaded {} instruction file(s) and {} skill(s)",
