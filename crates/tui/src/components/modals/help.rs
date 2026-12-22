@@ -128,6 +128,11 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "Drag transcript",
                 "select one or more messages; Ctrl+Y copies them",
             ),
+            (
+                "/",
+                "filter sessions by title, id, endpoint, or model in the picker",
+            ),
+            ("r", "rename the selected session from the picker"),
             ("d / Delete", "delete the selected session in the picker"),
             ("Esc", "close modal, clear input, or interrupt"),
         ],

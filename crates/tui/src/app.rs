@@ -827,6 +827,33 @@ async fn run_loop(
                                 }
                             }
                         }
+                        Some(TuiCommand::RenameSavedSession { id, title }) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".to_string();
+                                continue;
+                            }
+                            match app.rename_session_by_id(&id, Some(&title)) {
+                                Ok(meta) => {
+                                    let renamed_active = meta.id.starts_with(&state.session_id);
+                                    let name = meta.display_name();
+                                    match app.sessions() {
+                                        Ok(sessions) => state.reload_session_picker(sessions),
+                                        Err(error) => {
+                                            state.status =
+                                                format!("could not refresh sessions: {error}");
+                                            continue;
+                                        }
+                                    }
+                                    if renamed_active {
+                                        state.session_title = meta.title.clone();
+                                    }
+                                    state.status = format!("renamed session to {name}");
+                                }
+                                Err(error) => {
+                                    state.status = format!("rename failed: {error}");
+                                }
+                            }
+                        }
                         Some(TuiCommand::ExportSession(raw)) => {
                             if task.is_some() {
                                 state.status = "wait for the current turn to finish".to_string();

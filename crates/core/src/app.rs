@@ -226,6 +226,15 @@ impl App {
         self.store.save_meta(&mut session.meta)
     }
 
+    /// Rename a saved session by full id or unique prefix, returning the
+    /// updated metadata. Used by the TUI session picker without resuming it.
+    pub fn rename_session_by_id(&self, query: &str, title: Option<&str>) -> Result<SessionMeta> {
+        let mut session = self.resume_session(query)?;
+        session.meta.set_title(title);
+        self.store.save_meta(&mut session.meta)?;
+        Ok(session.meta)
+    }
+
     /// Delete a saved session by full id or unique prefix.
     pub fn delete_session(&self, query: &str) -> Result<SessionMeta> {
         let session = self.resume_session(query)?;

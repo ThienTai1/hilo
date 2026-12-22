@@ -34,6 +34,10 @@ pub enum TuiCommand {
     OpenSessions,
     ResumeSession(String),
     RenameSession(String),
+    RenameSavedSession {
+        id: String,
+        title: String,
+    },
     ExportSession(String),
     ImportSession(String),
     DeleteSession(String),
@@ -168,6 +172,9 @@ impl Action {
             Action::OpenSessions => Some(TuiCommand::OpenSessions),
             Action::ResumeSession(id) => Some(TuiCommand::ResumeSession(id)),
             Action::RenameSession(title) => Some(TuiCommand::RenameSession(title)),
+            Action::RenameSavedSession { id, title } => {
+                Some(TuiCommand::RenameSavedSession { id, title })
+            }
             Action::ExportSession(path) => Some(TuiCommand::ExportSession(path)),
             Action::ImportSession(path) => Some(TuiCommand::ImportSession(path)),
             Action::DeleteSession(id) => Some(TuiCommand::DeleteSession(id)),

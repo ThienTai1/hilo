@@ -265,6 +265,10 @@ pub enum Action {
     OpenSessions,
     ResumeSession(String),
     RenameSession(String),
+    RenameSavedSession {
+        id: String,
+        title: String,
+    },
     ExportSession(String),
     ImportSession(String),
     DeleteSession(String),
@@ -776,6 +780,14 @@ pub struct TuiState {
     pub sessions: Vec<SessionMeta>,
     pub session_picker_open: bool,
     pub session_picker_selected: usize,
+    /// Case-insensitive filter applied to the saved-session picker.
+    pub session_filter: String,
+    /// Whether keystrokes currently edit the session-picker filter instead of
+    /// triggering picker actions.
+    pub session_picker_filtering: bool,
+    /// Session id targeted by the picker's inline rename dialog; `None` means
+    /// the rename dialog edits the active session.
+    pub rename_target: Option<String>,
     pub session_delete_confirm: Option<String>,
     pub fork_picker_open: bool,
     pub fork_picker_selected: usize,
@@ -1219,6 +1231,9 @@ impl TuiState {
             sessions: Vec::new(),
             session_picker_open: false,
             session_picker_selected: 0,
+            session_filter: String::new(),
+            session_picker_filtering: false,
+            rename_target: None,
             session_delete_confirm: None,
             fork_picker_open: false,
             fork_picker_selected: 0,
@@ -1394,8 +1409,45 @@ impl TuiState {
             .unwrap_or(0);
         self.sessions = sessions;
         self.session_picker_open = true;
+        self.session_picker_selected = self
+            .sessions
+            .iter()
+            .position(|meta| meta.id.starts_with(&self.session_id))
+            .unwrap_or(0);
+        self.session_filter.clear();
+        self.session_picker_filtering = false;
         self.session_delete_confirm = None;
         self.palette_dismissed = true;
+    }
+
+    /// Saved sessions matching the current picker filter, preserving the
+    /// store's newest-first ordering. Matching is case-insensitive across
+    /// title, id, endpoint, and model.
+    pub fn session_picker_matches(&self) -> Vec<&SessionMeta> {
+        let needle = self.session_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.sessions.iter().collect();
+        }
+        self.sessions
+            .iter()
+            .filter(|meta| {
+                let title = meta.title.as_deref().unwrap_or_default().to_lowercase();
+                title.contains(&needle)
+                    || meta.id.to_lowercase().contains(&needle)
+                    || meta.endpoint.to_lowercase().contains(&needle)
+                    || meta.model.to_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
+    pub fn session_picker_len(&self) -> usize {
+        self.session_picker_matches().len()
+    }
+
+    /// Clamp the picker cursor to the currently filtered result set.
+    fn clamp_session_picker_selection(&mut self) {
+        let count = self.session_picker_len();
+        self.session_picker_selected = self.session_picker_selected.min(count.saturating_sub(1));
     }
 
     /// Open the fork-point picker with the latest message preselected.
@@ -1413,10 +1465,10 @@ impl TuiState {
         if self.sessions.is_empty() {
             self.session_picker_selected = 0;
             self.session_picker_open = false;
+            self.session_picker_filtering = false;
+            self.session_filter.clear();
         } else {
-            self.session_picker_selected = self
-                .session_picker_selected
-                .min(self.sessions.len().saturating_sub(1));
+            self.clamp_session_picker_selection();
         }
     }
 
@@ -2233,6 +2285,7 @@ impl TuiState {
     }
 
     fn open_rename(&mut self, initial: Option<String>) {
+        self.rename_target = None;
         let title = initial
             .or_else(|| self.session_title.clone())
             .unwrap_or_default();
@@ -2253,6 +2306,7 @@ impl TuiState {
         match k.code {
             KeyCode::Esc => {
                 self.rename = None;
+                self.rename_target = None;
                 Action::None
             }
             KeyCode::Enter
@@ -2266,7 +2320,10 @@ impl TuiState {
                     .map(|rename| rename.input.trim().to_string())
                     .unwrap_or_default();
                 self.rename = None;
-                Action::RenameSession(title)
+                match self.rename_target.take() {
+                    Some(id) => Action::RenameSavedSession { id, title },
+                    None => Action::RenameSession(title),
+                }
             }
             _ => {
                 let Some(rename) = self.rename.as_mut() else {
@@ -3101,10 +3158,66 @@ impl TuiState {
                     _ => Action::None,
                 };
             }
+            if self.session_picker_filtering {
+                return match k.code {
+                    KeyCode::Esc | KeyCode::Enter => {
+                        self.session_picker_filtering = false;
+                        self.clamp_session_picker_selection();
+                        Action::None
+                    }
+                    KeyCode::Up => {
+                        self.session_picker_selected =
+                            self.session_picker_selected.saturating_sub(1);
+                        Action::None
+                    }
+                    KeyCode::Down => {
+                        let count = self.session_picker_len();
+                        self.session_picker_selected =
+                            (self.session_picker_selected + 1).min(count.saturating_sub(1));
+                        Action::None
+                    }
+                    KeyCode::Backspace => {
+                        self.session_filter.pop();
+                        self.session_picker_selected = 0;
+                        Action::None
+                    }
+                    KeyCode::Char('u') | KeyCode::Char('U')
+                        if k.modifiers.contains(KeyModifiers::CONTROL) =>
+                    {
+                        self.session_filter.clear();
+                        self.session_picker_selected = 0;
+                        Action::None
+                    }
+                    KeyCode::Char(character)
+                        if !k
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    {
+                        self.session_filter.push(character);
+                        self.session_picker_selected = 0;
+                        Action::None
+                    }
+                    _ => Action::None,
+                };
+            }
+            let matches: Vec<SessionMeta> =
+                self.session_picker_matches().into_iter().cloned().collect();
             return match k.code {
                 KeyCode::Esc => {
                     self.session_picker_open = false;
+                    self.session_picker_filtering = false;
                     self.session_delete_confirm = None;
+                    Action::None
+                }
+                KeyCode::Char('/') | KeyCode::Char('f') => {
+                    self.session_picker_filtering = true;
+                    Action::None
+                }
+                KeyCode::Char('u') | KeyCode::Char('U')
+                    if k.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    self.session_filter.clear();
+                    self.session_picker_selected = 0;
                     Action::None
                 }
                 KeyCode::Up => {
@@ -3112,12 +3225,29 @@ impl TuiState {
                     Action::None
                 }
                 KeyCode::Down => {
-                    self.session_picker_selected = (self.session_picker_selected + 1)
-                        .min(self.sessions.len().saturating_sub(1));
+                    self.session_picker_selected =
+                        (self.session_picker_selected + 1).min(matches.len().saturating_sub(1));
+                    Action::None
+                }
+                KeyCode::Home => {
+                    self.session_picker_selected = 0;
+                    Action::None
+                }
+                KeyCode::End => {
+                    self.session_picker_selected = matches.len().saturating_sub(1);
+                    Action::None
+                }
+                KeyCode::PageUp => {
+                    self.session_picker_selected = self.session_picker_selected.saturating_sub(8);
+                    Action::None
+                }
+                KeyCode::PageDown => {
+                    self.session_picker_selected =
+                        (self.session_picker_selected + 8).min(matches.len().saturating_sub(1));
                     Action::None
                 }
                 KeyCode::Char('d') | KeyCode::Delete => {
-                    if let Some(meta) = self.sessions.get(self.session_picker_selected) {
+                    if let Some(meta) = matches.get(self.session_picker_selected) {
                         if meta.id.starts_with(&self.session_id) {
                             self.status =
                                 "cannot delete the active session; switch sessions first".into();
@@ -3127,13 +3257,21 @@ impl TuiState {
                     }
                     Action::None
                 }
+                KeyCode::Char('r') => {
+                    if let Some(meta) = matches.get(self.session_picker_selected).cloned() {
+                        self.open_rename(meta.title.clone());
+                        self.rename_target = Some(meta.id);
+                    }
+                    Action::None
+                }
                 KeyCode::Enter => {
-                    self.session_picker_open = false;
-                    self.session_delete_confirm = None;
-                    self.sessions
+                    let selected = matches
                         .get(self.session_picker_selected)
-                        .map(|meta| Action::ResumeSession(meta.id.clone()))
-                        .unwrap_or(Action::None)
+                        .map(|meta| meta.id.clone());
+                    self.session_picker_open = false;
+                    self.session_picker_filtering = false;
+                    self.session_delete_confirm = None;
+                    selected.map(Action::ResumeSession).unwrap_or(Action::None)
                 }
                 _ => Action::None,
             };
@@ -5985,5 +6123,177 @@ mod status_modal_tests {
             .as_deref(),
             Some("↑1.2k")
         );
+    }
+}
+
+#[cfg(test)]
+mod session_picker_upgrade_tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn meta(id: &str, title: Option<&str>, endpoint: &str, model: &str) -> SessionMeta {
+        let mut meta = SessionMeta::new(PathBuf::from("/repo"), endpoint, model);
+        meta.id = id.into();
+        meta.title = title.map(str::to_string);
+        meta
+    }
+
+    fn state_with(sessions: Vec<SessionMeta>) -> TuiState {
+        let mut state = TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )));
+        state.open_session_picker(sessions);
+        state
+    }
+
+    #[test]
+    fn filter_narrows_sessions_and_maps_selection_to_filtered_rows() {
+        let mut state = state_with(vec![
+            meta("aaaa1111", Some("Fix login bug"), "local", "qwen"),
+            meta("bbbb2222", Some("Refactor parser"), "cloud", "gpt-test"),
+            meta("cccc3333", None, "cloud", "other-model"),
+        ]);
+        press(&mut state, KeyCode::Char('/'));
+        assert!(state.session_picker_filtering);
+        for character in "parser".chars() {
+            press(&mut state, KeyCode::Char(character));
+        }
+        assert_eq!(state.session_filter, "parser");
+        let matches: Vec<&str> = state
+            .session_picker_matches()
+            .into_iter()
+            .map(|meta| meta.id.as_str())
+            .collect();
+        assert_eq!(matches, vec!["bbbb2222"]);
+        assert!(
+            matches!(press(&mut state, KeyCode::Enter), Action::None),
+            "Enter while typing filter exits filter mode without resuming"
+        );
+        assert!(!state.session_picker_filtering);
+        assert!(state.session_picker_open);
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::ResumeSession(id) if id == "bbbb2222"
+        ));
+
+        // Matching endpoint/model and clearing with Ctrl+U.
+        let mut state = state_with(vec![
+            meta("aaaa1111", Some("Alpha"), "local", "qwen"),
+            meta("bbbb2222", Some("Beta"), "cloud", "gpt-test"),
+        ]);
+        press(&mut state, KeyCode::Char('/'));
+        for character in "gpt".chars() {
+            press(&mut state, KeyCode::Char(character));
+        }
+        assert_eq!(state.session_picker_len(), 1);
+        for _ in 0..3 {
+            press(&mut state, KeyCode::Backspace);
+        }
+        assert_eq!(state.session_filter, "");
+        assert_eq!(state.session_picker_len(), 2);
+        press(&mut state, KeyCode::Char('x'));
+        state.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert!(state.session_filter.is_empty());
+        assert!(state.session_picker_filtering);
+        press(&mut state, KeyCode::Esc);
+        assert!(!state.session_picker_filtering);
+        assert!(state.session_picker_open);
+        press(&mut state, KeyCode::Esc);
+        assert!(!state.session_picker_open);
+    }
+
+    #[test]
+    fn picker_navigation_supports_home_end_and_paging_with_filter() {
+        let sessions = (0..12)
+            .map(|index| {
+                meta(
+                    &format!("{:08}", index),
+                    Some(&format!("session {index}")),
+                    "local",
+                    "qwen",
+                )
+            })
+            .collect();
+        let mut state = state_with(sessions);
+        state.session_filter = "session 1".into();
+        assert_eq!(state.session_picker_len(), 3);
+        press(&mut state, KeyCode::End);
+        assert_eq!(state.session_picker_selected, 2);
+        press(&mut state, KeyCode::Home);
+        assert_eq!(state.session_picker_selected, 0);
+        press(&mut state, KeyCode::PageDown);
+        assert_eq!(state.session_picker_selected, 2);
+        press(&mut state, KeyCode::PageUp);
+        assert_eq!(state.session_picker_selected, 0);
+        press(&mut state, KeyCode::Down);
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::ResumeSession(id) if id == "00000010"
+        ));
+    }
+
+    #[test]
+    fn delete_in_filtered_picker_targets_visible_session_and_clamps_after_reload() {
+        let mut state = state_with(vec![
+            meta("aaaa1111", Some("Alpha"), "local", "qwen"),
+            meta("bbbb2222", Some("Beta"), "local", "qwen"),
+        ]);
+        state.session_filter = "beta".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Char('d')),
+            Action::None
+        ));
+        assert_eq!(state.session_delete_confirm.as_deref(), Some("bbbb2222"));
+        press(&mut state, KeyCode::Char('y'));
+        state.reload_session_picker(vec![meta("aaaa1111", Some("Alpha"), "local", "qwen")]);
+        assert_eq!(state.session_picker_len(), 0);
+        assert_eq!(state.session_picker_selected, 0);
+        assert!(state.session_picker_open);
+        press(&mut state, KeyCode::Enter);
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+    }
+
+    #[test]
+    fn rename_in_picker_targets_the_selected_saved_session() {
+        let mut state = state_with(vec![
+            meta("aaaa1111", Some("Alpha"), "local", "qwen"),
+            meta("bbbb2222", Some("Beta"), "local", "qwen"),
+        ]);
+        state.session_filter = "beta".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Char('r')),
+            Action::None
+        ));
+        assert_eq!(state.rename_target.as_deref(), Some("bbbb2222"));
+        let dialog = state.rename.as_ref().expect("rename dialog opens");
+        assert_eq!(dialog.input, "Beta");
+        for _ in 0..4 {
+            press(&mut state, KeyCode::Backspace);
+        }
+        for character in "Gamma".chars() {
+            press(&mut state, KeyCode::Char(character));
+        }
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::RenameSavedSession { id, title } if id == "bbbb2222" && title == "Gamma"
+        ));
+        assert!(state.rename.is_none());
+        assert!(state.rename_target.is_none());
+        assert!(state.session_picker_open);
+
+        // Cancel keeps the picker open and clears the target.
+        press(&mut state, KeyCode::Char('r'));
+        assert!(state.rename.is_some());
+        press(&mut state, KeyCode::Esc);
+        assert!(state.rename.is_none());
+        assert!(state.rename_target.is_none());
+        assert!(state.session_picker_open);
     }
 }

@@ -403,7 +403,7 @@ and `/reload`.
 | `/reload` | Rescan instruction files (`AGENTS.md`) and discovered skills |
 | `/settings` | Edit runtime, permissions, display, and the active endpoint's server URL / IP |
 | `/new` | Start a new session |
-| `/sessions` | Open the saved-session picker |
+| `/sessions` | Open the saved-session picker (filter, rename, delete, restore) |
 | `/resume [id]` | Restore by id/prefix, or open the picker |
 | `/rename [title]` | Edit the title in a dialog, or set it directly |
 | `/export [path]` | Export the session as a JSON archive |
@@ -487,6 +487,15 @@ hilo session delete <ID>                 # delete metadata and history
 hilo session fork <ID> [title]           # copy history into a new session
 hilo session fork <ID> --at <N> [title]  # fork through message N
 ```
+
+`/sessions` opens the saved-session picker, ordered newest first. Press `/` to
+filter by title, id, endpoint, or model (Enter/Esc returns to navigation,
+Ctrl+U clears), `r` to rename the selected session in place, `d` to delete it
+after confirmation, and Enter to restore it. Rows show the session title, id,
+endpoint/model, last-updated age, and completed-turn/token totals.
+
+The same picker is keyboard accessible with `/find`-style navigation:
+Home/End jump to the first or last match and PageUp/PageDown move eight rows.
 
 Exports are versioned JSON archives containing metadata and all entries.
 Imports always create a fresh session id bound to the current project, so they

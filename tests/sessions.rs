@@ -294,3 +294,24 @@ fn forks_at_a_specific_message_and_keeps_tool_pairs_whole() {
     assert!(app.fork_session_at(&source, 4, None).is_err());
     assert_eq!(app.load_session(&source.meta.id).unwrap().entries.len(), 4);
 }
+
+#[test]
+fn rename_session_by_id_updates_metadata_without_resuming() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().canonicalize().unwrap();
+    let config = write_config(dir.path());
+    let app = App::bootstrap(Some(project), Some(config), None).unwrap();
+    let session = app.new_session().unwrap();
+    let updated = app
+        .rename_session_by_id(&session.meta.id, Some("  Picker   rename "))
+        .unwrap();
+    assert_eq!(updated.title.as_deref(), Some("Picker rename"));
+    let loaded = app.load_session(&session.meta.id).unwrap();
+    assert_eq!(loaded.meta.title.as_deref(), Some("Picker rename"));
+
+    let cleared = app.rename_session_by_id(&session.meta.id, None).unwrap();
+    assert!(cleared.title.is_none());
+
+    let missing = app.rename_session_by_id("nope", Some("x"));
+    assert!(missing.is_err());
+}

@@ -144,8 +144,10 @@ fn footer_hint(s: &TuiState) -> &'static str {
         "↑/↓ history · esc clear · enter send"
     } else if s.settings.open {
         "↑/↓ move · enter edit · ←/→ theme · s save · esc cancel"
+    } else if s.session_picker_open && s.session_picker_filtering {
+        "type filter · enter/esc done · ctrl-u clear"
     } else if s.session_picker_open {
-        "↑/↓ select · enter restore · d delete · esc close"
+        "↑/↓ select · / filter · r rename · d delete · enter open"
     } else if s.model_picker_open {
         "↑/↓ select · enter choose · esc close"
     } else if s.fork_picker_open {
