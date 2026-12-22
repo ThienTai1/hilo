@@ -1229,6 +1229,7 @@ version = "0.2.0"
 dependencies = [
  "arboard",
  "async-trait",
+ "chrono",
  "crossterm",
  "dirs",
  "hilo-core",
