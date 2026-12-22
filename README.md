@@ -573,7 +573,9 @@ context, so intermediate tool payloads stop round-tripping through the context
 window.
 
 - Every nested call still passes through the permission layer and appears as its
-  own tool call in the CLI and TUI. `bash` still asks.
+  own tool call in the CLI and TUI. The TUI renders nested calls as an indented
+  call tree under the parent `execute` card, and `execute` summarizes the
+  script's first line. `bash` still asks.
 - `execute` is read-only: the script has no filesystem, network, or clock access
   of its own. `Date` is removed and no Node.js or QuickJS `std`/`os` modules are
   loaded; its only effects are permission-checked tool calls.

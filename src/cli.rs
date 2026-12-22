@@ -6,7 +6,7 @@ use std::{
 use async_trait::async_trait;
 use clap::{Parser, Subcommand};
 
-use crate::agent::{AgentUi, NonInteractiveUi};
+use crate::agent::{AgentUi, NonInteractiveUi, ToolScope};
 use crate::app::App;
 use crate::auth::{
     AuthEvent, AuthInteraction, AuthManager, AuthOption, AuthPrompt, LoginOptions, PROVIDERS,
@@ -821,15 +821,16 @@ impl AgentUi for CliUi {
         let _ = io::stdout().flush();
     }
 
-    fn on_tool_start(&mut self, call: &ToolCall) {
+    fn on_tool_start(&mut self, call: &ToolCall, scope: ToolScope) {
+        let indent = "  ".repeat(scope.depth);
         eprintln!(
-            "\n⚙ {}({})",
+            "\n{indent}⚙ {}({})",
             call.name,
             compact(&call.arguments.to_string())
         );
     }
 
-    fn on_tool_result(&mut self, call: &ToolCall, outcome: &ToolOutcome) {
+    fn on_tool_result(&mut self, call: &ToolCall, outcome: &ToolOutcome, _scope: ToolScope) {
         let status = if outcome.is_error { "✗" } else { "✓" };
         if outcome.is_error {
             let preview = first_line(&outcome.content);

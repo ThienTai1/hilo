@@ -7,7 +7,7 @@ use std::{
 use super::channel::{ApprovalInfo, UiEvent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hilo_core::{
-    agent::{CompactionOutcome, TurnOutcome},
+    agent::{CompactionOutcome, ToolScope, TurnOutcome},
     auth::{AuthEvent, AuthPrompt, LoginOutcome, PROVIDERS},
     config::EditableSettings,
     error::HiloError,
@@ -45,6 +45,10 @@ pub struct TranscriptEntry {
     pub tool_command: Option<String>,
     pub tool_started_at: Option<Instant>,
     pub tool_elapsed: Option<Duration>,
+    /// Position in the tool call tree: root tools have depth 0 and no parent;
+    /// Code Mode host calls carry the parent call id and nested depth.
+    pub tool_parent_id: Option<String>,
+    pub tool_depth: usize,
 }
 impl TranscriptEntry {
     pub(crate) fn new(s: Speaker, t: impl Into<String>) -> Self {
@@ -61,6 +65,8 @@ impl TranscriptEntry {
             tool_command: None,
             tool_started_at: None,
             tool_elapsed: None,
+            tool_parent_id: None,
+            tool_depth: 0,
         }
     }
 }
@@ -2293,18 +2299,28 @@ impl TuiState {
                 }
                 self.turn_usage.accumulate(&usage);
             }
-            UiEvent::ToolPending { id, name, args } => self.pending_tool(&id, &name, &args),
-            UiEvent::ToolStart { id, name, args } => self.start_tool(&id, &name, &args),
+            UiEvent::ToolPending {
+                id,
+                name,
+                args,
+                scope,
+            } => self.pending_tool_in(&id, &name, &args, scope),
+            UiEvent::ToolStart {
+                id,
+                name,
+                args,
+                scope,
+            } => self.start_tool_in(&id, &name, &args, scope),
             UiEvent::ToolResult {
                 id,
                 name,
                 is_error,
                 preview,
                 ui_detail,
-                ..
-            } => self.finish_tool(&id, &name, is_error, &preview, ui_detail),
-            UiEvent::ToolCancelled { id, name } => {
-                self.finish_tool(&id, &name, true, "cancelled", None);
+                scope,
+            } => self.finish_tool_in(&id, &name, is_error, &preview, ui_detail, scope),
+            UiEvent::ToolCancelled { id, name, scope } => {
+                self.finish_tool_in(&id, &name, true, "cancelled", None, scope);
                 if let Some(entry) = self
                     .entries
                     .iter_mut()
@@ -2381,6 +2397,10 @@ impl TuiState {
         }
     }
     pub fn start_tool(&mut self, id: &str, n: &str, a: &str) {
+        self.start_tool_in(id, n, a, ToolScope::root());
+    }
+
+    pub fn start_tool_in(&mut self, id: &str, n: &str, a: &str, scope: ToolScope) {
         self.flush_stream();
         if let Some(entry) = self
             .entries
@@ -2391,6 +2411,8 @@ impl TuiState {
             entry.tool_running = true;
             entry.tool_pending_approval = false;
             entry.tool_started_at = Some(Instant::now());
+            entry.tool_parent_id = scope.parent_id;
+            entry.tool_depth = scope.depth;
             return;
         }
         let mut e = TranscriptEntry::new(Speaker::Tool, format!("{n}  {a}"));
@@ -2398,10 +2420,17 @@ impl TuiState {
         e.tool_started_at = Some(Instant::now());
         e.tool_call_id = Some(id.to_string());
         e.tool_command = bash_command_from_args(n, a);
+        e.tool_parent_id = scope.parent_id;
+        e.tool_depth = scope.depth;
         self.entries.push(e);
         self.follow_output();
     }
+
     pub fn pending_tool(&mut self, id: &str, n: &str, a: &str) {
+        self.pending_tool_in(id, n, a, ToolScope::root());
+    }
+
+    pub fn pending_tool_in(&mut self, id: &str, n: &str, a: &str, scope: ToolScope) {
         if let Some(entry) = self
             .entries
             .iter_mut()
@@ -2409,12 +2438,16 @@ impl TuiState {
             .find(|entry| entry.tool_call_id.as_deref() == Some(id))
         {
             entry.tool_pending_approval = true;
+            entry.tool_parent_id = scope.parent_id;
+            entry.tool_depth = scope.depth;
             return;
         }
         let mut entry = TranscriptEntry::new(Speaker::Tool, format!("{n}  {a}"));
         entry.tool_pending_approval = true;
         entry.tool_call_id = Some(id.to_string());
         entry.tool_command = bash_command_from_args(n, a);
+        entry.tool_parent_id = scope.parent_id;
+        entry.tool_depth = scope.depth;
         self.entries.push(entry);
         self.follow_output();
     }
@@ -2442,6 +2475,18 @@ impl TuiState {
         err: bool,
         p: &str,
         ui_detail: Option<String>,
+    ) {
+        self.finish_tool_in(id, n, err, p, ui_detail, ToolScope::root());
+    }
+
+    pub fn finish_tool_in(
+        &mut self,
+        id: &str,
+        n: &str,
+        err: bool,
+        p: &str,
+        ui_detail: Option<String>,
+        scope: ToolScope,
     ) {
         self.cancel_armed = false;
         self.cancel_tool_armed = false;
@@ -2477,6 +2522,8 @@ impl TuiState {
             e.ui_detail = ui_detail;
             e.expanded = has_detail;
             e.tool_call_id = Some(id.to_string());
+            e.tool_parent_id = scope.parent_id;
+            e.tool_depth = scope.depth;
             self.entries.push(e);
         }
         self.follow_output();
@@ -4113,6 +4160,7 @@ mod model_picker_tests {
             id: "call-1".into(),
             name: "edit".into(),
             args: "{}".into(),
+            scope: ToolScope::root(),
         });
         state.apply_event(UiEvent::ToolResult {
             id: "call-1".into(),
@@ -4120,6 +4168,7 @@ mod model_picker_tests {
             is_error: false,
             preview: "ok".into(),
             ui_detail: Some("--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+new\n".into()),
+            scope: ToolScope::root(),
         });
         state.apply_event(UiEvent::ToolResult {
             id: "call-2".into(),
@@ -4127,6 +4176,7 @@ mod model_picker_tests {
             is_error: false,
             preview: "ok".into(),
             ui_detail: Some("--- /dev/null\n+++ b/tests/new.rs\n@@ -0,0 +1 @@\n+new\n".into()),
+            scope: ToolScope::root(),
         });
         assert_eq!(state.agent_files, vec!["src/a.rs", "tests/new.rs"]);
 
@@ -5566,5 +5616,110 @@ mod permissions_modal_tests {
         assert_eq!(modal.selected, 4);
         state.refresh_permission_grants(Vec::new());
         assert_eq!(state.permissions_modal.as_ref().unwrap().selected, 3);
+    }
+}
+
+#[cfg(test)]
+mod call_tree_tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    #[test]
+    fn nested_code_mode_events_keep_parent_and_depth_on_the_child_card() {
+        let mut state = state();
+        let child_scope = ToolScope {
+            parent_id: Some("exec_1".into()),
+            depth: 1,
+        };
+        state.apply_event(UiEvent::ToolStart {
+            id: "exec_1".into(),
+            name: "execute".into(),
+            args: r#"{"code":"read(\"a.txt\")"}"#.into(),
+            scope: ToolScope::root(),
+        });
+        state.apply_event(UiEvent::ToolPending {
+            id: "read_1".into(),
+            name: "read".into(),
+            args: r#"{"path":"a.txt"}"#.into(),
+            scope: child_scope.clone(),
+        });
+        state.apply_event(UiEvent::ToolStart {
+            id: "read_1".into(),
+            name: "read".into(),
+            args: r#"{"path":"a.txt"}"#.into(),
+            scope: child_scope.clone(),
+        });
+        state.apply_event(UiEvent::ToolResult {
+            id: "read_1".into(),
+            name: "read".into(),
+            is_error: false,
+            preview: "hello".into(),
+            ui_detail: None,
+            scope: child_scope.clone(),
+        });
+        state.apply_event(UiEvent::ToolResult {
+            id: "exec_1".into(),
+            name: "execute".into(),
+            is_error: false,
+            preview: "hello".into(),
+            ui_detail: None,
+            scope: ToolScope::root(),
+        });
+
+        let tools: Vec<&TranscriptEntry> = state
+            .entries
+            .iter()
+            .filter(|entry| entry.speaker == Speaker::Tool)
+            .collect();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].tool_call_id.as_deref(), Some("exec_1"));
+        assert_eq!(tools[0].tool_depth, 0);
+        assert_eq!(tools[0].tool_parent_id, None);
+        assert!(!tools[0].tool_running);
+        assert_eq!(tools[1].tool_call_id.as_deref(), Some("read_1"));
+        assert_eq!(tools[1].tool_depth, 1);
+        assert_eq!(tools[1].tool_parent_id.as_deref(), Some("exec_1"));
+        assert!(!tools[1].tool_running);
+        assert!(!tools[1].tool_pending_approval);
+    }
+
+    #[test]
+    fn pending_nested_card_is_reused_when_execution_starts() {
+        let mut state = state();
+        let child_scope = ToolScope {
+            parent_id: Some("exec_1".into()),
+            depth: 1,
+        };
+        state.pending_tool_in(
+            "bash_1",
+            "bash",
+            r#"{"command":"echo hi"}"#,
+            child_scope.clone(),
+        );
+        state.start_tool_in(
+            "bash_1",
+            "bash",
+            r#"{"command":"echo hi"}"#,
+            child_scope.clone(),
+        );
+        let tools: Vec<&TranscriptEntry> = state
+            .entries
+            .iter()
+            .filter(|entry| entry.speaker == Speaker::Tool)
+            .collect();
+        assert_eq!(tools.len(), 1);
+        assert!(tools[0].tool_running);
+        assert!(!tools[0].tool_pending_approval);
+        assert_eq!(tools[0].tool_depth, 1);
+        assert_eq!(tools[0].tool_parent_id.as_deref(), Some("exec_1"));
     }
 }

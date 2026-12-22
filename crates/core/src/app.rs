@@ -1018,12 +1018,18 @@ impl AgentUi for SubagentUi {
         self.output.push_str(text);
     }
 
-    fn on_tool_start(&mut self, _call: &crate::provider::ToolCall) {}
+    fn on_tool_start(
+        &mut self,
+        _call: &crate::provider::ToolCall,
+        _scope: crate::agent::ToolScope,
+    ) {
+    }
 
     fn on_tool_result(
         &mut self,
         _call: &crate::provider::ToolCall,
         _outcome: &crate::tools::ToolOutcome,
+        _scope: crate::agent::ToolScope,
     ) {
     }
 

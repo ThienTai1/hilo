@@ -23,7 +23,7 @@ use std::{
 use async_trait::async_trait;
 use clap::Parser;
 use hilo::{
-    agent::{AgentUi, Cancellation},
+    agent::{AgentUi, Cancellation, ToolScope},
     app::App,
     config::{Config, ToolMode},
     permission::{ApprovalDecision, ApprovalRequest},
@@ -197,7 +197,7 @@ impl AgentUi for Recorder {
         self.text.push_str(text);
     }
 
-    fn on_tool_pending(&mut self, call: &ToolCall) {
+    fn on_tool_pending(&mut self, call: &ToolCall, _scope: ToolScope) {
         self.calls.push(RecordedCall {
             id: call.id.clone(),
             name: call.name.clone(),
@@ -206,9 +206,9 @@ impl AgentUi for Recorder {
         });
     }
 
-    fn on_tool_start(&mut self, _call: &ToolCall) {}
+    fn on_tool_start(&mut self, _call: &ToolCall, _scope: ToolScope) {}
 
-    fn on_tool_result(&mut self, call: &ToolCall, outcome: &ToolOutcome) {
+    fn on_tool_result(&mut self, call: &ToolCall, outcome: &ToolOutcome, _scope: ToolScope) {
         if let Some(recorded) = self.calls.iter_mut().find(|c| c.id == call.id) {
             recorded.is_error = Some(outcome.is_error);
         } else {

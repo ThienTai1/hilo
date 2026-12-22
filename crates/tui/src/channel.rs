@@ -3,7 +3,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot};
 
-use hilo_core::agent::{AgentUi, CompactionOutcome, TurnOutcome};
+use hilo_core::agent::{AgentUi, CompactionOutcome, ToolScope, TurnOutcome};
 use hilo_core::auth::{AuthEvent, AuthInteraction, AuthPrompt, LoginOutcome};
 use hilo_core::error::{HiloError, Result};
 use hilo_core::interaction::{QuestionRequest, QuestionResponse};
@@ -49,11 +49,13 @@ pub enum UiEvent {
         id: String,
         name: String,
         args: String,
+        scope: ToolScope,
     },
     ToolStart {
         id: String,
         name: String,
         args: String,
+        scope: ToolScope,
     },
     ToolResult {
         id: String,
@@ -61,10 +63,12 @@ pub enum UiEvent {
         is_error: bool,
         preview: String,
         ui_detail: Option<String>,
+        scope: ToolScope,
     },
     ToolCancelled {
         id: String,
         name: String,
+        scope: ToolScope,
     },
     Approval {
         info: ApprovalInfo,
@@ -136,36 +140,40 @@ impl AgentUi for ChannelUi {
         self.send(UiEvent::AutoCompactionFailed(message.to_string()));
     }
 
-    fn on_tool_pending(&mut self, call: &ToolCall) {
+    fn on_tool_pending(&mut self, call: &ToolCall, scope: ToolScope) {
         self.send(UiEvent::ToolPending {
             id: call.id.clone(),
             name: call.name.clone(),
             args: event_args(call),
+            scope,
         });
     }
 
-    fn on_tool_start(&mut self, call: &ToolCall) {
+    fn on_tool_start(&mut self, call: &ToolCall, scope: ToolScope) {
         self.send(UiEvent::ToolStart {
             id: call.id.clone(),
             name: call.name.clone(),
             args: event_args(call),
+            scope,
         });
     }
 
-    fn on_tool_result(&mut self, call: &ToolCall, outcome: &ToolOutcome) {
+    fn on_tool_result(&mut self, call: &ToolCall, outcome: &ToolOutcome, scope: ToolScope) {
         self.send(UiEvent::ToolResult {
             id: call.id.clone(),
             name: call.name.clone(),
             is_error: outcome.is_error,
             preview: preview(&outcome.content),
             ui_detail: outcome.ui_detail.clone(),
+            scope,
         });
     }
 
-    fn on_tool_cancelled(&mut self, call: &ToolCall) {
+    fn on_tool_cancelled(&mut self, call: &ToolCall, scope: ToolScope) {
         self.send(UiEvent::ToolCancelled {
             id: call.id.clone(),
             name: call.name.clone(),
+            scope,
         });
     }
 

@@ -15,7 +15,7 @@ use crate::provider::{ChatRequest, Provider, StreamEvent, TokenUsage, ToolCall, 
 use crate::session::{EntryKind, Session, SessionStore};
 use crate::tools::{ToolContext, ToolOutcome, ToolRegistry, default_registry};
 
-use super::{AgentUi, Cancellation};
+use super::{AgentUi, Cancellation, ToolScope};
 
 /// Auto-compaction triggers once a request is projected to use at least this
 /// percentage of the model's context window.
@@ -438,7 +438,10 @@ impl Agent {
                     return Err(HiloError::Cancelled);
                 }
 
-                match self.execute_call(call, ui, cancellation).await {
+                match self
+                    .execute_call(call, ui, cancellation, ToolScope::root())
+                    .await
+                {
                     Ok(outcome) => {
                         store.append(
                             session,
@@ -472,7 +475,7 @@ impl Agent {
         calls: &[ToolCall],
     ) -> Result<()> {
         for call in calls {
-            ui.on_tool_cancelled(call);
+            ui.on_tool_cancelled(call, ToolScope::root());
             store.append(
                 session,
                 EntryKind::ToolResult {
@@ -549,6 +552,7 @@ impl Agent {
         call: &ToolCall,
         ui: &mut U,
         cancellation: &Cancellation,
+        scope: ToolScope,
     ) -> Result<ToolOutcome> {
         if cancellation.is_cancelled() {
             return Err(HiloError::Cancelled);
@@ -567,7 +571,7 @@ impl Agent {
                 call.name,
                 self.tools.names().join(", ")
             ));
-            ui.on_tool_result(call, &outcome);
+            ui.on_tool_result(call, &outcome, scope.clone());
             return Ok(outcome);
         }
 
@@ -577,7 +581,7 @@ impl Agent {
             Some(tool) => tool.risk(&call.arguments),
             None => program::risk(),
         };
-        ui.on_tool_pending(call);
+        ui.on_tool_pending(call, scope.clone());
 
         match self.permissions.decide_for(&call.name, risk) {
             Decision::Allow => {}
@@ -597,7 +601,7 @@ impl Agent {
                     _ = cancellation.tool_cancelled(tool_generation) => {
                         ui.on_approval_closed(&request.id);
                         let outcome = ToolOutcome::error(TOOL_CANCELLED_RESULT);
-                        ui.on_tool_result(call, &outcome);
+                        ui.on_tool_result(call, &outcome, scope.clone());
                         return Ok(outcome);
                     }
                     result = tokio::time::timeout(
@@ -626,7 +630,7 @@ impl Agent {
                             "permission denied by user for tool '{}'",
                             call.name
                         ));
-                        ui.on_tool_result(call, &outcome);
+                        ui.on_tool_result(call, &outcome, scope.clone());
                         return Ok(outcome);
                     }
                 }
@@ -634,7 +638,7 @@ impl Agent {
             Decision::Deny => {
                 let outcome =
                     ToolOutcome::error(format!("permission policy denied tool '{}'", call.name));
-                ui.on_tool_result(call, &outcome);
+                ui.on_tool_result(call, &outcome, scope.clone());
                 return Ok(outcome);
             }
         }
@@ -644,11 +648,11 @@ impl Agent {
         }
         if cancellation.tool_generation() != tool_generation {
             let outcome = ToolOutcome::error(TOOL_CANCELLED_RESULT);
-            ui.on_tool_result(call, &outcome);
+            ui.on_tool_result(call, &outcome, scope.clone());
             return Ok(outcome);
         }
 
-        ui.on_tool_start(call);
+        ui.on_tool_start(call, scope.clone());
         let outcome = match tool {
             Some(tool) => {
                 if let Some(question) = tool.question(&call.arguments) {
@@ -684,12 +688,12 @@ impl Agent {
                 }
             }
             None => {
-                self.run_program(call, ui, cancellation, tool_generation)
+                self.run_program(call, ui, cancellation, tool_generation, scope.clone())
                     .await?
             }
         };
 
-        ui.on_tool_result(call, &outcome);
+        ui.on_tool_result(call, &outcome, scope.clone());
         Ok(outcome)
     }
 
@@ -748,6 +752,7 @@ impl Agent {
         ui: &mut U,
         cancellation: &Cancellation,
         tool_generation: u64,
+        scope: ToolScope,
     ) -> Result<ToolOutcome> {
         let Some(code) = call
             .arguments
@@ -801,9 +806,17 @@ impl Agent {
                         name: host.name,
                         arguments: host.arguments,
                     };
+                    let nested_scope = scope.nested(&call.id);
                     // Boxed to break the async recursion between this method and
                     // the nested call it performs.
-                    let reply = match Box::pin(self.execute_call(&nested, ui, cancellation)).await {
+                    let reply = match Box::pin(self.execute_call(
+                        &nested,
+                        ui,
+                        cancellation,
+                        nested_scope,
+                    ))
+                    .await
+                    {
                         Ok(outcome) if outcome.is_error => program::HostReply::error(outcome.content),
                         Ok(outcome) => program::HostReply {
                             content: outcome.content,
@@ -822,7 +835,7 @@ impl Agent {
 
         bridge.abort();
         if cancellation.is_cancelled() {
-            ui.on_tool_cancelled(call);
+            ui.on_tool_cancelled(call, scope.clone());
             return Err(HiloError::Cancelled);
         }
         if cancellation.tool_generation() != tool_generation {
@@ -832,7 +845,7 @@ impl Agent {
         let outcome = match finished {
             Ok(Ok(output)) => ToolOutcome::ok(output.text),
             Ok(Err(program::ProgramError::Cancelled)) => {
-                ui.on_tool_cancelled(call);
+                ui.on_tool_cancelled(call, scope.clone());
                 return Err(HiloError::Cancelled);
             }
             Ok(Err(program::ProgramError::Failed(message))) => {

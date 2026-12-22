@@ -78,6 +78,8 @@ Both interfaces are clients of `App` and `AgentUi`:
   inline palette completes commands, endpoint names, and provider IDs.
 - Tool activity has an explicit lifecycle: Pending, Running, Completed, Failed,
   and Cancelled. The TUI renders both a transcript row and an activity panel.
+  `AgentUi` carries a `ToolScope` (parent call id and depth) so Code Mode host
+  calls appear as an indented call tree beneath their `execute` card.
   `edit`/`write` results include a bounded unified diff: the approval prompt
   previews it, and the tool card expands automatically once the call finishes.
 - `Ctrl+C` aborts the whole turn with cooperative cancellation. The agent

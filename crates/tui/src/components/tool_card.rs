@@ -64,11 +64,30 @@ pub fn append(lines: &mut Vec<Line<'static>>, entry: &TranscriptEntry, tick: usi
         theme::muted()
     };
     let summary = summarize_tool(summary);
-    let mut header = vec![
-        Span::styled(
+    let mut header = Vec::new();
+    if entry.tool_depth > 0 {
+        let mut prefix = String::new();
+        for _ in 1..entry.tool_depth {
+            prefix.push_str("  │ ");
+        }
+        prefix.push_str("  ├─ ");
+        header.push(Span::styled(
+            prefix,
+            Style::default().fg(theme::muted()).bg(background),
+        ));
+    } else {
+        header.push(Span::styled(
             if entry.expanded { " ▾ " } else { " ▸ " },
             Style::default().fg(color).bg(background),
-        ),
+        ));
+    }
+    if entry.tool_depth > 0 {
+        header.push(Span::styled(
+            if entry.expanded { "▾ " } else { "▸ " },
+            Style::default().fg(color).bg(background),
+        ));
+    }
+    header.extend([
         Span::styled(
             summary.to_owned(),
             Style::default()
@@ -96,7 +115,7 @@ pub fn append(lines: &mut Vec<Line<'static>>, entry: &TranscriptEntry, tick: usi
             },
             Style::default().fg(theme::warning()).bg(background),
         ),
-    ];
+    ]);
     let used = header
         .iter()
         .map(|span| span.content.chars().count())
@@ -113,7 +132,7 @@ pub fn append(lines: &mut Vec<Line<'static>>, entry: &TranscriptEntry, tick: usi
             let output = detail_lines.iter().take(80).collect::<Vec<_>>();
             lines.extend(output.iter().map(|line| {
                 Line::from(Span::styled(
-                    format!("    {line}"),
+                    format!("{}    {line}", "  ".repeat(entry.tool_depth)),
                     Style::default().fg(theme::body()),
                 ))
             }));
@@ -162,6 +181,13 @@ fn summarize_tool(text: &str) -> String {
         "web_fetch" => match tool_arg(args, "url") {
             Some(url) => format!("web_fetch · {url}"),
             None => "web_fetch · URL".into(),
+        },
+        "execute" => match tool_arg(args, "code") {
+            Some(code) => {
+                let first = code.lines().next().unwrap_or_default().trim();
+                format!("execute · {}", summarize_command(first))
+            }
+            None => "execute · script".into(),
         },
         _ => format!("{name} · tool call"),
     }
@@ -264,5 +290,30 @@ mod tests {
         assert_eq!(summarize_command("   "), "run command");
         let long = "x".repeat(90);
         assert!(summarize_command(&long).ends_with('…'));
+    }
+    #[test]
+    fn execute_card_summarizes_the_script_and_nested_calls_are_indented() {
+        let mut parent = TranscriptEntry::new(
+            Speaker::Tool,
+            "execute  {\"code\":\"read(\\\"a.txt\\\");\\nread(\\\"b.txt\\\")\"}",
+        );
+        parent.tool_running = true;
+        let rendered = render(&parent);
+        assert!(rendered.contains("▸ execute · read(\"a.txt\");"));
+
+        let mut child = TranscriptEntry::new(Speaker::Tool, "read  {\"path\":\"a.txt\"}");
+        child.tool_depth = 1;
+        child.tool_running = true;
+        let rendered = render(&child);
+        assert!(rendered.contains("  ├─ ▸ read · a.txt"));
+        assert!(!rendered.starts_with(" ▸"));
+    }
+
+    #[test]
+    fn deeper_nested_calls_repeat_the_tree_trunk() {
+        let mut child = TranscriptEntry::new(Speaker::Tool, "bash  {\"command\":\"echo hi\"}");
+        child.tool_depth = 2;
+        let rendered = render(&child);
+        assert!(rendered.contains("  │   ├─ ▸ bash · echo hi"));
     }
 }

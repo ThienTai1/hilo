@@ -225,18 +225,21 @@ PermissionLayer::decide_for(name, risk)
                       └── Reject / timeout ──► error outcome  │
         │                                                     │
         ▼                                                     ▼
-ui.on_tool_start(call)
+ui.on_tool_start(call, scope)
         │
         ▼
 execute with timeout: tool.execute(&tool_context, args)
    (or run_program for Code Mode's `execute`)
         │
         ▼
-ui.on_tool_result(call, outcome)
+ui.on_tool_result(call, outcome, scope)
 ```
 
 Important details:
 
+- **Code Mode calls form a tree.** `ToolScope` identifies the parent call and
+  nesting depth on every `AgentUi` tool callback, so TUI cards can render
+  nested host calls beneath their `execute` parent.
 - **Unknown tools never panic.** The model gets an error listing the available
   tools, and the turn can continue.
 - **Risk classification comes from the tool and its arguments.** For example,

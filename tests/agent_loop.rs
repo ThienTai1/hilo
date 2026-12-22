@@ -11,7 +11,7 @@ use futures_util::stream;
 use serde_json::json;
 
 use hilo::{
-    agent::{Agent, AgentUi, Cancellation, CompactionOutcome},
+    agent::{Agent, AgentUi, Cancellation, CompactionOutcome, ToolScope},
     config::{Config, PermissionConfig, RuntimeConfig, ToolMode},
     context::ContextBuilder,
     error::HiloError,
@@ -129,6 +129,7 @@ struct TestUi {
     previews: Vec<Option<String>>,
     closed: Vec<String>,
     results: Vec<(String, bool)>,
+    tool_starts: Vec<(String, ToolScope)>,
     decision: ApprovalDecision,
     hang: bool,
     question_response: Option<QuestionResponse>,
@@ -148,6 +149,7 @@ impl Default for TestUi {
             previews: Vec::new(),
             closed: Vec::new(),
             results: Vec::new(),
+            tool_starts: Vec::new(),
             decision: ApprovalDecision::Allow,
             hang: false,
             question_response: None,
@@ -170,9 +172,11 @@ impl AgentUi for TestUi {
         self.text.push_str(text);
     }
 
-    fn on_tool_start(&mut self, _call: &ToolCall) {}
+    fn on_tool_start(&mut self, call: &ToolCall, scope: ToolScope) {
+        self.tool_starts.push((call.name.clone(), scope));
+    }
 
-    fn on_tool_result(&mut self, call: &ToolCall, outcome: &ToolOutcome) {
+    fn on_tool_result(&mut self, call: &ToolCall, outcome: &ToolOutcome, _scope: ToolScope) {
         self.results.push((call.name.clone(), outcome.is_error));
     }
 
@@ -960,6 +964,20 @@ async fn code_mode_script_runs_nested_tools_and_persists_one_result() {
         ui.results,
         vec![("read".to_string(), false), ("execute".to_string(), false)],
         "each call reports exactly one result"
+    );
+    assert_eq!(
+        ui.tool_starts,
+        vec![
+            ("execute".to_string(), ToolScope::root()),
+            (
+                "read".to_string(),
+                ToolScope {
+                    parent_id: Some("call_exec".to_string()),
+                    depth: 1,
+                },
+            ),
+        ],
+        "nested script calls carry the parent execute call and depth"
     );
 }
 
