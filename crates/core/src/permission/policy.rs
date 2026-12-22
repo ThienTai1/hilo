@@ -53,6 +53,22 @@ impl PermissionGrants {
         self.allowed.contains(&(tool_name.to_string(), risk))
     }
 
+    /// Snapshot of active grants, sorted for stable presentation.
+    pub fn entries(&self) -> Vec<(String, Risk)> {
+        let mut entries: Vec<(String, Risk)> = self.allowed.iter().cloned().collect();
+        entries.sort_by(|(tool_a, risk_a), (tool_b, risk_b)| {
+            tool_a
+                .cmp(tool_b)
+                .then_with(|| risk_rank(*risk_a).cmp(&risk_rank(*risk_b)))
+        });
+        entries
+    }
+
+    /// Remove one session grant. Returns whether it existed.
+    pub fn revoke(&mut self, tool_name: &str, risk: Risk) -> bool {
+        self.allowed.remove(&(tool_name.to_string(), risk))
+    }
+
     pub fn clear(&mut self) {
         self.allowed.clear();
     }
@@ -196,6 +212,16 @@ impl PermissionLayer {
     }
 }
 
+fn risk_rank(risk: Risk) -> u8 {
+    match risk {
+        Risk::ReadOnly => 0,
+        Risk::RepositoryWrite => 1,
+        Risk::Shell => 2,
+        Risk::Destructive => 3,
+        Risk::External => 4,
+    }
+}
+
 fn summarize(tool_name: &str, args: &Value) -> String {
     if tool_name == "bash"
         && let Some(command) = args.get("command").and_then(Value::as_str)
@@ -251,6 +277,32 @@ mod tests {
         assert_eq!(layer.decide_for("bash", Risk::Shell), Decision::Allow);
         assert_eq!(layer.decide_for("bash", Risk::Destructive), Decision::Ask);
         assert_eq!(layer.decide_for("write", Risk::Shell), Decision::Ask);
+    }
+
+    #[test]
+    fn grants_can_be_listed_revoked_and_cleared() {
+        let layer = PermissionLayer::new(PermissionConfig::default());
+        layer.grant("write", Risk::RepositoryWrite);
+        layer.grant("bash", Risk::Shell);
+        layer.grant("bash", Risk::Destructive);
+
+        let entries = layer.grants().lock().unwrap().entries();
+        assert_eq!(
+            entries,
+            vec![
+                ("bash".to_string(), Risk::Shell),
+                ("bash".to_string(), Risk::Destructive),
+                ("write".to_string(), Risk::RepositoryWrite),
+            ]
+        );
+
+        assert!(layer.grants().lock().unwrap().revoke("bash", Risk::Shell));
+        assert!(!layer.grants().lock().unwrap().revoke("bash", Risk::Shell));
+        assert_eq!(layer.decide_for("bash", Risk::Shell), Decision::Ask);
+        assert_eq!(layer.decide_for("bash", Risk::Destructive), Decision::Allow);
+
+        layer.grants().lock().unwrap().clear();
+        assert!(layer.grants().lock().unwrap().is_empty());
     }
 
     #[test]

@@ -495,6 +495,28 @@ async fn run_loop(
                                 scroll: 0,
                             });
                         }
+                        Some(TuiCommand::OpenPermissions) => {
+                            state.open_permissions_modal(app.permission_grant_list());
+                        }
+                        Some(TuiCommand::RevokePermissionGrant { tool, risk }) => {
+                            let removed = app.revoke_permission_grant(&tool, risk);
+                            let grants = app.permission_grant_list();
+                            state.refresh_permission_grants(grants);
+                            if let Some(modal) = &mut state.permissions_modal {
+                                modal.status = Some(if removed {
+                                    format!("revoked always-allow for {tool} ({})", state::risk_label(risk))
+                                } else {
+                                    "grant was already inactive".into()
+                                });
+                            }
+                        }
+                        Some(TuiCommand::ClearPermissionGrants) => {
+                            app.clear_permission_grants();
+                            state.refresh_permission_grants(app.permission_grant_list());
+                            if let Some(modal) = &mut state.permissions_modal {
+                                modal.status = Some("cleared all session grants".into());
+                            }
+                        }
                         Some(TuiCommand::McpCatalog) => {
                             let app_task = Arc::clone(&app);
                             let tx = ui_tx.clone();
@@ -698,11 +720,20 @@ async fn run_loop(
                                     state.context_window = None;
                                     state.sync_context_window();
                                     spawn_context_lookup(&app, &ui_tx, &state);
+                                    if let Some(modal) = &mut state.permissions_modal {
+                                        modal.status = Some(format!(
+                                            "permission policy saved to {} (applies to future turns)",
+                                            path.display()
+                                        ));
+                                    }
                                     state.status = format!("settings saved to {}", path.display());
                                 }
                                 Err(error) => {
                                     let message = format!("settings save failed: {error}");
                                     state.settings.status = Some(message.clone());
+                                    if let Some(modal) = &mut state.permissions_modal {
+                                        modal.status = Some(message.clone());
+                                    }
                                     state.status = message;
                                 }
                             }

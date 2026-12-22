@@ -1,5 +1,6 @@
 use hilo_core::config::EditableSettings;
 use hilo_core::permission::ApprovalDecision;
+use hilo_core::tools::Risk;
 
 use super::state::Action;
 
@@ -54,6 +55,12 @@ pub enum TuiCommand {
     ChangeDirectory(Option<String>),
     ReloadResources,
     OpenGit,
+    OpenPermissions,
+    RevokePermissionGrant {
+        tool: String,
+        risk: Risk,
+    },
+    ClearPermissionGrants,
     Refresh,
     Quit,
 }
@@ -86,6 +93,7 @@ pub enum SlashCommand {
     Cd(Option<String>),
     Reload,
     Git,
+    Permissions,
     Unknown(String),
 }
 
@@ -126,6 +134,7 @@ impl SlashCommand {
             "cd" => Self::Cd(argument),
             "reload" if argument.is_none() => Self::Reload,
             "git" if argument.is_none() => Self::Git,
+            "permissions" | "perms" if argument.is_none() => Self::Permissions,
             _ => Self::Unknown(input.to_string()),
         })
     }
@@ -174,6 +183,11 @@ impl Action {
             Action::ChangeDirectory(path) => Some(TuiCommand::ChangeDirectory(path)),
             Action::ReloadResources => Some(TuiCommand::ReloadResources),
             Action::OpenGit => Some(TuiCommand::OpenGit),
+            Action::OpenPermissions => Some(TuiCommand::OpenPermissions),
+            Action::RevokePermissionGrant { tool, risk } => {
+                Some(TuiCommand::RevokePermissionGrant { tool, risk })
+            }
+            Action::ClearPermissionGrants => Some(TuiCommand::ClearPermissionGrants),
             Action::Approval {
                 request_id,
                 decision,
@@ -260,8 +274,31 @@ mod tests {
             Some(SlashCommand::Copy(Some("2".into())))
         );
         assert_eq!(
+            SlashCommand::parse("/permissions"),
+            Some(SlashCommand::Permissions)
+        );
+        assert_eq!(
             Action::Copy("answer".into()).into_command(),
             Some(TuiCommand::Copy("answer".into()))
+        );
+        assert_eq!(
+            Action::OpenPermissions.into_command(),
+            Some(TuiCommand::OpenPermissions)
+        );
+        assert_eq!(
+            Action::ClearPermissionGrants.into_command(),
+            Some(TuiCommand::ClearPermissionGrants)
+        );
+        assert_eq!(
+            Action::RevokePermissionGrant {
+                tool: "bash".into(),
+                risk: Risk::Shell,
+            }
+            .into_command(),
+            Some(TuiCommand::RevokePermissionGrant {
+                tool: "bash".into(),
+                risk: Risk::Shell,
+            })
         );
         assert!(matches!(
             SlashCommand::parse("/nope"),

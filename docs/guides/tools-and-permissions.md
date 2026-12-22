@@ -75,6 +75,9 @@ Approval flow:
    (always allow), and `n`/Esc (reject).
 4. `AlwaysAllow` records a session-scoped grant in Agent Core for that tool and
    risk. A policy `Deny` still wins and grants are not persisted across restarts.
+   In the TUI, `/permissions` lists active grants, lets you revoke one or clear
+   all of them, and toggles the four policy flags (saved to config for future
+   turns).
 5. A denial is returned to the model as an error tool result, not a crash.
 6. On timeout or cancellation, the approval prompt is closed and a structured
    result is still recorded.

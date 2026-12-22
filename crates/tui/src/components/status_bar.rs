@@ -24,6 +24,8 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
         "login".to_string()
     } else if s.help_open {
         "help".to_string()
+    } else if s.permissions_modal.is_some() {
+        "permissions".to_string()
     } else {
         s.status.clone()
     };
@@ -124,6 +126,8 @@ fn footer_hint(s: &TuiState) -> &'static str {
         }
     } else if s.help_open {
         "↑/↓ scroll · enter/esc close"
+    } else if s.permissions_modal.is_some() {
+        "↑/↓ move · enter toggle/revoke · x revoke · c clear · esc close"
     } else if s.transcript_focus {
         "↑/↓ card · enter expand · d diff · r retry · esc close"
     } else if s.search_active() && s.input.is_empty() && !s.running {
@@ -154,7 +158,7 @@ fn footer_marker(s: &TuiState) -> (&'static str, Style) {
         ("?", Style::default().fg(theme::accent()))
     } else if s.pending.is_some() {
         ("!", Style::default().fg(theme::warning()))
-    } else if s.auth_prompt.is_some() || s.help_open {
+    } else if s.auth_prompt.is_some() || s.help_open || s.permissions_modal.is_some() {
         ("?", Style::default().fg(theme::accent()))
     } else if s.running || s.auth_busy {
         (

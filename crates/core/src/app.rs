@@ -436,6 +436,29 @@ impl App {
         Duration::from_secs(self.config().runtime.approval_timeout_secs)
     }
 
+    /// Snapshot of session-scoped "Always Allow" grants for presentation.
+    pub fn permission_grant_list(&self) -> Vec<(String, crate::tools::Risk)> {
+        self.permission_grants
+            .lock()
+            .map(|grants| grants.entries())
+            .unwrap_or_default()
+    }
+
+    /// Revoke one session-scoped grant. Returns whether it existed.
+    pub fn revoke_permission_grant(&self, tool_name: &str, risk: crate::tools::Risk) -> bool {
+        self.permission_grants
+            .lock()
+            .map(|mut grants| grants.revoke(tool_name, risk))
+            .unwrap_or(false)
+    }
+
+    /// Remove every session-scoped grant.
+    pub fn clear_permission_grants(&self) {
+        if let Ok(mut grants) = self.permission_grants.lock() {
+            grants.clear();
+        }
+    }
+
     /// Switch how tools are advertised for this process. Configuration files are
     /// left untouched; this is the `--code-mode` switch.
     pub fn set_tool_mode(&self, mode: crate::config::ToolMode) {

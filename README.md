@@ -414,10 +414,19 @@ and `/reload`.
 | `/compact [instructions]` | Summarize active context into an appended note |
 | `/diff [entry-number]` | Open a tool diff in a scrollable modal |
 | `/git` | Show Git status and diff in a modal (footer shows dirty state) |
+| `/permissions` | Edit policy toggles and revoke or clear session Always Allow grants |
 | `/find [text]` | Search the transcript; `n`/`N` cycle matches, `Esc` clears |
 | `/clear` | Clear the visible transcript (history on disk is kept) |
 | `/reasoning` | Toggle the reasoning view |
 | `/quit` | Exit Hilo |
+
+`/permissions` opens an interactive modal with the four policy toggles (allow
+repository reads/writes, auto-approve shell/destructive commands) and the
+current session's Always Allow grants. Use `Up`/`Down` to move, `Enter`/`Space`
+to toggle a policy setting or revoke the selected grant, `x`/`Delete` to revoke
+a grant, `c` to clear all session grants, and `Esc` to close. Policy changes are
+persisted to config and apply to future turns; grants live only in the current
+session.
 
 Drag across transcript messages to select them, then press `Ctrl+Y` to copy
 their text. On an empty composer, `Up`/`Down` recalls earlier prompts (the
@@ -526,7 +535,8 @@ Approval policy lives in one place and applies to both clients:
 - `bash` asks unless `permissions.auto_approve_shell = true`.
 - Destructive shell patterns ask separately.
 - `AlwaysAllow` grants future calls for the same tool and risk for the current
-  session only; policy `Deny` still wins.
+  session only; policy `Deny` still wins. Inspect and revoke grants or toggle
+  the four policy flags from `/permissions` in the TUI.
 
 > `bash` runs with your operating-system permissions. Hilo does **not** sandbox
 > shell commands. Review approvals rather than treating the agent as a security

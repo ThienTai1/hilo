@@ -87,6 +87,8 @@ pub fn draw(f: &mut Frame, s: &mut TuiState) -> components::transcript::Transcri
         components::modals::model_picker(f, area, s);
     } else if s.fork_picker_open {
         components::modals::fork_picker(f, area, s);
+    } else if s.permissions_modal.is_some() {
+        components::modals::permissions(f, area, s);
     } else if s.settings.open {
         components::modals::settings(f, area, s);
     } else if s.search_open {
@@ -180,5 +182,39 @@ mod tests {
         assert!(fitted.starts_with("…/"));
         assert!(fitted.ends_with("/hilo"));
         assert!(fitted.chars().count() <= 20);
+    }
+    #[test]
+    fn permissions_modal_renders_policy_rows_and_session_grants() {
+        use hilo_core::tools::Risk;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut state = state();
+        state.open_permissions_modal(vec![("bash".into(), Risk::Shell)]);
+        state.permissions_modal.as_mut().unwrap().selected = 4;
+        state.permissions_modal.as_mut().unwrap().status =
+            Some("revoked always-allow for bash (shell)".into());
+        let backend = TestBackend::new(100, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(frame, &mut state);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..32)
+            .map(|y| {
+                (0..100)
+                    .map(|x| buffer.cell((x, y)).unwrap().symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Permissions"));
+        assert!(text.contains("allow repository reads"));
+        assert!(text.contains("[x]"));
+        assert!(text.contains("Session grants"));
+        assert!(text.contains("bash"));
+        assert!(text.contains("shell"));
+        assert!(text.contains("revoked always-allow for bash"));
     }
 }

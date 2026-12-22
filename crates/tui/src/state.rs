@@ -15,6 +15,7 @@ use hilo_core::{
     permission::ApprovalDecision,
     provider::TokenUsage,
     session::{EntryKind, Session, SessionMeta},
+    tools::Risk,
 };
 use tokio::sync::oneshot;
 
@@ -279,6 +280,12 @@ pub enum Action {
     ChangeDirectory(Option<String>),
     ReloadResources,
     OpenGit,
+    OpenPermissions,
+    RevokePermissionGrant {
+        tool: String,
+        risk: Risk,
+    },
+    ClearPermissionGrants,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -669,6 +676,80 @@ impl GitModal {
     }
 }
 
+/// Presentation state for the `/permissions` modal. Policy values live in
+/// `settings.values`; grants are a read-only snapshot owned by Agent Core.
+#[derive(Debug, Clone, Default)]
+pub struct PermissionsModal {
+    pub selected: usize,
+    pub grants: Vec<(String, Risk)>,
+    pub status: Option<String>,
+}
+
+impl PermissionsModal {
+    pub const POLICY_ROWS: usize = 4;
+    pub const POLICY_LABELS: [&'static str; 4] = [
+        "allow repository reads",
+        "allow repository writes",
+        "auto-approve shell commands",
+        "auto-approve destructive commands",
+    ];
+
+    pub fn row_count(&self) -> usize {
+        Self::POLICY_ROWS + self.grants.len()
+    }
+
+    pub fn selected_grant(&self) -> Option<(String, Risk)> {
+        if self.selected < Self::POLICY_ROWS {
+            return None;
+        }
+        self.grants.get(self.selected - Self::POLICY_ROWS).cloned()
+    }
+
+    pub fn is_policy_row(&self, index: usize) -> bool {
+        index < Self::POLICY_ROWS
+    }
+
+    pub fn policy_value(&self, settings: &EditableSettings, index: usize) -> bool {
+        match index {
+            0 => settings.allow_repo_reads,
+            1 => settings.allow_repo_writes,
+            2 => settings.auto_approve_shell,
+            3 => settings.auto_approve_destructive,
+            _ => false,
+        }
+    }
+
+    pub fn toggle_policy(&self, settings: &mut EditableSettings, index: usize) {
+        match index {
+            0 => settings.allow_repo_reads = !settings.allow_repo_reads,
+            1 => settings.allow_repo_writes = !settings.allow_repo_writes,
+            2 => settings.auto_approve_shell = !settings.auto_approve_shell,
+            3 => settings.auto_approve_destructive = !settings.auto_approve_destructive,
+            _ => {}
+        }
+    }
+
+    pub fn select(&mut self, index: usize) {
+        self.selected = index.min(self.row_count().saturating_sub(1));
+        self.status = None;
+    }
+
+    pub fn sync_grants(&mut self, grants: Vec<(String, Risk)>) {
+        self.grants = grants;
+        self.selected = self.selected.min(self.row_count().saturating_sub(1));
+    }
+}
+
+pub(crate) fn risk_label(risk: Risk) -> &'static str {
+    match risk {
+        Risk::ReadOnly => "read-only",
+        Risk::RepositoryWrite => "repository write",
+        Risk::Shell => "shell",
+        Risk::Destructive => "destructive",
+        Risk::External => "external",
+    }
+}
+
 pub struct TuiState {
     pub entries: Vec<TranscriptEntry>,
     pub streaming: String,
@@ -723,6 +804,8 @@ pub struct TuiState {
     /// Files the agent edited this session, derived from presentation diffs.
     pub agent_files: Vec<String>,
     pub git_modal: Option<GitModal>,
+    /// Open `/permissions` modal: policy toggles plus session grant list.
+    pub permissions_modal: Option<PermissionsModal>,
     pub models: Vec<String>,
     pub models_loading: bool,
     pub models_error: Option<String>,
@@ -1115,6 +1198,7 @@ impl TuiState {
             git_status: None,
             agent_files: Vec::new(),
             git_modal: None,
+            permissions_modal: None,
             models: Vec::new(),
             models_loading: false,
             models_error: None,
@@ -1448,6 +1532,7 @@ impl TuiState {
             || self.fork_picker_open
             || self.help_open
             || self.git_modal.is_some()
+            || self.permissions_modal.is_some()
         {
             return Vec::new();
         }
@@ -1571,6 +1656,7 @@ impl TuiState {
             ("/compact", "summarize active context"),
             ("/diff", "open the latest tool diff"),
             ("/git", "show git status and diff (UI only)"),
+            ("/permissions", "inspect policy and manage session grants"),
             ("/copy", "copy latest reply to clipboard"),
             ("/find", "search transcript text; n/N cycles matches"),
             ("/clear", "clear transcript"),
@@ -1877,6 +1963,13 @@ impl TuiState {
                         return Action::None;
                     }
                     return Action::OpenGit;
+                }
+                "permissions" | "perms" => {
+                    if argument.is_some() {
+                        self.status = "usage: /permissions".into();
+                        return Action::None;
+                    }
+                    return Action::OpenPermissions;
                 }
                 "diff" => {
                     let entry = if let Some(raw) = argument.as_deref() {
@@ -2516,6 +2609,7 @@ impl TuiState {
         !self.search_open
             && self.diff_entry.is_none()
             && self.git_modal.is_none()
+            && self.permissions_modal.is_none()
             && self.pending.is_none()
             && self.question.is_none()
             && self.auth_prompt.is_none()
@@ -2553,6 +2647,83 @@ impl TuiState {
             })
             .map(|(index, _)| index)
             .collect()
+    }
+
+    pub fn open_permissions_modal(&mut self, grants: Vec<(String, Risk)>) {
+        self.permissions_modal = Some(PermissionsModal {
+            selected: 0,
+            grants,
+            status: None,
+        });
+        self.palette_dismissed = true;
+        self.cancel_armed = false;
+        self.cancel_tool_armed = false;
+    }
+
+    pub fn refresh_permission_grants(&mut self, grants: Vec<(String, Risk)>) {
+        if let Some(modal) = &mut self.permissions_modal {
+            modal.sync_grants(grants);
+        }
+    }
+
+    fn permissions_key(&mut self, k: KeyEvent) -> Action {
+        let Some(modal) = self.permissions_modal.as_ref() else {
+            return Action::None;
+        };
+        let selected = modal.selected;
+        let row_count = modal.row_count();
+        let grants_empty = modal.grants.is_empty();
+        let selected_grant = modal.selected_grant();
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.permissions_modal = None;
+                Action::None
+            }
+            KeyCode::Up => {
+                if let Some(modal) = &mut self.permissions_modal {
+                    modal.select(selected.saturating_sub(1));
+                }
+                Action::None
+            }
+            KeyCode::Down => {
+                if let Some(modal) = &mut self.permissions_modal {
+                    modal.select((selected + 1).min(row_count.saturating_sub(1)));
+                }
+                Action::None
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                if selected < PermissionsModal::POLICY_ROWS {
+                    if let Some(modal) = &self.permissions_modal {
+                        modal.toggle_policy(&mut self.settings.values, selected);
+                    }
+                    if let Some(modal) = &mut self.permissions_modal {
+                        modal.status = Some("saving permission policy…".into());
+                    }
+                    Action::SaveSettings(self.settings.values.clone())
+                } else {
+                    selected_grant.map_or(Action::None, |(tool, risk)| {
+                        Action::RevokePermissionGrant { tool, risk }
+                    })
+                }
+            }
+            KeyCode::Delete | KeyCode::Char('x') | KeyCode::Char('X') => {
+                selected_grant.map_or(Action::None, |(tool, risk)| Action::RevokePermissionGrant {
+                    tool,
+                    risk,
+                })
+            }
+            KeyCode::Char('c') | KeyCode::Char('C') => {
+                if grants_empty {
+                    if let Some(modal) = &mut self.permissions_modal {
+                        modal.status = Some("no session grants to clear".into());
+                    }
+                    Action::None
+                } else {
+                    Action::ClearPermissionGrants
+                }
+            }
+            _ => Action::None,
+        }
     }
 
     pub fn take_approval(&mut self, id: &str) -> Option<PendingApproval> {
@@ -2757,6 +2928,9 @@ impl TuiState {
                 }
                 _ => Action::None,
             };
+        }
+        if self.permissions_modal.is_some() {
+            return self.permissions_key(k);
         }
         if self.session_picker_open {
             if let Some(id) = self.session_delete_confirm.clone() {
@@ -5259,5 +5433,138 @@ mod mention_tests {
         assert!(matches!(press(&mut s, KeyCode::Enter), Action::None));
         assert!(s.help_open);
         assert!(s.input.is_empty(), "submitted slash command clears input");
+    }
+}
+
+#[cfg(test)]
+mod permissions_modal_tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    fn open_state() -> TuiState {
+        let mut state = state();
+        state.open_permissions_modal(vec![
+            ("bash".into(), Risk::Shell),
+            ("write".into(), Risk::RepositoryWrite),
+        ]);
+        state
+    }
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn slash_command_opens_permissions_only_without_arguments() {
+        let mut state = state();
+        state.input = "/permissions".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::OpenPermissions
+        ));
+
+        state.input = "/permissions clear".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert_eq!(state.status, "usage: /permissions");
+    }
+
+    #[test]
+    fn enter_toggles_policy_rows_and_returns_settings_to_save() {
+        let mut state = open_state();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::SaveSettings(settings) if !settings.allow_repo_reads
+        ));
+        assert!(!state.settings.values.allow_repo_reads);
+        assert!(
+            state
+                .permissions_modal
+                .as_ref()
+                .unwrap()
+                .status
+                .as_deref()
+                .unwrap()
+                .contains("saving")
+        );
+
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Down);
+        assert!(matches!(
+            press(&mut state, KeyCode::Char(' ')),
+            Action::SaveSettings(settings) if settings.auto_approve_shell
+        ));
+        assert!(state.settings.values.auto_approve_shell);
+    }
+
+    #[test]
+    fn grants_are_navigable_revocable_and_clearable() {
+        let mut state = open_state();
+        for _ in 0..PermissionsModal::POLICY_ROWS {
+            press(&mut state, KeyCode::Down);
+        }
+        assert_eq!(state.permissions_modal.as_ref().unwrap().selected, 4);
+        assert!(matches!(
+            press(&mut state, KeyCode::Delete),
+            Action::RevokePermissionGrant { tool, risk }
+                if tool == "bash" && risk == Risk::Shell
+        ));
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::RevokePermissionGrant { tool, risk }
+                if tool == "bash" && risk == Risk::Shell
+        ));
+        press(&mut state, KeyCode::Down);
+        assert!(matches!(
+            press(&mut state, KeyCode::Char('x')),
+            Action::RevokePermissionGrant { tool, risk }
+                if tool == "write" && risk == Risk::RepositoryWrite
+        ));
+        assert!(matches!(
+            press(&mut state, KeyCode::Char('c')),
+            Action::ClearPermissionGrants
+        ));
+    }
+
+    #[test]
+    fn empty_grants_report_clear_noop_and_escape_closes() {
+        let mut state = state();
+        state.open_permissions_modal(Vec::new());
+        assert!(matches!(
+            press(&mut state, KeyCode::Char('c')),
+            Action::None
+        ));
+        assert_eq!(
+            state.permissions_modal.as_ref().unwrap().status.as_deref(),
+            Some("no session grants to clear")
+        );
+
+        assert!(!state.transcript_mouse_active());
+        press(&mut state, KeyCode::Esc);
+        assert!(state.permissions_modal.is_none());
+        assert!(state.transcript_mouse_active());
+    }
+
+    #[test]
+    fn sync_grants_clamps_selection_to_remaining_rows() {
+        let mut state = open_state();
+        for _ in 0..6 {
+            press(&mut state, KeyCode::Down);
+        }
+        assert_eq!(state.permissions_modal.as_ref().unwrap().selected, 5);
+        state.refresh_permission_grants(vec![("write".into(), Risk::RepositoryWrite)]);
+        let modal = state.permissions_modal.as_ref().unwrap();
+        assert_eq!(modal.grants.len(), 1);
+        assert_eq!(modal.selected, 4);
+        state.refresh_permission_grants(Vec::new());
+        assert_eq!(state.permissions_modal.as_ref().unwrap().selected, 3);
     }
 }

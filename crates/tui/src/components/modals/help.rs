@@ -60,6 +60,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "show dirty state, changed/agent-edited files, and git diff (UI only)",
             ),
             (
+                "/permissions",
+                "inspect policy toggles and revoke session Always Allow grants",
+            ),
+            (
                 "/find [text]",
                 "search transcript text; n/N cycles matches, Esc clears",
             ),
@@ -135,6 +139,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             (
                 "Tool cards",
                 "Alt+Up/Down focuses cards; Enter/Space expands or collapses (or click)",
+            ),
+            (
+                "Permissions",
+                "/permissions edits policy toggles and revokes session grants",
             ),
             (
                 "Diffs",
