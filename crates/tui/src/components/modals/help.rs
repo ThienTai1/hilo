@@ -97,7 +97,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             (
                 "/settings",
-                "edit runtime, permissions, and server URL / IP",
+                "edit runtime, permissions, theme colors, and server URL / IP",
             ),
             ("/help", "show this help"),
             ("/quit", "exit Hilo"),

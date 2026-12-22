@@ -15,7 +15,7 @@ const MIN_TRANSCRIPT_HEIGHT: u16 = 4;
 const MAX_COMPOSER_ROWS: u16 = 6;
 
 pub fn draw(f: &mut Frame, s: &mut TuiState) -> components::transcript::TranscriptLayout {
-    crate::theme::apply(s.settings.values.theme);
+    crate::theme::apply(s.settings.values.theme, &s.settings.values.custom_theme);
     let area = f.area();
     if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
         draw_too_small(f, area);

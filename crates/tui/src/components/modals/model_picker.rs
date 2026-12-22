@@ -57,7 +57,7 @@ pub(crate) fn model_picker(f: &mut Frame, area: Rect, s: &TuiState) {
             let active = model == &s.model;
             let style = if selected {
                 Style::default()
-                    .fg(Color::Black)
+                    .fg(theme::on_accent())
                     .bg(theme::accent())
                     .add_modifier(Modifier::BOLD)
             } else {

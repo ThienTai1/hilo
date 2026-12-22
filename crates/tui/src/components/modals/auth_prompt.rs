@@ -34,7 +34,7 @@ pub(crate) fn auth_prompt(f: &mut Frame, area: Rect, p: &PendingAuthPrompt) {
     let mut lines = vec![Line::from(Span::styled(
         p.prompt.message().to_string(),
         Style::default()
-            .fg(Color::White)
+            .fg(theme::strong())
             .add_modifier(Modifier::BOLD),
     ))];
     match &p.prompt {
@@ -44,7 +44,7 @@ pub(crate) fn auth_prompt(f: &mut Frame, area: Rect, p: &PendingAuthPrompt) {
                 let selected = index == p.selected;
                 let style = if selected {
                     Style::default()
-                        .fg(Color::Black)
+                        .fg(theme::on_accent())
                         .bg(theme::accent())
                         .add_modifier(Modifier::BOLD)
                 } else {

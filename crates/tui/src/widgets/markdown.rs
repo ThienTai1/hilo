@@ -1,6 +1,6 @@
 use crate::theme;
 use ratatui::{
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 
@@ -207,7 +207,7 @@ fn inline_spans(text: &str, base: Style) -> Vec<Span<'static>> {
                     flush(&mut buffer, &mut spans, base);
                     spans.push(Span::styled(
                         label,
-                        base.fg(Color::Blue).add_modifier(Modifier::UNDERLINED),
+                        base.fg(theme::link()).add_modifier(Modifier::UNDERLINED),
                     ));
                     spans.push(Span::styled(format!(" ({url})"), base.fg(theme::muted())));
                     index = next;
@@ -272,7 +272,9 @@ fn inline_code_style() -> Style {
 }
 
 fn code_style() -> Style {
-    Style::default().fg(Color::LightGreen).bg(Color::Black)
+    Style::default()
+        .fg(theme::code())
+        .bg(theme::code_background())
 }
 
 #[cfg(test)]
@@ -305,7 +307,10 @@ mod tests {
         let lines = render("```rust\nlet x = *y;\n```", Style::default());
         assert_eq!(plain(&lines[0]), "  rust");
         assert_eq!(plain(&lines[1]), "  let x = *y;");
-        assert_eq!(lines[1].spans[0].style.bg, Some(Color::Black));
+        assert_eq!(
+            lines[1].spans[0].style.bg,
+            Some(crate::theme::code_background())
+        );
     }
 
     #[test]

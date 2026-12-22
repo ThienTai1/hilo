@@ -1,6 +1,6 @@
 use crate::theme;
 use ratatui::{
-    style::{Color, Style},
+    style::Style,
     text::{Line, Span},
 };
 
@@ -24,7 +24,7 @@ pub fn render(diff: &str, width: usize) -> Vec<Line<'static>> {
             );
             Line::from(Span::styled(
                 padded,
-                Style::default().fg(color).bg(Color::Rgb(35, 39, 43)),
+                Style::default().fg(color).bg(theme::diff_background()),
             ))
         })
         .collect()

@@ -3,7 +3,7 @@ use crate::theme;
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Style},
+    style::Style,
     text::Span,
     widgets::{Block, Borders, Paragraph},
 };
@@ -62,7 +62,7 @@ pub(crate) fn composer(f: &mut Frame, a: Rect, s: &TuiState) {
     textarea.set_style(Style::default().fg(if s.running {
         theme::muted()
     } else {
-        Color::White
+        theme::strong()
     }));
     textarea.set_placeholder_text("Ask Hilo…");
     textarea.set_placeholder_style(Style::default().fg(theme::muted()));

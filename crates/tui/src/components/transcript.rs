@@ -11,9 +11,6 @@ use ratatui::{
     text::{Line, Span},
 };
 
-const USER_MESSAGE_BACKGROUND: Color = Color::Rgb(20, 45, 85);
-const REASONING_BACKGROUND: Color = Color::Rgb(60, 60, 64);
-
 /// Visual row range occupied by one transcript entry in content coordinates
 /// (before viewport scrolling).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,11 +80,11 @@ fn compose(state: &TuiState, width: u16) -> Composed {
         let produced = lines.len() - start;
         owners.extend(std::iter::repeat_n(Some(index), produced));
         let background = if state.is_entry_selected(index) {
-            Some(Color::Rgb(72, 75, 96))
+            Some(theme::selection_background())
         } else {
             match entry.speaker {
-                Speaker::User => Some(USER_MESSAGE_BACKGROUND),
-                Speaker::Reasoning => Some(REASONING_BACKGROUND),
+                Speaker::User => Some(theme::user_background()),
+                Speaker::Reasoning => Some(theme::reasoning_background()),
                 _ => None,
             }
         };
@@ -103,7 +100,7 @@ fn compose(state: &TuiState, width: u16) -> Composed {
         );
         owners.extend(std::iter::repeat_n(None, lines.len() - start));
         backgrounds.extend(std::iter::repeat_n(
-            Some(REASONING_BACKGROUND),
+            Some(theme::reasoning_background()),
             lines.len() - start,
         ));
     }
@@ -299,7 +296,7 @@ fn highlight_spans(spans: Vec<Span<'static>>, query: &str, current: bool) -> Vec
             continue;
         }
         let hit_style = style
-            .fg(Color::Black)
+            .fg(theme::on_accent())
             .bg(if current {
                 theme::accent()
             } else {
@@ -424,15 +421,17 @@ fn append_entry(
         lines.push(Line::from(Span::styled(
             format!(" {marker} {summary}"),
             Style::default()
-                .fg(Color::White)
-                .bg(REASONING_BACKGROUND)
+                .fg(theme::strong())
+                .bg(theme::reasoning_background())
                 .add_modifier(Modifier::BOLD),
         )));
         if entry.expanded && !detail.is_empty() {
             lines.extend(detail.lines().map(|line| {
                 Line::from(Span::styled(
                     format!("    {line}"),
-                    Style::default().fg(Color::White).bg(REASONING_BACKGROUND),
+                    Style::default()
+                        .fg(theme::strong())
+                        .bg(theme::reasoning_background()),
                 ))
             }));
         }
@@ -450,8 +449,8 @@ fn append_entry(
             lines.push(Line::from(Span::styled(
                 format!(" {text} "),
                 Style::default()
-                    .fg(Color::White)
-                    .bg(USER_MESSAGE_BACKGROUND),
+                    .fg(theme::strong())
+                    .bg(theme::user_background()),
             )));
         } else {
             lines.push(Line::from(vec![
@@ -459,7 +458,7 @@ fn append_entry(
                     prefix,
                     Style::default().fg(color).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(text.to_owned(), Style::default().fg(Color::White)),
+                Span::styled(text.to_owned(), Style::default().fg(theme::strong())),
             ]));
         }
     }
@@ -612,17 +611,23 @@ mod tests {
 
         let composed = compose(&state, 40);
         let user = &composed.lines[0].spans[0];
-        assert_eq!(user.style.bg, Some(USER_MESSAGE_BACKGROUND));
-        assert_eq!(user.style.fg, Some(Color::White));
+        assert_eq!(user.style.bg, Some(theme::user_background()));
+        assert_eq!(user.style.fg, Some(theme::strong()));
 
         // Lines: user 0, separator 1, reasoning header 2, detail 3.
         let reasoning_header = &composed.lines[2].spans[0];
-        assert_eq!(reasoning_header.style.bg, Some(REASONING_BACKGROUND));
-        assert_eq!(reasoning_header.style.fg, Some(Color::White));
+        assert_eq!(
+            reasoning_header.style.bg,
+            Some(theme::reasoning_background())
+        );
+        assert_eq!(reasoning_header.style.fg, Some(theme::strong()));
 
         let reasoning_detail = &composed.lines[3].spans[0];
-        assert_eq!(reasoning_detail.style.bg, Some(REASONING_BACKGROUND));
-        assert_eq!(reasoning_detail.style.fg, Some(Color::White));
+        assert_eq!(
+            reasoning_detail.style.bg,
+            Some(theme::reasoning_background())
+        );
+        assert_eq!(reasoning_detail.style.fg, Some(theme::strong()));
     }
 
     #[test]
@@ -651,13 +656,13 @@ mod tests {
             layout
                 .background_regions
                 .iter()
-                .any(|region| region.color == REASONING_BACKGROUND)
+                .any(|region| region.color == theme::reasoning_background())
         );
         assert!(
             layout
                 .background_regions
                 .iter()
-                .any(|region| region.color == USER_MESSAGE_BACKGROUND)
+                .any(|region| region.color == theme::user_background())
         );
 
         let backend = TestBackend::new(width, height);
@@ -713,7 +718,7 @@ mod tests {
             .find(|span| span.content.eq_ignore_ascii_case("needle"))
             .unwrap();
         assert_eq!(first_hit.style.bg, Some(theme::warning()));
-        assert_eq!(first_hit.style.fg, Some(Color::Black));
+        assert_eq!(first_hit.style.fg, Some(theme::on_accent()));
 
         // The active match is the second entry; its highlighted word uses accent.
         let highlighted: Vec<_> = composed

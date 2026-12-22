@@ -69,7 +69,10 @@ Both interfaces are clients of `App` and `AgentUi`:
   bracketed multi-line paste, collapsed placeholder tokens for large pastes
   that expand before submission, bounded undo/redo with coalesced typing runs,
   and word-wise cursor movement/deletion; the transcript supports basic
-  Markdown and fenced code blocks.
+  Markdown and fenced code blocks. Every color (text, badges, search hits,
+  card/selection/code/diff/tool surfaces) comes from a central palette: built-in
+  dark/light/high-contrast presets or a custom theme that inherits a preset and
+  overrides individual tokens from `[settings.custom_theme]`.
 - Slash commands are presentation commands handled by the TUI state: `/help`,
   `/model`, `/login`, `/logout`, `/settings`, `/clear`, `/reasoning`, and
   `/quit`. `/model <name>` switches the session metadata to another configured

@@ -142,7 +142,7 @@ pub(crate) fn session_picker(f: &mut Frame, area: Rect, s: &TuiState) {
             let active = meta.id.starts_with(&s.session_id);
             let style = if is_selected {
                 Style::default()
-                    .fg(Color::Black)
+                    .fg(theme::on_accent())
                     .bg(theme::accent())
                     .add_modifier(Modifier::BOLD)
             } else {

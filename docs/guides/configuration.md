@@ -25,10 +25,16 @@ A full example is in [`config.example.toml`](../../config.example.toml).
 default_endpoint = "ollama"
 
 [settings]
-theme = "dark"                # "dark", "light", "high_contrast"
+theme = "dark"                # "dark", "light", "high_contrast", or "custom"
 show_reasoning = false
 show_context_usage = true
 auto_scroll = true
+
+[settings.custom_theme]
+base = "light"                # preset inherited by omitted tokens
+accent = "#ff8700"
+body = "black"
+user_background = "#d6e8ff"
 
 [runtime]
 max_tool_iterations = 20
@@ -109,7 +115,8 @@ Hilo does not discover servers automatically or change remote server settings.
 ## Editing from the TUI
 
 The TUI's `/settings` screen edits display preferences (`theme`,
-`show_reasoning`, `show_context_usage`, `auto_scroll`), `runtime.tool_mode`
+`show_reasoning`, `show_context_usage`, `auto_scroll`), the custom theme base
+and every color token, `runtime.tool_mode`
 (`direct` or `code`), runtime limits (both turn/tool and code-mode budgets),
 permission flags, and the active endpoint's `base_url` (shown as `server URL /
 IP (endpoint)`) and `thinking` flag. To point Ollama at another device, select
@@ -132,6 +139,29 @@ Each model/endpoint selection is also remembered in a sibling
 model, so the configured default is only the fallback when no previous choice
 exists or the endpoint was removed from config. Settings saved from `/settings`
 persist in `config.toml` and are reloaded on startup.
+
+## Themes
+
+`theme` selects a built-in preset (`dark`, `light`, `high_contrast`) or
+`custom`. A custom theme inherits from `base` (`dark`, `light`, or
+`high_contrast`) and overrides any subset of these tokens under
+`[settings.custom_theme]`:
+
+- Foregrounds: `accent`, `user`, `assistant`, `reasoning`, `warning`, `error`,
+  `body`, `muted`, `strong`, `link`, `code`, `on_accent`
+- Surfaces: `user_background`, `reasoning_background`,
+  `selection_background`, `code_background`, `diff_background`,
+  `tool_done_background`, `tool_running_background`,
+  `tool_error_background`, `tool_cancelled_background`
+
+Colors accept ANSI names (`black`, `red`, `green`, `yellow`, `blue`,
+`magenta`, `cyan`, `gray`, `dark_gray` and their `light_*` variants, plus
+`white`), 256-color `indexed:0..255`, or hex `#RGB` / `#RRGGBB`. Invalid colors
+and `base = "custom"` are rejected when loading or saving config. In
+`/settings`, choosing `theme = custom` previews changes live; set `base preset`
+and the token rows there (an empty value clears an override so the token
+inherits `base`), then press `s` to save. Without `base` the custom theme
+inherits the dark preset.
 
 ## Endpoint fields
 

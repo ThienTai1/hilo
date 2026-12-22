@@ -45,7 +45,7 @@ pub(crate) fn search(f: &mut Frame, input: Rect, s: &TuiState) {
     if s.search_query.is_empty() {
         spans.push(Span::styled(
             " ",
-            Style::default().fg(Color::Black).bg(theme::accent()),
+            Style::default().fg(theme::on_accent()).bg(theme::accent()),
         ));
         spans.push(Span::styled(
             " type to search · Enter keep matches · Esc cancel",
@@ -54,11 +54,11 @@ pub(crate) fn search(f: &mut Frame, input: Rect, s: &TuiState) {
     } else {
         spans.push(Span::styled(
             s.search_query.clone(),
-            Style::default().fg(Color::White),
+            Style::default().fg(theme::strong()),
         ));
         spans.push(Span::styled(
             " ",
-            Style::default().fg(Color::Black).bg(theme::accent()),
+            Style::default().fg(theme::on_accent()).bg(theme::accent()),
         ));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), inner);

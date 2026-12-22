@@ -41,7 +41,7 @@ pub(crate) fn palette(f: &mut Frame, input: Rect, s: &TuiState) {
             let selected = i == selected;
             let style = if selected {
                 Style::default()
-                    .fg(Color::Black)
+                    .fg(theme::on_accent())
                     .bg(theme::accent())
                     .add_modifier(Modifier::BOLD)
             } else {

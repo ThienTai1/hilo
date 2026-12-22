@@ -3,7 +3,7 @@ use crate::tui::state::{TuiState, format_tokens};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -15,7 +15,7 @@ pub(crate) fn header(f: &mut Frame, a: Rect, s: &TuiState) {
     let badge = Span::styled(
         " HILO ",
         Style::default()
-            .fg(Color::Black)
+            .fg(theme::on_accent())
             .bg(theme::accent())
             .add_modifier(Modifier::BOLD),
     );
@@ -30,7 +30,7 @@ pub(crate) fn header(f: &mut Frame, a: Rect, s: &TuiState) {
             Span::styled(
                 fit_path(&path, budget),
                 Style::default()
-                    .fg(Color::White)
+                    .fg(theme::strong())
                     .add_modifier(Modifier::BOLD),
             ),
         ]);
@@ -84,7 +84,7 @@ pub(crate) fn header(f: &mut Frame, a: Rect, s: &TuiState) {
         Span::styled(
             fitted,
             Style::default()
-                .fg(Color::White)
+                .fg(theme::strong())
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(branch, Style::default().fg(theme::muted())),

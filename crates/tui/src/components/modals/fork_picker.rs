@@ -50,7 +50,7 @@ pub(crate) fn fork_picker(f: &mut Frame, area: Rect, s: &TuiState) {
             let is_selected = index == selected;
             let style = if is_selected {
                 Style::default()
-                    .fg(Color::Black)
+                    .fg(theme::on_accent())
                     .bg(theme::accent())
                     .add_modifier(Modifier::BOLD)
             } else {

@@ -41,7 +41,7 @@ pub(crate) fn question(f: &mut Frame, area: Rect, p: &PendingQuestion) {
         let pointer = if selected { "›" } else { " " };
         let row_style = if selected {
             Style::default()
-                .fg(Color::Black)
+                .fg(theme::on_accent())
                 .bg(theme::accent())
                 .add_modifier(Modifier::BOLD)
         } else {
@@ -77,12 +77,12 @@ pub(crate) fn question(f: &mut Frame, area: Rect, p: &PendingQuestion) {
                 Span::styled(format!("{pointer} Custom answer: "), style),
                 Span::styled(
                     p.input[..split].to_string(),
-                    Style::default().fg(Color::White),
+                    Style::default().fg(theme::strong()),
                 ),
                 Span::styled("▌", Style::default().fg(theme::accent())),
                 Span::styled(
                     p.input[split..].to_string(),
-                    Style::default().fg(Color::White),
+                    Style::default().fg(theme::strong()),
                 ),
             ]));
         } else {
@@ -100,7 +100,7 @@ pub(crate) fn question(f: &mut Frame, area: Rect, p: &PendingQuestion) {
             };
             let row_style = if selected {
                 Style::default()
-                    .fg(Color::Black)
+                    .fg(theme::on_accent())
                     .bg(theme::accent())
                     .add_modifier(Modifier::BOLD)
             } else {

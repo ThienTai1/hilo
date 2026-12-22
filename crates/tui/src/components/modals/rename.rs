@@ -36,7 +36,7 @@ pub(crate) fn rename(f: &mut Frame, area: Rect, s: &TuiState) {
     if chars.is_empty() {
         spans.push(Span::styled(
             " ",
-            Style::default().fg(Color::Black).bg(theme::accent()),
+            Style::default().fg(theme::on_accent()).bg(theme::accent()),
         ));
         spans.push(Span::styled(
             "(untitled)",
@@ -46,18 +46,18 @@ pub(crate) fn rename(f: &mut Frame, area: Rect, s: &TuiState) {
         if cursor > 0 {
             spans.push(Span::styled(
                 chars[..cursor].iter().collect::<String>(),
-                Style::default().fg(Color::White),
+                Style::default().fg(theme::strong()),
             ));
         }
         let current = chars.get(cursor).copied().unwrap_or(' ');
         spans.push(Span::styled(
             current.to_string(),
-            Style::default().fg(Color::Black).bg(theme::accent()),
+            Style::default().fg(theme::on_accent()).bg(theme::accent()),
         ));
         if cursor + 1 < chars.len() {
             spans.push(Span::styled(
                 chars[cursor + 1..].iter().collect::<String>(),
-                Style::default().fg(Color::White),
+                Style::default().fg(theme::strong()),
             ));
         }
     }
@@ -66,7 +66,7 @@ pub(crate) fn rename(f: &mut Frame, area: Rect, s: &TuiState) {
         Line::from(Span::styled(
             "Session title",
             Style::default()
-                .fg(Color::White)
+                .fg(theme::strong())
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(""),

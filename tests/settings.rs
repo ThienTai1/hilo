@@ -94,7 +94,12 @@ fn saves_editable_settings_for_the_active_endpoint() {
     settings.auto_approve_shell = true;
     settings.read_limit_lines = 7;
     settings.tool_mode = hilo_core::config::ToolMode::Code;
-    settings.theme = hilo_core::config::Theme::HighContrast;
+    settings.theme = hilo_core::config::Theme::Custom;
+    settings.custom_theme.base = hilo_core::config::Theme::Light;
+    settings.custom_theme.set(
+        hilo_core::config::ThemeColorKey::Accent,
+        Some("#ff8700".into()),
+    );
     settings.show_reasoning = true;
     settings.show_context_usage = false;
     settings.auto_scroll = false;
@@ -108,9 +113,17 @@ fn saves_editable_settings_for_the_active_endpoint() {
     assert_eq!(reloaded.runtime.max_turn_secs, 42);
     assert_eq!(reloaded.runtime.read_limit_lines, 7);
     assert!(reloaded.permissions.auto_approve_shell);
+    assert_eq!(reloaded.settings.theme, hilo_core::config::Theme::Custom);
     assert_eq!(
-        reloaded.settings.theme,
-        hilo_core::config::Theme::HighContrast
+        reloaded.settings.custom_theme.base,
+        hilo_core::config::Theme::Light
+    );
+    assert_eq!(
+        reloaded
+            .settings
+            .custom_theme
+            .get(hilo_core::config::ThemeColorKey::Accent),
+        Some("#ff8700")
     );
     assert!(reloaded.settings.show_reasoning);
     assert!(!reloaded.settings.show_context_usage);

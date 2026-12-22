@@ -60,7 +60,7 @@ pub(crate) fn permissions(f: &mut Frame, area: Rect, state: &TuiState) {
         let label = PermissionsModal::POLICY_LABELS[index];
         let row_style = if selected {
             Style::default()
-                .fg(Color::Black)
+                .fg(theme::on_accent())
                 .bg(theme::accent())
                 .add_modifier(Modifier::BOLD)
         } else {
@@ -105,7 +105,7 @@ pub(crate) fn permissions(f: &mut Frame, area: Rect, state: &TuiState) {
             }
             let row_style = if selected {
                 Style::default()
-                    .fg(Color::Black)
+                    .fg(theme::on_accent())
                     .bg(theme::accent())
                     .add_modifier(Modifier::BOLD)
             } else {

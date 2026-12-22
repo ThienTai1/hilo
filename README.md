@@ -368,7 +368,10 @@ reported to the model.
 | `Enter` on "Other" | Type a custom answer or follow-up |
 
 The TUI renders streamed Markdown, separate reasoning, tool activity, approval
-prompts, and structured question modals. `edit` and `write` approval requests
+prompts, and structured question modals. Built-in `dark`, `light`, and
+`high_contrast` themes are selectable in `/settings`; `custom` inherits a base
+preset and lets you override any foreground or surface token with ANSI names,
+`indexed:N`, or `#RRGGBB` from `[settings.custom_theme]` or the settings modal. `edit` and `write` approval requests
 include a unified diff preview, and their tool cards expand automatically when
 the call finishes. `Esc` dismisses a question with no answers (returned to the
 model as an error result). Press `Esc` twice while a turn is running: the first
@@ -405,7 +408,7 @@ and `/reload`.
 | `/skills` | Open the shared MCP/Skills picker on Skills |
 | `/skills <name> [request]` | Load a discovered skill's instructions for this turn |
 | `/reload` | Rescan instruction files (`AGENTS.md`) and discovered skills |
-| `/settings` | Edit runtime, permissions, display, and the active endpoint's server URL / IP |
+| `/settings` | Edit runtime, permissions, display, theme colors, and the active endpoint's server URL / IP |
 | `/new` | Start a new session |
 | `/sessions` | Open the saved-session picker (filter, rename, delete, restore) |
 | `/resume [id]` | Restore by id/prefix, or open the picker |

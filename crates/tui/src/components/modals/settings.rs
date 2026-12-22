@@ -53,7 +53,7 @@ pub(crate) fn settings(f: &mut Frame, area: Rect, s: &TuiState) {
         };
         let style = if selected {
             Style::default()
-                .fg(Color::Black)
+                .fg(theme::on_accent())
                 .bg(theme::accent())
                 .add_modifier(Modifier::BOLD)
         } else {

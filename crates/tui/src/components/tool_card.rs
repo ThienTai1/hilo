@@ -2,7 +2,7 @@ use super::super::state::{Speaker, TranscriptEntry};
 use crate::theme;
 use crate::tui::widgets::diff_view;
 use ratatui::{
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 
@@ -48,13 +48,13 @@ pub fn append(lines: &mut Vec<Line<'static>>, entry: &TranscriptEntry, tick: usi
         )
     };
     let background = if entry.tool_cancelled {
-        Color::Rgb(72, 56, 30)
+        theme::tool_cancelled_background()
     } else if entry.tool_error {
-        Color::Rgb(75, 38, 38)
+        theme::tool_error_background()
     } else if entry.tool_running || entry.tool_pending_approval {
-        Color::Rgb(56, 51, 35)
+        theme::tool_running_background()
     } else {
-        Color::Rgb(38, 65, 45)
+        theme::tool_done_background()
     };
     let color = if entry.tool_cancelled || entry.tool_pending_approval {
         theme::warning()
@@ -91,7 +91,7 @@ pub fn append(lines: &mut Vec<Line<'static>>, entry: &TranscriptEntry, tick: usi
         Span::styled(
             summary.to_owned(),
             Style::default()
-                .fg(Color::White)
+                .fg(theme::strong())
                 .bg(background)
                 .add_modifier(Modifier::BOLD),
         ),

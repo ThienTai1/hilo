@@ -12,10 +12,24 @@ default_endpoint = "ollama"
 
 [settings]
 # TUI display preferences.
-theme = "dark"                 # "dark", "light", or "high_contrast"
+theme = "dark"                 # "dark", "light", "high_contrast", or "custom"
 show_reasoning = false         # start with the reasoning view enabled
 show_context_usage = true      # show token/window usage in the header
 auto_scroll = true             # follow new output in the transcript
+
+# Custom theme tokens (used when theme = "custom"). Omitted tokens inherit
+# from `base`; /settings can edit these rows interactively. Colors accept ANSI
+# names (e.g. cyan, dark_gray, light_blue), indexed:0..255, or #RRGGBB.
+# Tokens: accent, user, assistant, reasoning, warning, error, body, muted,
+# strong, link, code, on_accent, user_background, reasoning_background,
+# selection_background, code_background, diff_background,
+# tool_done_background, tool_running_background, tool_error_background,
+# tool_cancelled_background.
+# [settings.custom_theme]
+# base = "light"             # "dark", "light", or "high_contrast"
+# accent = "#ff8700"
+# body = "black"
+# user_background = "#d6e8ff"
 
 [runtime]
 # Maximum model/tool rounds per user turn.

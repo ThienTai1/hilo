@@ -9,7 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hilo_core::{
     agent::{CompactionOutcome, ToolScope, TurnOutcome},
     auth::{AuthEvent, AuthPrompt, LoginOutcome, PROVIDERS},
-    config::EditableSettings,
+    config::{EditableSettings, Theme, ThemeColorKey, parse_theme_color},
     error::HiloError,
     interaction::{QuestionAnswer, QuestionRequest, QuestionResponse, UserQuestion},
     permission::ApprovalDecision,
@@ -461,6 +461,8 @@ enum Field {
     Thinking,
     ToolMode,
     Theme,
+    ThemeBase,
+    ThemeColor(ThemeColorKey),
     ShowReasoning,
     ShowContextUsage,
     AutoScroll,
@@ -480,11 +482,33 @@ enum Field {
 }
 
 impl Field {
-    const ALL: [Field; 20] = [
+    const ALL: [Field; 42] = [
         Field::BaseUrl,
         Field::Thinking,
         Field::ToolMode,
         Field::Theme,
+        Field::ThemeBase,
+        Field::ThemeColor(ThemeColorKey::Accent),
+        Field::ThemeColor(ThemeColorKey::User),
+        Field::ThemeColor(ThemeColorKey::Assistant),
+        Field::ThemeColor(ThemeColorKey::Reasoning),
+        Field::ThemeColor(ThemeColorKey::Warning),
+        Field::ThemeColor(ThemeColorKey::Error),
+        Field::ThemeColor(ThemeColorKey::Body),
+        Field::ThemeColor(ThemeColorKey::Muted),
+        Field::ThemeColor(ThemeColorKey::Strong),
+        Field::ThemeColor(ThemeColorKey::Link),
+        Field::ThemeColor(ThemeColorKey::Code),
+        Field::ThemeColor(ThemeColorKey::OnAccent),
+        Field::ThemeColor(ThemeColorKey::UserBackground),
+        Field::ThemeColor(ThemeColorKey::ReasoningBackground),
+        Field::ThemeColor(ThemeColorKey::SelectionBackground),
+        Field::ThemeColor(ThemeColorKey::CodeBackground),
+        Field::ThemeColor(ThemeColorKey::DiffBackground),
+        Field::ThemeColor(ThemeColorKey::ToolDoneBackground),
+        Field::ThemeColor(ThemeColorKey::ToolRunningBackground),
+        Field::ThemeColor(ThemeColorKey::ToolErrorBackground),
+        Field::ThemeColor(ThemeColorKey::ToolCancelledBackground),
         Field::ShowReasoning,
         Field::ShowContextUsage,
         Field::AutoScroll,
@@ -510,6 +534,7 @@ impl Field {
             Field::Theme | Field::ShowReasoning | Field::ShowContextUsage | Field::AutoScroll => {
                 "Display"
             }
+            Field::ThemeBase | Field::ThemeColor(_) => "Custom theme",
             Field::AllowRepoReads
             | Field::AllowRepoWrites
             | Field::AutoApproveShell
@@ -528,7 +553,7 @@ impl Field {
 
     fn kind(self) -> SettingKind {
         match self {
-            Field::BaseUrl => SettingKind::Text,
+            Field::BaseUrl | Field::ThemeColor(_) => SettingKind::Text,
             Field::Thinking
             | Field::ShowReasoning
             | Field::ShowContextUsage
@@ -537,7 +562,7 @@ impl Field {
             | Field::AllowRepoWrites
             | Field::AutoApproveShell
             | Field::AutoApproveDestructive => SettingKind::Bool,
-            Field::Theme | Field::ToolMode => SettingKind::Choice,
+            Field::Theme | Field::ThemeBase | Field::ToolMode => SettingKind::Choice,
             _ => SettingKind::Number,
         }
     }
@@ -548,6 +573,8 @@ impl Field {
             Field::Thinking => "thinking mode (endpoint)",
             Field::ToolMode => "tool mode",
             Field::Theme => "theme",
+            Field::ThemeBase => "base preset",
+            Field::ThemeColor(key) => key.label(),
             Field::ShowReasoning => "show reasoning by default",
             Field::ShowContextUsage => "show context usage",
             Field::AutoScroll => "auto-scroll transcript",
@@ -576,6 +603,8 @@ impl Field {
             Field::Thinking => toggle(values.thinking),
             Field::ToolMode => values.tool_mode.as_str().to_string(),
             Field::Theme => values.theme.label().to_string(),
+            Field::ThemeBase => values.custom_theme.base.label().to_string(),
+            Field::ThemeColor(key) => values.custom_theme.get(key).unwrap_or("(base)").to_string(),
             Field::ShowReasoning => toggle(values.show_reasoning),
             Field::ShowContextUsage => toggle(values.show_context_usage),
             Field::AutoScroll => toggle(values.auto_scroll),
@@ -618,6 +647,21 @@ impl Field {
                     values.theme.previous()
                 } else {
                     values.theme.next()
+                };
+            }
+            Field::ThemeBase => {
+                values.custom_theme.base = if backward {
+                    match values.custom_theme.base {
+                        Theme::Light => Theme::Dark,
+                        Theme::HighContrast => Theme::Light,
+                        _ => Theme::HighContrast,
+                    }
+                } else {
+                    match values.custom_theme.base {
+                        Theme::Dark => Theme::Light,
+                        Theme::Light => Theme::HighContrast,
+                        _ => Theme::Dark,
+                    }
                 };
             }
             Field::ToolMode => {
@@ -715,8 +759,18 @@ impl SettingsState {
             }
             SettingKind::Text => {
                 // URLs are replaced as a whole; prefill nothing so a LAN IP
-                // can be typed immediately. Esc cancels without changing it.
-                self.editing = Some(String::new());
+                // can be typed immediately. Color overrides start from the
+                // current value (or empty for an inherited token).
+                let initial = match field {
+                    Field::ThemeColor(key) => self
+                        .values
+                        .custom_theme
+                        .get(key)
+                        .unwrap_or_default()
+                        .to_string(),
+                    _ => String::new(),
+                };
+                self.editing = Some(initial);
                 self.status = None;
             }
         }
@@ -739,6 +793,21 @@ impl SettingsState {
         let field = self.field();
         match field.kind() {
             SettingKind::Text => {
+                if let Field::ThemeColor(key) = field {
+                    let value = raw.trim();
+                    if value.is_empty() {
+                        self.values.custom_theme.set(key, None);
+                    } else if parse_theme_color(value).is_some() {
+                        self.values.custom_theme.set(key, Some(value.to_string()));
+                    } else {
+                        self.status =
+                            Some("invalid color (use a name, indexed:N, or #RRGGBB)".into());
+                        return false;
+                    }
+                    self.editing = None;
+                    self.status = None;
+                    return true;
+                }
                 let value = raw.trim();
                 if value.is_empty() {
                     self.status = Some("enter a server URL or IP address".into());
@@ -4863,7 +4932,7 @@ mod model_picker_tests {
         state.input = "/settings".into();
         assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
         assert!(state.settings.open);
-        assert_eq!(state.settings.rows().len(), 20);
+        assert_eq!(state.settings.rows().len(), 42);
         assert_eq!(state.settings.rows()[0].kind, SettingKind::Text);
 
         press(&mut state, KeyCode::Down);
@@ -5113,7 +5182,7 @@ mod model_picker_tests {
     fn numeric_setting_edit_validates_before_committing() {
         let mut state = state();
         state.settings.open = true;
-        state.settings.selected = 11;
+        state.settings.selected = 33;
         press(&mut state, KeyCode::Enter);
         assert_eq!(state.settings.editing.as_deref(), Some("20"));
         state.settings.editing = Some("nope".into());
@@ -7027,7 +7096,7 @@ mod paste_tests {
         settings_state.paste_text("gpt\r\n4");
         assert_eq!(settings_state.settings.editing.as_deref(), Some("gpt 4"));
         press(&mut settings_state, KeyCode::Esc);
-        for _ in 0..11 {
+        for _ in 0..33 {
             press(&mut settings_state, KeyCode::Down);
         }
         press(&mut settings_state, KeyCode::Enter);
@@ -7314,5 +7383,161 @@ mod composer_edit_tests {
         ctrl(&mut state, 'z');
         assert_eq!(state.input, "");
         assert_eq!(state.status, "nothing to undo");
+    }
+}
+
+#[cfg(test)]
+mod theme_settings_tests {
+    use super::*;
+    use hilo_core::config::{Theme, ThemeColorKey};
+    use hilo_core::session::{Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn index_of(predicate: impl Fn(&SettingRow) -> bool) -> usize {
+        let state = state();
+        state
+            .settings
+            .rows()
+            .iter()
+            .position(predicate)
+            .expect("setting row")
+    }
+
+    #[test]
+    fn theme_cycles_through_custom_and_custom_base_cycles_presets() {
+        assert_eq!(Theme::Dark.next(), Theme::Light);
+        assert_eq!(Theme::Light.next(), Theme::HighContrast);
+        assert_eq!(Theme::HighContrast.next(), Theme::Custom);
+        assert_eq!(Theme::Custom.next(), Theme::Dark);
+        assert_eq!(Theme::Custom.previous(), Theme::HighContrast);
+
+        let mut state = state();
+        state.input = "/settings".into();
+        press(&mut state, KeyCode::Enter);
+        let theme = index_of(|row| row.label == "theme");
+        state.settings.selected = theme;
+        for _ in 0..3 {
+            press(&mut state, KeyCode::Enter);
+        }
+        assert_eq!(state.settings.values.theme, Theme::Custom);
+
+        let base = index_of(|row| row.label == "base preset");
+        state.settings.selected = base;
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.settings.values.custom_theme.base, Theme::Light);
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.settings.values.custom_theme.base, Theme::HighContrast);
+        press(&mut state, KeyCode::Left);
+        assert_eq!(state.settings.values.custom_theme.base, Theme::Light);
+    }
+
+    #[test]
+    fn custom_theme_color_rows_validate_commit_and_clear() {
+        let mut state = state();
+        state.input = "/settings".into();
+        press(&mut state, KeyCode::Enter);
+        let accent = index_of(|row| row.label == "accent");
+        state.settings.selected = accent;
+        assert_eq!(state.settings.rows()[accent].value, "(base)");
+        assert_eq!(state.settings.rows()[accent].kind, SettingKind::Text);
+
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.settings.editing.as_deref(), Some(""));
+        for character in "#ff8700".chars() {
+            press(&mut state, KeyCode::Char(character));
+        }
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(
+            state
+                .settings
+                .values
+                .custom_theme
+                .get(ThemeColorKey::Accent),
+            Some("#ff8700")
+        );
+        assert_eq!(state.settings.rows()[accent].value, "#ff8700");
+
+        // Invalid colors keep editing active and report an error.
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.settings.editing.as_deref(), Some("#ff8700"));
+        state.settings.editing = Some("not-a-color".into());
+        press(&mut state, KeyCode::Enter);
+        assert!(state.settings.editing.is_some());
+        assert!(
+            state
+                .settings
+                .status
+                .as_deref()
+                .is_some_and(|status| status.contains("invalid color"))
+        );
+
+        state.settings.editing = Some("cyan".into());
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(
+            state
+                .settings
+                .values
+                .custom_theme
+                .get(ThemeColorKey::Accent),
+            Some("cyan")
+        );
+
+        // Clearing the field removes the override and restores inheritance.
+        press(&mut state, KeyCode::Enter);
+        state.settings.editing = Some(String::new());
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(
+            state
+                .settings
+                .values
+                .custom_theme
+                .get(ThemeColorKey::Accent),
+            None
+        );
+        assert_eq!(state.settings.rows()[accent].value, "(base)");
+        assert!(state.settings.status.is_none());
+    }
+
+    #[test]
+    fn escape_discards_custom_theme_edits_with_the_rest_of_settings() {
+        let mut state = state();
+        state.settings.open = true;
+        let accent = index_of(|row| row.label == "accent");
+        state.settings.selected = accent;
+        press(&mut state, KeyCode::Enter);
+        for character in "magenta".chars() {
+            press(&mut state, KeyCode::Char(character));
+        }
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(
+            state
+                .settings
+                .values
+                .custom_theme
+                .get(ThemeColorKey::Accent),
+            Some("magenta")
+        );
+        press(&mut state, KeyCode::Esc);
+        assert!(!state.settings.open);
+        assert_eq!(
+            state
+                .settings
+                .values
+                .custom_theme
+                .get(ThemeColorKey::Accent),
+            None
+        );
     }
 }
