@@ -78,21 +78,29 @@ struct TerminalSession {
     terminal: ratatui::DefaultTerminal,
     keyboard: KeyboardEnhancement,
     mouse_capture: bool,
+    bracketed_paste: bool,
 }
 
 impl TerminalSession {
     fn new() -> Result<Self> {
         let terminal = ratatui::try_init()?;
         let mouse_capture = execute!(io::stdout(), crossterm::event::EnableMouseCapture).is_ok();
+        let bracketed_paste =
+            execute!(io::stdout(), crossterm::event::EnableBracketedPaste).is_ok();
         Ok(Self {
             terminal,
             keyboard: KeyboardEnhancement::enable(),
             mouse_capture,
+            bracketed_paste,
         })
     }
 
     fn restore(&mut self) {
         self.keyboard.disable();
+        if self.bracketed_paste {
+            let _ = execute!(io::stdout(), crossterm::event::DisableBracketedPaste);
+            self.bracketed_paste = false;
+        }
         if self.mouse_capture {
             let _ = execute!(io::stdout(), crossterm::event::DisableMouseCapture);
             self.mouse_capture = false;
@@ -290,6 +298,9 @@ async fn run_loop(
                 }
             }
             Some(event) = event_rx.recv() => {
+                if let CrosstermEvent::Paste(text) = &event {
+                    state.paste_text(text);
+                }
                 if let CrosstermEvent::Mouse(mouse) = event {
                     match mouse.kind {
                         crossterm::event::MouseEventKind::ScrollUp => {

@@ -1,4 +1,4 @@
-use super::super::state::TuiState;
+use super::super::state::{TuiState, format_tokens};
 use crate::theme;
 use ratatui::{
     Frame,
@@ -15,9 +15,38 @@ pub(crate) fn composer(f: &mut Frame, a: Rect, s: &TuiState) {
     } else {
         theme::accent()
     };
-    let b = Block::default()
+    let mut b = Block::default()
         .borders(Borders::TOP | Borders::BOTTOM)
         .border_style(Style::default().fg(color));
+    let input_chars = s.input.chars().count();
+    let total_lines = s.input.split('\n').count();
+    if s.input.contains('\n') || input_chars >= 80 || !s.paste_chunks.is_empty() {
+        let cursor_line = s
+            .input
+            .chars()
+            .take(s.cursor)
+            .filter(|c| *c == '\n')
+            .count()
+            + 1;
+        let mut label = if total_lines > 1 {
+            format!(
+                " Input · line {cursor_line}/{total_lines} · {} chars ",
+                format_tokens(input_chars as u64)
+            )
+        } else {
+            format!(" Input · {} chars ", format_tokens(input_chars as u64))
+        };
+        if !s.paste_chunks.is_empty() {
+            label.push_str(&format!("· {} paste ", s.paste_chunks.len()));
+            label.push_str(if s.paste_chunks.len() == 1 {
+                "block"
+            } else {
+                "blocks"
+            });
+            label.push(' ');
+        }
+        b = b.title(Span::styled(label, Style::default().fg(theme::muted())));
+    }
     let inner = b.inner(a);
     f.render_widget(b, a);
     let text_area = Rect {
@@ -89,5 +118,57 @@ mod tests {
         assert_eq!(composer_height(&s, 80), 5);
         s.input = "🥳".repeat(100);
         assert_eq!(composer_height(&s, 10), 8, "input rows stay capped");
+    }
+    #[test]
+    fn large_multiline_input_shows_cursor_line_indicator_and_scrolls_to_end() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut s = state();
+        s.input = (1..=20)
+            .map(|index| format!("line {index:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        s.cursor = s.input.chars().count();
+        let area = ratatui::layout::Rect::new(0, 0, 60, composer_height(&s, 60));
+        let backend = TestBackend::new(60, area.height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| composer(frame, frame.area(), &s))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..area.height)
+            .map(|y| {
+                (0..60)
+                    .map(|x| buffer.cell((x, y)).unwrap().symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Input · line 20/20 · 159 chars"));
+        assert!(text.contains("line 20"));
+        assert!(!text.contains("line 01"));
+    }
+
+    #[test]
+    fn composer_indicates_stored_paste_blocks() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut s = state();
+        s.input = "[Pasted text #1 · 12 lines · 89 chars]".into();
+        s.cursor = s.input.chars().count();
+        s.paste_chunks.push(crate::tui::state::PastedChunk {
+            token: s.input.clone(),
+            text: "x".repeat(89),
+        });
+        let backend = TestBackend::new(80, 3);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| composer(frame, frame.area(), &s))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..80)
+            .map(|x| buffer.cell((x, 0)).unwrap().symbol())
+            .collect();
+        assert!(row.contains("1 paste block"));
     }
 }

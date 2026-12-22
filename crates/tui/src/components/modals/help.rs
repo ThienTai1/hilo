@@ -129,6 +129,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "select one or more messages; Ctrl+Y copies them",
             ),
             (
+                "Paste",
+                "multi-line paste is preserved; large pastes become expandable placeholders",
+            ),
+            (
                 "/",
                 "filter sessions by title, id, endpoint, or model in the picker",
             ),

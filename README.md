@@ -438,6 +438,15 @@ while a turn is running the footer shows live elapsed time and token usage
 (`↑` input / `↓` output). Cumulative metrics are persisted in session metadata
 and restored on resume; they are never added to the model context.
 
+Pasting uses bracketed paste, so multi-line text arrives intact instead of
+sending line by line. Line endings normalize to `\n`, tabs expand to spaces,
+and control characters are dropped. Large pastes (10+ lines or 800+ characters)
+collapse into a compact `[Pasted text #N · ...]` placeholder in the composer;
+Backspace removes a placeholder as one unit, and the full text is expanded again
+when the prompt is queued or sent. While the composer holds a long or multiline
+draft, its top border shows the cursor line, total lines, character count, and
+any stored paste blocks; the visible rows scroll to follow the cursor.
+
 Drag across transcript messages to select them, then press `Ctrl+Y` to copy
 their text. On an empty composer, `Up`/`Down` recalls earlier prompts (the
 current draft is restored when cycling back; consecutive duplicates and slash

@@ -235,6 +235,65 @@ pub struct RenameState {
     pub input: String,
     pub cursor: usize,
 }
+
+/// A large pasted block stored out-of-band while the composer displays a
+/// compact placeholder token. The token is expanded back to `text` before a
+/// prompt is queued or submitted, so the model always receives the full paste.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastedChunk {
+    pub token: String,
+    pub text: String,
+}
+
+/// Pasted text at or above either threshold collapses to a placeholder token.
+pub const LARGE_PASTE_CHARS: usize = 800;
+pub const LARGE_PASTE_LINES: usize = 10;
+/// Hard ceiling for one paste event; larger payloads are ignored rather than
+/// blocking the event loop.
+pub const MAX_PASTE_CHARS: usize = 1_000_000;
+
+/// Normalize pasted text from terminal/editor conventions into composer text:
+/// CRLF/CR become LF, tabs expand to four spaces, control characters other
+/// than newline are dropped, and trailing newlines are trimmed.
+pub fn normalize_pasted_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push('\n');
+            }
+            '\t' => out.push_str("    "),
+            '\n' => out.push('\n'),
+            character if character.is_control() => {}
+            character => out.push(character),
+        }
+    }
+    let trimmed = out.trim_end_matches('\n');
+    trimmed.to_string()
+}
+
+/// Collapse pasted text for display as a single-line or multi-line placeholder.
+fn paste_token(index: usize, text: &str) -> String {
+    let lines = text.split('\n').count();
+    let chars = text.chars().count() as u64;
+    if lines > 1 {
+        format!(
+            "[Pasted text #{index} · {} lines · {} chars]",
+            lines,
+            format_tokens(chars)
+        )
+    } else {
+        format!("[Pasted text #{index} · {} chars]", format_tokens(chars))
+    }
+}
+
+fn single_line_paste(text: &str) -> String {
+    text.replace('\n', " ")
+}
 pub enum Action {
     None,
     Quit,
@@ -766,6 +825,8 @@ pub struct TuiState {
     pub reasoning: String,
     pub input: String,
     pub cursor: usize,
+    /// Large paste blocks referenced by placeholder tokens in `input`.
+    pub paste_chunks: Vec<PastedChunk>,
     pub running: bool,
     pub pending: Option<PendingApproval>,
     pub question: Option<PendingQuestion>,
@@ -936,7 +997,8 @@ impl TuiState {
     /// Queue the composer text while a turn is running. Slash commands still
     /// wait for an idle turn so they are not replayed unexpectedly.
     fn queue_prompt(&mut self) -> Action {
-        let prompt = self.input.trim().to_string();
+        let expanded = self.expand_pastes(&self.input);
+        let prompt = expanded.trim().to_string();
         if prompt.is_empty() {
             return Action::None;
         }
@@ -946,6 +1008,7 @@ impl TuiState {
         }
         self.input.clear();
         self.cursor = 0;
+        self.paste_chunks.clear();
         self.reset_history_nav();
         self.palette_dismissed = true;
         self.cancel_armed = false;
@@ -996,6 +1059,190 @@ impl TuiState {
             let overflow = self.prompt_history.len() - MAX_HISTORY;
             self.prompt_history.drain(..overflow);
         }
+    }
+
+    /// Replace placeholder tokens in composer text with their full pasted
+    /// contents, preserving order and any surrounding typed text.
+    fn expand_pastes(&self, input: &str) -> String {
+        let mut expanded = input.to_string();
+        for chunk in &self.paste_chunks {
+            expanded = expanded.replace(&chunk.token, &chunk.text);
+        }
+        expanded
+    }
+
+    /// Remove one placeholder token immediately before the composer cursor.
+    /// Returns `true` when a token was deleted so callers skip normal
+    /// character deletion.
+    fn remove_paste_token_before_cursor(&mut self) -> bool {
+        let index = self.byte_index();
+        let before = &self.input[..index];
+        let Some(chunk) = self
+            .paste_chunks
+            .iter()
+            .find(|chunk| before.ends_with(&chunk.token))
+        else {
+            return false;
+        };
+        let token = chunk.token.clone();
+        let token_chars = token.chars().count();
+        self.input.truncate(index - token.len());
+        self.cursor = self.cursor.saturating_sub(token_chars);
+        self.paste_chunks.retain(|chunk| chunk.token != token);
+        true
+    }
+
+    /// Insert arbitrary pasted text at the composer cursor. Small pastes stay
+    /// inline; large pastes become placeholder tokens that expand on submit.
+    fn insert_composer_paste(&mut self, text: &str) {
+        let lines = text.split('\n').count();
+        let chars = text.chars().count();
+        let large = chars >= LARGE_PASTE_CHARS || lines >= LARGE_PASTE_LINES;
+        let inserted = if large {
+            let index = self
+                .paste_chunks
+                .iter()
+                .filter_map(|chunk| {
+                    chunk
+                        .token
+                        .strip_prefix("[Pasted text #")?
+                        .split_once(' ')
+                        .and_then(|(number, _)| number.parse::<usize>().ok())
+                })
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let token = paste_token(index, text);
+            self.paste_chunks.push(PastedChunk {
+                token: token.clone(),
+                text: text.to_string(),
+            });
+            self.status = format!(
+                "pasted {lines} line(s), {} chars as {} · expands on send",
+                format_tokens(chars as u64),
+                token
+            );
+            token
+        } else {
+            text.to_string()
+        };
+        self.reset_history_nav();
+        let index = self.byte_index();
+        self.input.insert_str(index, &inserted);
+        self.cursor += inserted.chars().count();
+        self.palette_selected = 0;
+        self.palette_dismissed = false;
+    }
+
+    /// Handle a terminal paste event in whichever text field is active.
+    /// Composer pastes preserve multiline text; modal single-line inputs get
+    /// newlines flattened and other modals ignore paste entirely.
+    pub fn paste_text(&mut self, raw: &str) {
+        let normalized = normalize_pasted_text(raw);
+        if normalized.is_empty() {
+            return;
+        }
+        if normalized.chars().count() > MAX_PASTE_CHARS {
+            self.status = format!(
+                "paste ignored: {} chars exceeds the {} char limit",
+                normalized.chars().count(),
+                MAX_PASTE_CHARS
+            );
+            return;
+        }
+
+        if self.pending.is_some() {
+            return;
+        }
+        if self.question.is_some() {
+            let flattened = single_line_paste(&normalized);
+            if let Some(question) = self.question.as_mut()
+                && question.editing
+            {
+                for character in flattened.chars() {
+                    if question.input.chars().count() >= 500 {
+                        break;
+                    }
+                    let index = question
+                        .input
+                        .char_indices()
+                        .nth(question.cursor)
+                        .map(|(index, _)| index)
+                        .unwrap_or(question.input.len());
+                    question.input.insert(index, character);
+                    question.cursor += 1;
+                }
+                question.notice = None;
+            }
+            return;
+        }
+        if self.search_open {
+            self.search_query.push_str(&single_line_paste(&normalized));
+            self.update_search_live();
+            return;
+        }
+        if self.git_modal.is_some() || self.diff_entry.is_some() {
+            return;
+        }
+        if self.rename.is_some() {
+            let flattened = single_line_paste(&normalized);
+            if let Some(rename) = self.rename.as_mut() {
+                let index = rename
+                    .input
+                    .char_indices()
+                    .nth(rename.cursor)
+                    .map(|(index, _)| index)
+                    .unwrap_or(rename.input.len());
+                rename.input.insert_str(index, &flattened);
+                rename.cursor += flattened.chars().count();
+            }
+            return;
+        }
+        if self.mcp_open || self.help_open || self.status_open || self.permissions_modal.is_some() {
+            return;
+        }
+        if self.session_picker_open {
+            if self.session_picker_filtering && self.session_delete_confirm.is_none() {
+                self.session_filter
+                    .push_str(&single_line_paste(&normalized));
+                self.session_picker_selected = 0;
+            }
+            return;
+        }
+        if self.model_picker_open || self.fork_picker_open {
+            return;
+        }
+        if self.settings.open {
+            if self.settings.editing.is_none() {
+                return;
+            }
+            let kind = self.settings.field().kind();
+            let Some(editing) = self.settings.editing.as_mut() else {
+                return;
+            };
+            let flattened = single_line_paste(&normalized);
+            match kind {
+                SettingKind::Number => {
+                    editing.extend(flattened.chars().filter(char::is_ascii_digit));
+                }
+                SettingKind::Text => {
+                    editing.extend(flattened.chars().filter(|c| !c.is_control()));
+                }
+                SettingKind::Bool | SettingKind::Choice => {}
+            }
+            return;
+        }
+        if let Some(prompt) = self.auth_prompt.as_mut() {
+            if !matches!(prompt.prompt, AuthPrompt::Select { .. }) {
+                let flattened = single_line_paste(&normalized);
+                prompt
+                    .input
+                    .extend(flattened.chars().filter(|c| !c.is_control()));
+            }
+            return;
+        }
+
+        self.insert_composer_paste(&normalized);
     }
 
     /// Drop history browsing state after the composer is edited or submitted.
@@ -1217,6 +1464,7 @@ impl TuiState {
             reasoning: String::new(),
             input: String::new(),
             cursor: 0,
+            paste_chunks: Vec::new(),
             running: false,
             pending: None,
             question: None,
@@ -1989,12 +2237,14 @@ impl TuiState {
     }
 
     fn submit_or_command(&mut self) -> Action {
-        let prompt = self.input.trim().to_string();
+        let expanded = self.expand_pastes(&self.input);
+        let prompt = expanded.trim().to_string();
         if prompt.is_empty() {
             return Action::None;
         }
         self.input.clear();
         self.cursor = 0;
+        self.paste_chunks.clear();
         self.reset_history_nav();
         self.cancel_armed = false;
         self.cancel_tool_armed = false;
@@ -3590,7 +3840,7 @@ impl TuiState {
             }
             KeyCode::Backspace => {
                 self.reset_history_nav();
-                if self.cursor > 0 {
+                if !self.remove_paste_token_before_cursor() && self.cursor > 0 {
                     let i = self
                         .input
                         .char_indices()
@@ -3634,6 +3884,7 @@ impl TuiState {
             KeyCode::Esc => {
                 self.input.clear();
                 self.cursor = 0;
+                self.paste_chunks.clear();
                 self.reset_history_nav();
                 Action::None
             }
@@ -6295,5 +6546,175 @@ mod session_picker_upgrade_tests {
         assert!(state.rename.is_none());
         assert!(state.rename_target.is_none());
         assert!(state.session_picker_open);
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use std::path::PathBuf;
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn normalizes_line_endings_tabs_controls_and_trailing_newlines() {
+        assert_eq!(
+            normalize_pasted_text("a\r\nb\rc\td\u{7}e\n\n"),
+            "a\nb\nc    de"
+        );
+        assert_eq!(normalize_pasted_text(""), "");
+        assert_eq!(normalize_pasted_text("\r\n"), "");
+    }
+
+    #[test]
+    fn small_paste_inserts_at_cursor_and_preserves_newlines() {
+        let mut state = state();
+        state.input = "hello world".into();
+        state.cursor = 5;
+        state.paste_text(" big\r\nline");
+        assert_eq!(state.input, "hello big\nline world");
+        assert_eq!(state.cursor, 14);
+        assert!(state.paste_chunks.is_empty());
+    }
+
+    #[test]
+    fn large_paste_becomes_a_placeholder_and_expands_on_submit() {
+        let mut state = state();
+        let body = (1..=12)
+            .map(|index| format!("line {index:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        state.paste_text(&format!("{body}\n"));
+        assert_eq!(state.paste_chunks.len(), 1);
+        assert!(state.input.starts_with("[Pasted text #1 · 12 lines"));
+        assert!(state.input.chars().count() < 80);
+        assert!(state.status.contains("expands on send"));
+
+        let action = press(&mut state, KeyCode::Enter);
+        assert!(matches!(action, Action::Submit(prompt) if prompt == body));
+        assert!(state.input.is_empty());
+        assert!(state.paste_chunks.is_empty());
+    }
+
+    #[test]
+    fn large_paste_queued_while_running_expands_before_queueing() {
+        let mut state = state();
+        state.running = true;
+        let body = "x".repeat(LARGE_PASTE_CHARS + 50);
+        state.paste_text(&body);
+        assert_eq!(state.paste_chunks.len(), 1);
+        assert!(
+            matches!(press(&mut state, KeyCode::Enter), Action::None),
+            "running Enter queues rather than submits"
+        );
+        assert_eq!(state.prompt_queue, vec![body]);
+        assert!(state.input.is_empty());
+        assert!(state.paste_chunks.is_empty());
+    }
+
+    #[test]
+    fn backspace_removes_a_placeholder_atomically_and_escape_clears_it() {
+        let mut state = state();
+        let body = "z".repeat(LARGE_PASTE_CHARS + 1);
+        state.paste_text(&body);
+        assert!(state.input.starts_with("[Pasted text #1"));
+        press(&mut state, KeyCode::Char('!'));
+        assert!(state.input.ends_with('!'));
+        press(&mut state, KeyCode::Backspace);
+        assert!(state.input.starts_with("[Pasted text #1"));
+        press(&mut state, KeyCode::Backspace);
+        assert!(state.input.is_empty());
+        assert!(state.paste_chunks.is_empty());
+
+        state.paste_text(&body);
+        assert_eq!(state.paste_chunks.len(), 1);
+        press(&mut state, KeyCode::Esc);
+        assert!(state.input.is_empty());
+        assert!(state.paste_chunks.is_empty());
+    }
+
+    #[test]
+    fn oversized_paste_is_ignored_with_a_status_message() {
+        let mut state = state();
+        let huge = "a".repeat(MAX_PASTE_CHARS + 1);
+        state.paste_text(&huge);
+        assert!(state.input.is_empty());
+        assert!(state.paste_chunks.is_empty());
+        assert!(state.status.contains("exceeds"));
+    }
+
+    #[test]
+    fn paste_routes_to_active_single_line_text_fields() {
+        // Rename dialog preserves cursor position and flattens newlines.
+        let mut rename_state = state();
+        rename_state.input = "/rename".into();
+        press(&mut rename_state, KeyCode::Enter);
+        press(&mut rename_state, KeyCode::Left);
+        rename_state.paste_text("big\r\nname");
+        let rename = rename_state.rename.as_ref().expect("rename dialog open");
+        assert_eq!(rename.input, "big name");
+        assert_eq!(rename.cursor, 8);
+
+        // Session picker filter accepts pasted text only while filtering.
+        let mut picker_state = state();
+        let mut meta = SessionMeta::new(PathBuf::from("/repo"), "local", "qwen");
+        meta.id = "aaaa1111".into();
+        meta.title = Some("Needle session".into());
+        picker_state.open_session_picker(vec![meta]);
+        picker_state.paste_text("Needle");
+        assert!(picker_state.session_filter.is_empty());
+        press(&mut picker_state, KeyCode::Char('/'));
+        picker_state.paste_text("Needle\r\n");
+        assert_eq!(picker_state.session_filter, "Needle");
+        assert_eq!(picker_state.session_picker_len(), 1);
+
+        // Search prompt receives flattened text and updates live matches.
+        let mut search_state = state();
+        search_state.entries.push(TranscriptEntry::new(
+            Speaker::Assistant,
+            "find the needle here",
+        ));
+        search_state.input = "/find".into();
+        press(&mut search_state, KeyCode::Enter);
+        assert!(search_state.search_open);
+        search_state.paste_text("need\r\nle");
+        assert_eq!(search_state.search_query, "need le");
+        assert!(search_state.search_matches.is_empty());
+
+        // Settings text editing accepts text, number editing keeps digits only.
+        let mut settings_state = state();
+        settings_state.input = "/settings".into();
+        press(&mut settings_state, KeyCode::Enter);
+        assert!(settings_state.settings.open);
+        press(&mut settings_state, KeyCode::Enter);
+        settings_state.paste_text("gpt\r\n4");
+        assert_eq!(settings_state.settings.editing.as_deref(), Some("gpt 4"));
+        press(&mut settings_state, KeyCode::Esc);
+        for _ in 0..11 {
+            press(&mut settings_state, KeyCode::Down);
+        }
+        press(&mut settings_state, KeyCode::Enter);
+        settings_state.paste_text("x42\r\n7");
+        assert_eq!(settings_state.settings.editing.as_deref(), Some("20427"));
+    }
+
+    #[test]
+    fn paste_is_ignored_while_non_text_modals_are_open() {
+        let mut state = state();
+        state.status_open = true;
+        state.paste_text("ignored");
+        assert!(state.input.is_empty());
+        assert!(state.paste_chunks.is_empty());
     }
 }
