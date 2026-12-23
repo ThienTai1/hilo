@@ -88,7 +88,17 @@ No Node.js, Python, or other runtime is required.
 
 ## Installation
 
-Build from source:
+Install the latest published release binary (macOS arm64/x86_64 and Linux
+x86_64/aarch64) with checksum verification:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ThienTai1/hilo/dev/scripts/install.sh | sh
+```
+
+By default it installs to `~/.local/bin/hilo`; set `HILO_INSTALL_DIR` to
+change the target directory or `HILO_VERSION` to pin a release tag.
+
+Or build from source:
 
 ```bash
 git clone https://github.com/ThienTai1/hilo.git
@@ -102,7 +112,8 @@ The binary is written to `target/release/hilo`. To install it on your `PATH`:
 cargo install --path .
 ```
 
-Verify the installation:
+Releases are built for macOS and Linux by the GitHub Actions workflow when a
+`v*` tag is pushed. Verify the installation:
 
 ```bash
 hilo --version
@@ -463,12 +474,15 @@ and `/reload`.
 | `/reasoning` | Toggle the reasoning view |
 | `/quit` | Exit Hilo |
 
-`/update` self-updates a source-built Hilo: it locates the checkout the binary
-was built from (or `HILO_REPO_DIR` when set), refuses to continue if tracked
-files have uncommitted changes, runs `git pull --ff-only`, runs
-`cargo build --release`, and atomically replaces the running executable with
-the new binary. Live progress appears in the status bar; the result or failure
-is recorded in the transcript.
+`/update` downloads the latest GitHub release binary for the current platform,
+verifies its SHA-256 checksum, and atomically replaces the running executable.
+If no release is available it falls back to rebuilding from the source
+checkout: it locates the checkout the binary was built from (or `HILO_REPO_DIR`
+when set), refuses to continue if tracked files have uncommitted changes, runs
+`git pull --ff-only`, runs `cargo build --release`, and replaces the binary.
+Set `HILO_UPDATE_SOURCE=1` to always use the source-rebuild path. Live progress
+appears in the status bar; the result or failure is recorded in the
+transcript.
 
 `/permissions` opens an interactive modal with the four policy toggles (allow
 repository reads/writes, auto-approve shell/destructive commands) and the

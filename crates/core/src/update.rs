@@ -10,6 +10,8 @@ use std::{
     time::Duration,
 };
 
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
@@ -19,7 +21,12 @@ use crate::error::{HiloError, Result};
 
 /// Environment variable overriding the source checkout used by `/update`.
 pub const REPO_ENV: &str = "HILO_REPO_DIR";
+/// Set to `1` to skip the GitHub release download and always rebuild from
+/// the local source checkout.
+pub const SOURCE_ENV: &str = "HILO_UPDATE_SOURCE";
 
+const RELEASE_API: &str = "https://api.github.com/repos/ThienTai1/hilo/releases/latest";
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(180);
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const BUILD_TIMEOUT: Duration = Duration::from_secs(900);
 
@@ -30,8 +37,10 @@ pub struct UpdateOutcome {
     pub binary: PathBuf,
     pub previous_commit: Option<String>,
     pub commit: Option<String>,
-    /// Whether `git pull` moved `HEAD` to a new commit.
+    /// Whether the update moved to a new commit or release.
     pub changed: bool,
+    /// Set when the binary came from a published GitHub release.
+    pub release_tag: Option<String>,
 }
 
 impl UpdateOutcome {
@@ -80,11 +89,264 @@ fn resolve_repo_root(override_dir: Option<PathBuf>) -> Result<PathBuf> {
     )))
 }
 
-/// Pull, rebuild, and replace the running binary.
+/// Update the running binary.
+///
+/// By default this downloads the latest GitHub release for the current
+/// platform and verifies its SHA-256 checksum. If no release is available
+/// (or `HILO_UPDATE_SOURCE=1` is set), it falls back to pulling and rebuilding
+/// the local source checkout.
 ///
 /// `progress` receives human-readable lines from each step so a presentation
 /// client can show live progress without buffering the full command output.
 pub async fn self_update<F>(mut progress: F) -> Result<UpdateOutcome>
+where
+    F: FnMut(String) + Send,
+{
+    if std::env::var_os(SOURCE_ENV).is_none() {
+        match release_update(&mut progress).await {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) => progress(format!(
+                "Release update unavailable ({error}); falling back to the source checkout…"
+            )),
+        }
+    }
+    self_update_source(progress).await
+}
+
+async fn release_update<F>(progress: &mut F) -> Result<UpdateOutcome>
+where
+    F: FnMut(String) + Send,
+{
+    let target = release_target().ok_or_else(|| {
+        HiloError::Update(format!(
+            "no published release binary for {}/{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ))
+    })?;
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("hilo/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| HiloError::Update(format!("could not build HTTP client: {error}")))?;
+
+    progress("Checking GitHub releases for the latest Hilo build…".into());
+    let release: Value =
+        with_timeout(
+            RELEASE_TIMEOUT,
+            async {
+                let response =
+                    client.get(RELEASE_API).send().await.map_err(|error| {
+                        HiloError::Update(format!("release check failed: {error}"))
+                    })?;
+                if !response.status().is_success() {
+                    return Err(HiloError::Update(format!(
+                        "release check returned HTTP {}",
+                        response.status()
+                    )));
+                }
+                response.json::<Value>().await.map_err(|error| {
+                    HiloError::Update(format!("invalid release metadata: {error}"))
+                })
+            },
+            "release check",
+        )
+        .await?;
+    let plan = parse_release(&release, target)?;
+
+    progress(format!("Downloading Hilo {} for {target}…", plan.tag));
+    let bytes = download(&client, &plan.url).await?;
+    if let Some(url) = &plan.checksum_url {
+        let checksum = download_text(&client, url).await?;
+        verify_checksum(&bytes, &checksum)?;
+        progress("Verified SHA-256 checksum".into());
+    }
+    let temp = write_temp_binary(&bytes)?;
+    let current = current_exe()?;
+    let binary = replace_executable(&temp, &current);
+    let _ = std::fs::remove_file(&temp);
+    let binary = binary?;
+    progress(format!(
+        "Installed Hilo {} at {}",
+        plan.tag,
+        binary.display()
+    ));
+
+    Ok(UpdateOutcome {
+        repo_root: PathBuf::new(),
+        binary,
+        previous_commit: None,
+        commit: None,
+        changed: true,
+        release_tag: Some(plan.tag),
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ReleasePlan {
+    tag: String,
+    url: String,
+    checksum_url: Option<String>,
+}
+
+/// Pick the raw binary asset and optional `.sha256` checksum for `target`.
+fn parse_release(release: &Value, target: &str) -> Result<ReleasePlan> {
+    let tag = release
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .ok_or_else(|| HiloError::Update("release metadata has no tag_name".into()))?;
+    let assets = release
+        .get("assets")
+        .and_then(Value::as_array)
+        .ok_or_else(|| HiloError::Update("release metadata has no assets".into()))?;
+    let asset_name = format!("hilo-{target}");
+    let checksum_name = format!("{asset_name}.sha256");
+    let mut url = None;
+    let mut checksum_url = None;
+    for asset in assets {
+        let Some(name) = asset.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(download) = asset.get("browser_download_url").and_then(Value::as_str) else {
+            continue;
+        };
+        if name == asset_name {
+            url = Some(download.to_string());
+        } else if name == checksum_name {
+            checksum_url = Some(download.to_string());
+        }
+    }
+    let url = url.ok_or_else(|| {
+        HiloError::Update(format!(
+            "release {tag} has no '{asset_name}' asset for this platform"
+        ))
+    })?;
+    Ok(ReleasePlan {
+        tag: tag.to_string(),
+        url,
+        checksum_url,
+    })
+}
+
+fn release_target() -> Option<&'static str> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("aarch64-apple-darwin")
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some("x86_64-apple-darwin")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("x86_64-unknown-linux-gnu")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("aarch64-unknown-linux-gnu")
+    } else {
+        None
+    }
+}
+
+async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
+    with_timeout(
+        RELEASE_TIMEOUT,
+        async {
+            let response = client
+                .get(url)
+                .send()
+                .await
+                .map_err(|error| HiloError::Update(format!("download failed: {error}")))?;
+            if !response.status().is_success() {
+                return Err(HiloError::Update(format!(
+                    "download returned HTTP {}",
+                    response.status()
+                )));
+            }
+            response
+                .bytes()
+                .await
+                .map(|bytes| bytes.to_vec())
+                .map_err(|error| HiloError::Update(format!("download failed: {error}")))
+        },
+        "binary download",
+    )
+    .await
+}
+
+async fn download_text(client: &reqwest::Client, url: &str) -> Result<String> {
+    with_timeout(
+        RELEASE_TIMEOUT,
+        async {
+            let response =
+                client.get(url).send().await.map_err(|error| {
+                    HiloError::Update(format!("checksum download failed: {error}"))
+                })?;
+            if !response.status().is_success() {
+                return Err(HiloError::Update(format!(
+                    "checksum download returned HTTP {}",
+                    response.status()
+                )));
+            }
+            response
+                .text()
+                .await
+                .map_err(|error| HiloError::Update(format!("checksum download failed: {error}")))
+        },
+        "checksum download",
+    )
+    .await
+}
+
+fn verify_checksum(bytes: &[u8], checksum: &str) -> Result<()> {
+    let expected = checksum
+        .split_whitespace()
+        .next()
+        .map(str::trim)
+        .filter(|value| value.len() == 64)
+        .ok_or_else(|| HiloError::Update("release checksum file is malformed".into()))?;
+    let actual = format!("{:x}", Sha256::digest(bytes));
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(HiloError::Update(
+            "downloaded binary failed SHA-256 checksum verification".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn write_temp_binary(bytes: &[u8]) -> Result<PathBuf> {
+    let path = std::env::temp_dir().join(format!(
+        "hilo-release-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::write(&path, bytes).map_err(|error| {
+        HiloError::Update(format!("could not stage downloaded binary: {error}"))
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(
+            |error| {
+                let _ = std::fs::remove_file(&path);
+                HiloError::Update(format!(
+                    "could not make downloaded binary executable: {error}"
+                ))
+            },
+        )?;
+    }
+    Ok(path)
+}
+
+fn current_exe() -> Result<PathBuf> {
+    std::env::current_exe().map_err(|error| {
+        HiloError::Update(format!(
+            "cannot locate the running Hilo executable: {error}"
+        ))
+    })
+}
+
+/// Pull, rebuild, and replace the running binary from the local checkout.
+///
+/// `progress` receives human-readable lines from each step so a presentation
+/// client can show live progress without buffering the full command output.
+pub async fn self_update_source<F>(mut progress: F) -> Result<UpdateOutcome>
 where
     F: FnMut(String) + Send,
 {
@@ -132,11 +394,7 @@ where
             built.display()
         )));
     }
-    let current = std::env::current_exe().map_err(|error| {
-        HiloError::Update(format!(
-            "cannot locate the running Hilo executable: {error}"
-        ))
-    })?;
+    let current = current_exe()?;
     let binary = replace_executable(&built, &current)?;
     progress(format!("Installed updated binary at {}", binary.display()));
 
@@ -146,12 +404,13 @@ where
         previous_commit,
         commit,
         changed,
+        release_tag: None,
     })
 }
 
-async fn with_timeout<F>(limit: Duration, future: F, label: &str) -> Result<()>
+async fn with_timeout<F, T>(limit: Duration, future: F, label: &str) -> Result<T>
 where
-    F: std::future::Future<Output = Result<()>>,
+    F: std::future::Future<Output = Result<T>>,
 {
     match tokio::time::timeout(limit, future).await {
         Ok(result) => result,
@@ -370,6 +629,57 @@ mod tests {
         let installed = replace_executable(&binary, &binary).unwrap();
         assert_eq!(installed, binary.canonicalize().unwrap());
         assert_eq!(std::fs::read(&binary).unwrap(), b"same");
+    }
+
+    #[test]
+    fn parses_the_matching_release_binary_and_checksum() {
+        let release = serde_json::json!({
+            "tag_name": "v0.3.0",
+            "assets": [
+                { "name": "hilo-x86_64-apple-darwin", "browser_download_url": "https://example.test/other" },
+                { "name": "hilo-aarch64-apple-darwin", "browser_download_url": "https://example.test/hilo" },
+                { "name": "hilo-aarch64-apple-darwin.sha256", "browser_download_url": "https://example.test/hilo.sha256" }
+            ]
+        });
+        let plan = parse_release(&release, "aarch64-apple-darwin").unwrap();
+        assert_eq!(plan.tag, "v0.3.0");
+        assert_eq!(plan.url, "https://example.test/hilo");
+        assert_eq!(
+            plan.checksum_url.as_deref(),
+            Some("https://example.test/hilo.sha256")
+        );
+    }
+
+    #[test]
+    fn rejects_release_metadata_without_the_platform_asset() {
+        let release = serde_json::json!({
+            "tag_name": "v0.3.0",
+            "assets": [
+                { "name": "hilo-x86_64-apple-darwin", "browser_download_url": "https://example.test/hilo" }
+            ]
+        });
+        let error = parse_release(&release, "aarch64-apple-darwin").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("no 'hilo-aarch64-apple-darwin' asset")
+        );
+    }
+
+    #[test]
+    fn verifies_sha256_checksums() {
+        let bytes = b"hilo binary";
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        verify_checksum(bytes, &format!("{digest}  hilo-target\n")).unwrap();
+        verify_checksum(bytes, &digest.to_uppercase()).unwrap();
+        assert!(verify_checksum(b"tampered", &digest).is_err());
+        assert!(verify_checksum(bytes, "not-a-checksum").is_err());
+    }
+
+    #[test]
+    fn reports_a_release_target_for_supported_platforms() {
+        let target = release_target();
+        assert!(target.is_some());
     }
 
     #[test]

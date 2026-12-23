@@ -2109,16 +2109,23 @@ impl TuiState {
         self.update_busy = false;
         match result {
             Ok(outcome) => {
-                let message = match (outcome.changed, outcome.short_commit()) {
-                    (true, Some(commit)) => format!(
-                        "updated Hilo to {commit} and rebuilt {}",
+                let message = if let Some(tag) = outcome.release_tag.as_deref() {
+                    format!(
+                        "updated Hilo to release {tag} at {}",
                         outcome.binary.display()
-                    ),
-                    (false, Some(commit)) => format!(
-                        "Hilo is already up to date ({commit}); rebuilt {}",
-                        outcome.binary.display()
-                    ),
-                    (_, None) => format!("rebuilt Hilo at {}", outcome.binary.display()),
+                    )
+                } else {
+                    match (outcome.changed, outcome.short_commit()) {
+                        (true, Some(commit)) => format!(
+                            "updated Hilo to {commit} and rebuilt {}",
+                            outcome.binary.display()
+                        ),
+                        (false, Some(commit)) => format!(
+                            "Hilo is already up to date ({commit}); rebuilt {}",
+                            outcome.binary.display()
+                        ),
+                        (_, None) => format!("rebuilt Hilo at {}", outcome.binary.display()),
+                    }
                 };
                 self.status = message.clone();
                 self.entries
@@ -7716,6 +7723,7 @@ mod update_command_tests {
             previous_commit: Some("aaaaaaaaaaaaaaaa".into()),
             commit: Some("0123456789abcdef".into()),
             changed: true,
+            release_tag: None,
         })));
         assert!(!state.update_busy);
         assert!(state.status.contains("0123456"));
