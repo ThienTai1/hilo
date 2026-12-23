@@ -112,6 +112,37 @@ timeout_secs = 120
 Ollama has no built-in authentication; do not expose it to the public internet.
 Hilo does not discover servers automatically or change remote server settings.
 
+### oMLX on Apple Silicon
+
+[oMLX](https://omlx.ai/) exposes MLX models through an OpenAI-compatible server
+at `http://127.0.0.1:8000/v1` by default.
+
+1. Start the server (`omlx start` or the macOS app) and find a model ID:
+
+   ```bash
+   curl -H "Authorization: Bearer $OMLX_API_KEY" http://127.0.0.1:8000/v1/models
+   ```
+
+   The key is in `~/.omlx/settings.json`; put it in your shell or local `.env`
+   as `OMLX_API_KEY`.
+2. Add an endpoint using `provider = "openai"` and the `/v1` base URL:
+
+   ```toml
+   [[endpoints]]
+   name = "omlx"
+   provider = "openai"
+   base_url = "http://127.0.0.1:8000/v1"
+   model = "Qwen4-35B-A3B-UD-Q4_K_M"
+   api_key_env = "OMLX_API_KEY"
+   timeout_secs = 120
+   max_tokens = 8192
+   context_window = 1048576
+   ```
+
+3. Select it with `hilo --endpoint omlx` or `/model omlx`. For a server on
+   another machine, edit the oMLX server host in its dashboard and update
+   `base_url` to that address; keep API key verification enabled off-loopback.
+
 ## Editing from the TUI
 
 The TUI's `/settings` screen edits display preferences (`theme`,

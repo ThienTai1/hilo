@@ -188,6 +188,40 @@ value as `Authorization: Bearer ...`.
 > authenticating TLS reverse proxy. Do not publish port `11434` to the public
 > internet.
 
+### Use oMLX (Apple Silicon MLX server)
+
+[oMLX](https://omlx.ai/) serves MLX models from `~/models` (or `~/.omlx/models`)
+through an OpenAI-compatible API at `http://127.0.0.1:8000/v1`. Start the server
+and list its model IDs:
+
+```bash
+omlx start
+omlx launch list
+# or query the API directly with the key from ~/.omlx/settings.json
+curl -H "Authorization: Bearer $OMLX_API_KEY" http://127.0.0.1:8000/v1/models
+```
+
+Add an `openai` endpoint in Hilo using the oMLX model ID as `model` and its API
+key from the `OMLX_API_KEY` environment variable (the key lives in
+`~/.omlx/settings.json`; add it to your local `.env` or shell):
+
+```toml
+[[endpoints]]
+name = "omlx"
+provider = "openai"
+base_url = "http://127.0.0.1:8000/v1"
+model = "Qwen4-35B-A3B-UD-Q4_K_M"
+api_key_env = "OMLX_API_KEY"
+timeout_secs = 120
+max_tokens = 8192
+context_window = 1048576
+```
+
+Select it per launch with `hilo --endpoint omlx --tui` or inside the TUI with
+`/model omlx`. To use a remote oMLX server, bind it to your LAN address in the
+oMLX admin dashboard and replace `127.0.0.1` with that host; keep its API key
+authentication enabled when listening beyond loopback.
+
 ---
 
 ## Configuration
