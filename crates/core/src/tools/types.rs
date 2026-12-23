@@ -33,6 +33,8 @@ pub struct ToolContext {
     pub max_output_bytes: usize,
     pub read_limit_lines: usize,
     pub subagent_runner: Option<Arc<dyn SubagentRunner>>,
+    /// Optional per-turn file checkpoint recorder used by write/edit tools.
+    pub checkpoint: Option<Arc<crate::checkpoint::CheckpointRecorder>>,
 }
 
 impl ToolContext {
@@ -46,11 +48,20 @@ impl ToolContext {
             max_output_bytes: runtime.max_tool_output_bytes,
             read_limit_lines: runtime.read_limit_lines,
             subagent_runner: None,
+            checkpoint: None,
         }
     }
 
     pub fn with_subagent_runner(mut self, runner: Arc<dyn SubagentRunner>) -> Self {
         self.subagent_runner = Some(runner);
+        self
+    }
+
+    pub fn with_checkpoint(
+        mut self,
+        checkpoint: Arc<crate::checkpoint::CheckpointRecorder>,
+    ) -> Self {
+        self.checkpoint = Some(checkpoint);
         self
     }
 
@@ -234,6 +245,7 @@ mod tests {
             max_output_bytes: 100,
             read_limit_lines: 10,
             subagent_runner: None,
+            checkpoint: None,
         };
         assert!(ctx.resolve("src/main.rs").is_ok());
         assert!(ctx.resolve("../etc/passwd").is_err());

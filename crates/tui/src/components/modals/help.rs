@@ -80,6 +80,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "/update",
                 "pull the latest Hilo source and rebuild/replace the binary",
             ),
+            (
+                "/undo",
+                "restore files changed in the previous turn (checkpoint)",
+            ),
         ],
     ),
     (

@@ -59,6 +59,7 @@ pub enum TuiCommand {
     ChangeDirectory(Option<String>),
     ReloadResources,
     Update,
+    Undo,
     OpenGit,
     OpenPermissions,
     RevokePermissionGrant {
@@ -98,6 +99,7 @@ pub enum SlashCommand {
     Cd(Option<String>),
     Reload,
     Update,
+    Undo,
     Git,
     Permissions,
     Status,
@@ -141,6 +143,7 @@ impl SlashCommand {
             "cd" => Self::Cd(argument),
             "reload" if argument.is_none() => Self::Reload,
             "update" if argument.is_none() => Self::Update,
+            "undo" if argument.is_none() => Self::Undo,
             "git" if argument.is_none() => Self::Git,
             "permissions" | "perms" if argument.is_none() => Self::Permissions,
             "status" | "metrics" if argument.is_none() => Self::Status,
@@ -195,6 +198,7 @@ impl Action {
             Action::ChangeDirectory(path) => Some(TuiCommand::ChangeDirectory(path)),
             Action::ReloadResources => Some(TuiCommand::ReloadResources),
             Action::Update => Some(TuiCommand::Update),
+            Action::Undo => Some(TuiCommand::Undo),
             Action::OpenGit => Some(TuiCommand::OpenGit),
             Action::OpenPermissions => Some(TuiCommand::OpenPermissions),
             Action::RevokePermissionGrant { tool, risk } => {
@@ -297,6 +301,12 @@ mod tests {
             SlashCommand::parse("/update extra"),
             Some(SlashCommand::Unknown("/update extra".into()))
         );
+        assert_eq!(SlashCommand::parse("/undo"), Some(SlashCommand::Undo));
+        assert_eq!(
+            SlashCommand::parse("/undo extra"),
+            Some(SlashCommand::Unknown("/undo extra".into()))
+        );
+        assert_eq!(Action::Undo.into_command(), Some(TuiCommand::Undo));
         assert_eq!(Action::Update.into_command(), Some(TuiCommand::Update));
         assert_eq!(
             Action::Copy("answer".into()).into_command(),

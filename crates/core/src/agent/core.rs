@@ -161,6 +161,14 @@ impl Agent {
         self
     }
 
+    pub fn with_checkpoint(
+        mut self,
+        checkpoint: Arc<crate::checkpoint::CheckpointRecorder>,
+    ) -> Self {
+        self.tool_context = self.tool_context.with_checkpoint(checkpoint);
+        self
+    }
+
     pub fn with_tools(mut self, tools: ToolRegistry) -> Self {
         self.tools = Arc::new(tools);
         self

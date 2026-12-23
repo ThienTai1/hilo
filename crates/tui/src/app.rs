@@ -492,6 +492,32 @@ async fn run_loop(
                                 resources.skills.len()
                             );
                         }
+                        Some(TuiCommand::Undo) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".into();
+                                continue;
+                            }
+                            match app.undo_last_turn(&current_session) {
+                                Ok(outcome) => {
+                                    let message = outcome.summary();
+                                    state.status = message.clone();
+                                    state.entries.push(state::TranscriptEntry::new(
+                                        state::Speaker::System,
+                                        message,
+                                    ));
+                                    state.refresh_project_files();
+                                    state.git_status = app.git_status();
+                                }
+                                Err(error) => {
+                                    let message = error.to_string();
+                                    state.status = message.clone();
+                                    state.entries.push(state::TranscriptEntry::new(
+                                        state::Speaker::Error,
+                                        message,
+                                    ));
+                                }
+                            }
+                        }
                         Some(TuiCommand::Update) => {
                             if task.is_some() {
                                 state.status = "wait for the current turn to finish".into();

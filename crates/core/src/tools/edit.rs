@@ -105,6 +105,12 @@ impl Tool for EditTool {
             content.replacen(old_string, new_string, 1)
         };
 
+        if let Some(checkpoint) = &ctx.checkpoint
+            && let Err(error) = checkpoint.record(&path)
+        {
+            return ToolOutcome::error(format!("edit: {error}"));
+        }
+
         match std::fs::write(&path, &updated) {
             Ok(()) => ToolOutcome::ok(format!(
                 "Replaced {occurrences} occurrence(s) in {raw_path}"

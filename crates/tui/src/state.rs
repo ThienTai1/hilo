@@ -415,6 +415,7 @@ pub enum Action {
     ChangeDirectory(Option<String>),
     ReloadResources,
     Update,
+    Undo,
     OpenGit,
     OpenPermissions,
     RevokePermissionGrant {
@@ -2337,6 +2338,7 @@ impl TuiState {
             ),
             ("/reload", "rescan instruction files and skills"),
             ("/update", "pull latest Hilo source and rebuild the binary"),
+            ("/undo", "restore files changed in the previous turn"),
             (
                 "/cd",
                 "switch project directory; type a path to browse subfolders",
@@ -2755,6 +2757,13 @@ impl TuiState {
                         return Action::None;
                     }
                     return Action::Update;
+                }
+                "undo" => {
+                    if argument.is_some() {
+                        self.status = "usage: /undo".into();
+                        return Action::None;
+                    }
+                    return Action::Undo;
                 }
                 "cd" => return Action::ChangeDirectory(argument),
                 "fork" => {
@@ -7734,6 +7743,30 @@ mod update_command_tests {
                 .iter()
                 .any(|entry| entry.speaker == Speaker::System
                     && entry.text.contains("updated Hilo to 0123456"))
+        );
+    }
+
+    #[test]
+    fn undo_command_requests_a_checkpoint_restore_only_without_arguments() {
+        let mut state = state();
+        state.input = "/undo".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::Undo));
+        assert!(state.input.is_empty());
+
+        state.input = "/undo extra".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert_eq!(state.status, "usage: /undo");
+    }
+
+    #[test]
+    fn undo_palette_completion_lists_the_command() {
+        let mut state = state();
+        state.input = "/und".into();
+        assert!(
+            state
+                .suggestions()
+                .iter()
+                .any(|suggestion| suggestion.label == "/undo")
         );
     }
 

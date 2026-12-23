@@ -239,6 +239,7 @@ impl App {
     pub fn delete_session(&self, query: &str) -> Result<SessionMeta> {
         let session = self.resume_session(query)?;
         self.store.delete(&session.meta.id)?;
+        let _ = fs::remove_dir_all(self.checkpoint_root(&session.meta.id));
         Ok(session.meta)
     }
 
@@ -270,6 +271,17 @@ impl App {
             )));
         }
         Ok(())
+    }
+
+    fn checkpoint_root(&self, session_id: &str) -> PathBuf {
+        self.store.root().join("checkpoints").join(session_id)
+    }
+
+    /// Restore files changed by the most recent turn that wrote files through
+    /// `write`/`edit`, removing that checkpoint so repeated `/undo` walks back.
+    pub fn undo_last_turn(&self, session: &Session) -> Result<crate::checkpoint::UndoOutcome> {
+        self.ensure_project_session(session)?;
+        crate::checkpoint::undo_last(&self.checkpoint_root(&session.meta.id), &self.project_dir)
     }
 
     /// Default export path inside the project when no explicit path is given.
@@ -584,6 +596,10 @@ impl App {
             .context_window(&session.meta.endpoint, &session.meta.model)
             .await;
         let provider = self.provider_for_session(&config, session)?;
+        let checkpoint = Arc::new(crate::checkpoint::CheckpointRecorder::new(
+            self.checkpoint_root(&session.meta.id),
+            self.project_dir.clone(),
+        ));
         let runner = Arc::new(AppSubagentRunner {
             config: config.clone(),
             project_dir: self.project_dir.clone(),
@@ -592,6 +608,7 @@ impl App {
             instructions: resources.instructions.clone(),
             skills: resources.skills.clone(),
             cancellation: cancellation.clone(),
+            checkpoint: Some(Arc::clone(&checkpoint)),
         });
         let mcp_tools = self.mcp.active_registry().await?;
         let mut tools = crate::tools::default_registry();
@@ -613,8 +630,9 @@ impl App {
         )
         .with_tools(tools)
         .with_subagent_runner(runner)
+        .with_checkpoint(Arc::clone(&checkpoint))
         .with_context_window(context_window);
-        let outcome = agent
+        let result = agent
             .run_turn_with_cancel(
                 &self.store,
                 session,
@@ -623,7 +641,10 @@ impl App {
                 ui,
                 cancellation,
             )
-            .await?;
+            .await;
+        let checkpoint_result = checkpoint.finish();
+        let outcome = result?;
+        checkpoint_result?;
         session
             .meta
             .metrics
@@ -760,6 +781,7 @@ impl App {
             instructions: resources.instructions.clone(),
             skills: resources.skills.clone(),
             cancellation: cancellation.clone(),
+            checkpoint: None,
         };
         crate::tools::types::SubagentRunner::run(
             &runner,
@@ -805,6 +827,7 @@ impl App {
             instructions: resources.instructions.clone(),
             skills: resources.skills.clone(),
             cancellation: cancellation.clone(),
+            checkpoint: None,
         });
         let agent = Agent::from_config_with_grants(
             provider,
@@ -953,6 +976,7 @@ struct AppSubagentRunner {
     instructions: Option<String>,
     skills: Vec<resources::Skill>,
     cancellation: Cancellation,
+    checkpoint: Option<Arc<crate::checkpoint::CheckpointRecorder>>,
 }
 
 impl std::fmt::Debug for AppSubagentRunner {
@@ -1004,6 +1028,10 @@ impl crate::tools::types::SubagentRunner for AppSubagentRunner {
         )
         .with_tools(tools)
         .with_max_iterations(request.max_iterations);
+        let agent = match &self.checkpoint {
+            Some(checkpoint) => agent.with_checkpoint(Arc::clone(checkpoint)),
+            None => agent,
+        };
 
         let mut ui = SubagentUi::default();
         agent

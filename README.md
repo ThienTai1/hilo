@@ -454,6 +454,7 @@ and `/reload`.
 | `/skills <name> [request]` | Load a discovered skill's instructions for this turn |
 | `/reload` | Rescan instruction files (`AGENTS.md`) and discovered skills |
 | `/update` | Pull the latest Hilo source, rebuild the release binary, and replace the running executable |
+| `/undo` | Restore repository files changed by the previous turn (and remove files it created) |
 | `/settings` | Edit runtime, permissions, display, theme colors, and the active endpoint's server URL / IP |
 | `/new` | Start a new session |
 | `/sessions` | Open the saved-session picker (filter, rename, delete, restore) |
@@ -483,6 +484,14 @@ when set), refuses to continue if tracked files have uncommitted changes, runs
 Set `HILO_UPDATE_SOURCE=1` to always use the source-rebuild path. Live progress
 appears in the status bar; the result or failure is recorded in the
 transcript.
+
+`/undo` restores files changed by the most recent turn that used `write` or
+`edit`. Before either tool modifies a file during a turn, Hilo snapshots the
+original content (or records that the file did not exist) outside the working
+tree under the session storage directory. At the end of the turn the snapshot
+becomes a checkpoint; `/undo` restores it and deletes the checkpoint so repeated
+`/undo` calls walk back through earlier turns. Turns that make no file changes
+create no checkpoint. Changes made through `bash` commands are not tracked.
 
 `/permissions` opens an interactive modal with the four policy toggles (allow
 repository reads/writes, auto-approve shell/destructive commands) and the

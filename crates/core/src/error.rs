@@ -21,6 +21,9 @@ pub enum HiloError {
     #[error("update error: {0}")]
     Update(String),
 
+    #[error("checkpoint error: {0}")]
+    Checkpoint(String),
+
     #[error("permission denied: {0}")]
     PermissionDenied(String),
 

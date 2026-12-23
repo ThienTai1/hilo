@@ -72,6 +72,12 @@ impl Tool for WriteTool {
             ));
         }
 
+        if let Some(checkpoint) = &ctx.checkpoint
+            && let Err(error) = checkpoint.record(&path)
+        {
+            return ToolOutcome::error(format!("write: {error}"));
+        }
+
         let before = std::fs::read_to_string(&path).ok();
         match std::fs::write(&path, content) {
             Ok(()) => ToolOutcome::ok(format!(
