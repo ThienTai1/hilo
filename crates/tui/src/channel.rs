@@ -39,6 +39,8 @@ pub enum UiEvent {
     AuthEvent(AuthEvent),
     AuthFinished(Result<LoginOutcome>),
     LogoutFinished(Result<(String, bool)>),
+    UpdateProgress(String),
+    UpdateFinished(Result<hilo_core::update::UpdateOutcome>),
     CompactionStarted,
     AutoCompactionFinished(CompactionOutcome),
     AutoCompactionFailed(String),

@@ -18,6 +18,9 @@ pub enum HiloError {
     #[error("session error: {0}")]
     Session(String),
 
+    #[error("update error: {0}")]
+    Update(String),
+
     #[error("permission denied: {0}")]
     PermissionDenied(String),
 

@@ -58,6 +58,7 @@ pub enum TuiCommand {
     McpSetup(String),
     ChangeDirectory(Option<String>),
     ReloadResources,
+    Update,
     OpenGit,
     OpenPermissions,
     RevokePermissionGrant {
@@ -96,6 +97,7 @@ pub enum SlashCommand {
     Mcp(Option<String>),
     Cd(Option<String>),
     Reload,
+    Update,
     Git,
     Permissions,
     Status,
@@ -138,6 +140,7 @@ impl SlashCommand {
             "mcp" => Self::Mcp(argument),
             "cd" => Self::Cd(argument),
             "reload" if argument.is_none() => Self::Reload,
+            "update" if argument.is_none() => Self::Update,
             "git" if argument.is_none() => Self::Git,
             "permissions" | "perms" if argument.is_none() => Self::Permissions,
             "status" | "metrics" if argument.is_none() => Self::Status,
@@ -191,6 +194,7 @@ impl Action {
             Action::McpSetup(service) => Some(TuiCommand::McpSetup(service)),
             Action::ChangeDirectory(path) => Some(TuiCommand::ChangeDirectory(path)),
             Action::ReloadResources => Some(TuiCommand::ReloadResources),
+            Action::Update => Some(TuiCommand::Update),
             Action::OpenGit => Some(TuiCommand::OpenGit),
             Action::OpenPermissions => Some(TuiCommand::OpenPermissions),
             Action::RevokePermissionGrant { tool, risk } => {
@@ -288,6 +292,12 @@ mod tests {
         );
         assert_eq!(SlashCommand::parse("/status"), Some(SlashCommand::Status));
         assert_eq!(SlashCommand::parse("/metrics"), Some(SlashCommand::Status));
+        assert_eq!(SlashCommand::parse("/update"), Some(SlashCommand::Update));
+        assert_eq!(
+            SlashCommand::parse("/update extra"),
+            Some(SlashCommand::Unknown("/update extra".into()))
+        );
+        assert_eq!(Action::Update.into_command(), Some(TuiCommand::Update));
         assert_eq!(
             Action::Copy("answer".into()).into_command(),
             Some(TuiCommand::Copy("answer".into()))

@@ -37,6 +37,8 @@ fn state_label(s: &TuiState) -> &'static str {
         "waiting for answer"
     } else if s.auth_prompt.is_some() || s.auth_busy {
         "signing in"
+    } else if s.update_busy {
+        "updating Hilo"
     } else if s.running && s.cancel_armed {
         "running · cancel armed"
     } else if s.running {

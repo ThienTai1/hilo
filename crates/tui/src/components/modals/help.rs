@@ -76,6 +76,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "/reload",
                 "rescan instruction files (AGENTS.md) and skills from disk",
             ),
+            (
+                "/update",
+                "pull the latest Hilo source and rebuild/replace the binary",
+            ),
         ],
     ),
     (

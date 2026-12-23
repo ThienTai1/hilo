@@ -492,6 +492,27 @@ async fn run_loop(
                                 resources.skills.len()
                             );
                         }
+                        Some(TuiCommand::Update) => {
+                            if task.is_some() {
+                                state.status = "wait for the current turn to finish".into();
+                                continue;
+                            }
+                            if state.update_busy {
+                                state.status = "an update is already running".into();
+                                continue;
+                            }
+                            state.update_busy = true;
+                            state.status = "updating Hilo from source…".into();
+                            let tx = ui_tx.clone();
+                            tokio::spawn(async move {
+                                let progress = tx.clone();
+                                let result = hilo_core::update::self_update(move |line| {
+                                    let _ = progress.send(UiEvent::UpdateProgress(line));
+                                })
+                                .await;
+                                let _ = tx.send(UiEvent::UpdateFinished(result));
+                            });
+                        }
                         Some(TuiCommand::OpenGit) => {
                             let status = app.git_status();
                             let diff = if status.is_some() {

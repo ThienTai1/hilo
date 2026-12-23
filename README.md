@@ -442,6 +442,7 @@ and `/reload`.
 | `/skills` | Open the shared MCP/Skills picker on Skills |
 | `/skills <name> [request]` | Load a discovered skill's instructions for this turn |
 | `/reload` | Rescan instruction files (`AGENTS.md`) and discovered skills |
+| `/update` | Pull the latest Hilo source, rebuild the release binary, and replace the running executable |
 | `/settings` | Edit runtime, permissions, display, theme colors, and the active endpoint's server URL / IP |
 | `/new` | Start a new session |
 | `/sessions` | Open the saved-session picker (filter, rename, delete, restore) |
@@ -461,6 +462,13 @@ and `/reload`.
 | `/clear` | Clear the visible transcript (history on disk is kept) |
 | `/reasoning` | Toggle the reasoning view |
 | `/quit` | Exit Hilo |
+
+`/update` self-updates a source-built Hilo: it locates the checkout the binary
+was built from (or `HILO_REPO_DIR` when set), refuses to continue if tracked
+files have uncommitted changes, runs `git pull --ff-only`, runs
+`cargo build --release`, and atomically replaces the running executable with
+the new binary. Live progress appears in the status bar; the result or failure
+is recorded in the transcript.
 
 `/permissions` opens an interactive modal with the four policy toggles (allow
 repository reads/writes, auto-approve shell/destructive commands) and the

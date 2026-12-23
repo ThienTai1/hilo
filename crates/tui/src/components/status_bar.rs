@@ -154,6 +154,8 @@ fn footer_hint_compact(s: &TuiState) -> &'static str {
         "↑↓ · enter fork · esc"
     } else if s.auth_busy {
         "waiting for sign-in"
+    } else if s.update_busy {
+        "updating Hilo"
     } else if s.running {
         "enter queue · esc cancel"
     } else if !s.prompt_history.is_empty() {
@@ -227,6 +229,8 @@ fn footer_hint(s: &TuiState) -> &'static str {
         "↑/↓ select message · enter fork · esc close"
     } else if s.auth_busy {
         "waiting for sign-in"
+    } else if s.update_busy {
+        "updating Hilo from source"
     } else if s.running {
         "enter queue · esc cancel · pgup/pgdn scroll"
     } else if !s.prompt_history.is_empty() {
@@ -247,7 +251,7 @@ fn footer_marker(s: &TuiState) -> (&'static str, Style) {
         || s.status_open
     {
         ("?", Style::default().fg(theme::accent()))
-    } else if s.running || s.auth_busy {
+    } else if s.running || s.auth_busy || s.update_busy {
         (
             SPINNER[s.tick % SPINNER.len()],
             Style::default().fg(theme::warning()),

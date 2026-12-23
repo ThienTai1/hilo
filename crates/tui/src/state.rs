@@ -414,6 +414,7 @@ pub enum Action {
     McpSetup(String),
     ChangeDirectory(Option<String>),
     ReloadResources,
+    Update,
     OpenGit,
     OpenPermissions,
     RevokePermissionGrant {
@@ -1032,6 +1033,8 @@ pub struct TuiState {
     pub models_error: Option<String>,
     pub auth_prompt: Option<PendingAuthPrompt>,
     pub auth_busy: bool,
+    /// A `/update` pull/rebuild/install task is running.
+    pub update_busy: bool,
     pub rename: Option<RenameState>,
     pub focused_entry: usize,
     pub transcript_focus: bool,
@@ -1822,6 +1825,7 @@ impl TuiState {
             models_error: None,
             auth_prompt: None,
             auth_busy: false,
+            update_busy: false,
             rename: None,
             focused_entry: 0,
             transcript_focus: false,
@@ -2101,6 +2105,34 @@ impl TuiState {
         }
     }
 
+    pub fn update_finished(&mut self, result: hilo_core::Result<hilo_core::update::UpdateOutcome>) {
+        self.update_busy = false;
+        match result {
+            Ok(outcome) => {
+                let message = match (outcome.changed, outcome.short_commit()) {
+                    (true, Some(commit)) => format!(
+                        "updated Hilo to {commit} and rebuilt {}",
+                        outcome.binary.display()
+                    ),
+                    (false, Some(commit)) => format!(
+                        "Hilo is already up to date ({commit}); rebuilt {}",
+                        outcome.binary.display()
+                    ),
+                    (_, None) => format!("rebuilt Hilo at {}", outcome.binary.display()),
+                };
+                self.status = message.clone();
+                self.entries
+                    .push(TranscriptEntry::new(Speaker::System, message));
+            }
+            Err(error) => {
+                let message = error.to_string();
+                self.status = message.clone();
+                self.entries
+                    .push(TranscriptEntry::new(Speaker::Error, message));
+            }
+        }
+    }
+
     pub fn logout_finished(&mut self, result: hilo_core::Result<(String, bool)>) {
         match result {
             Ok((provider, true)) => {
@@ -2297,6 +2329,7 @@ impl TuiState {
                 "open the skills picker; run with /skills <name> <request>",
             ),
             ("/reload", "rescan instruction files and skills"),
+            ("/update", "pull latest Hilo source and rebuild the binary"),
             (
                 "/cd",
                 "switch project directory; type a path to browse subfolders",
@@ -2709,6 +2742,13 @@ impl TuiState {
                     }
                     return Action::ReloadResources;
                 }
+                "update" => {
+                    if argument.is_some() {
+                        self.status = "usage: /update".into();
+                        return Action::None;
+                    }
+                    return Action::Update;
+                }
                 "cd" => return Action::ChangeDirectory(argument),
                 "fork" => {
                     let Some(raw) = argument else {
@@ -3028,6 +3068,13 @@ impl TuiState {
             UiEvent::AuthEvent(event) => self.auth_event(event),
             UiEvent::AuthFinished(result) => self.auth_finished(result),
             UiEvent::LogoutFinished(result) => self.logout_finished(result),
+            UiEvent::UpdateProgress(line) => {
+                let line = line.trim();
+                if !line.is_empty() {
+                    self.status = line.to_string();
+                }
+            }
+            UiEvent::UpdateFinished(result) => self.update_finished(result),
             UiEvent::CompactionFinished { result, .. } => self.finish_compaction(result),
             UiEvent::ApprovalClosed { request_id } => {
                 if self
@@ -7610,5 +7657,93 @@ mod settings_key_routing_tests {
 
         press(&mut state, KeyCode::Esc);
         assert!(!state.settings.open);
+    }
+}
+
+#[cfg(test)]
+mod update_command_tests {
+    use super::*;
+    use hilo_core::session::{Session, SessionMeta};
+    use hilo_core::update::UpdateOutcome;
+    use std::path::PathBuf;
+
+    fn state() -> TuiState {
+        TuiState::from_session(&Session::new(SessionMeta::new(
+            PathBuf::from("/repo"),
+            "local",
+            "qwen",
+        )))
+    }
+
+    fn press(state: &mut TuiState, code: KeyCode) -> Action {
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn update_command_requests_a_self_update_only_without_arguments() {
+        let mut state = state();
+        state.input = "/update".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::Update));
+        assert!(state.input.is_empty());
+
+        state.input = "/update extra".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert_eq!(state.status, "usage: /update");
+    }
+
+    #[test]
+    fn update_palette_completion_lists_the_command() {
+        let mut state = state();
+        state.input = "/upd".into();
+        assert!(
+            state
+                .suggestions()
+                .iter()
+                .any(|suggestion| suggestion.label == "/update")
+        );
+    }
+
+    #[test]
+    fn update_progress_and_success_update_status_and_transcript() {
+        let mut state = state();
+        state.update_busy = true;
+        state.apply_event(UiEvent::UpdateProgress("Compiling hilo v0.2.0".into()));
+        assert_eq!(state.status, "Compiling hilo v0.2.0");
+
+        state.apply_event(UiEvent::UpdateFinished(Ok(UpdateOutcome {
+            repo_root: PathBuf::from("/repo"),
+            binary: PathBuf::from("/usr/local/bin/hilo"),
+            previous_commit: Some("aaaaaaaaaaaaaaaa".into()),
+            commit: Some("0123456789abcdef".into()),
+            changed: true,
+        })));
+        assert!(!state.update_busy);
+        assert!(state.status.contains("0123456"));
+        assert!(state.status.contains("/usr/local/bin/hilo"));
+        assert!(
+            state
+                .entries
+                .iter()
+                .any(|entry| entry.speaker == Speaker::System
+                    && entry.text.contains("updated Hilo to 0123456"))
+        );
+    }
+
+    #[test]
+    fn update_failure_is_shown_as_an_error_entry() {
+        let mut state = state();
+        state.update_busy = true;
+        state.apply_event(UiEvent::UpdateFinished(Err(HiloError::Update(
+            "source checkout has uncommitted changes".into(),
+        ))));
+        assert!(!state.update_busy);
+        assert!(state.status.contains("update error"));
+        assert!(
+            state
+                .entries
+                .iter()
+                .any(|entry| entry.speaker == Speaker::Error
+                    && entry.text.contains("uncommitted changes"))
+        );
     }
 }
