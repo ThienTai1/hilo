@@ -26,6 +26,8 @@ each request.
 | `read` | `path`, `offset`, `limit` | Numbered lines, bounded range |
 | `write` | `path`, `content` | Create/overwrite, creates parent dirs |
 | `edit` | `path`, `old_string`, `new_string`, `replace_all` | Exact replacement; single match required by default |
+| `grep` | `pattern`, optional `path`, `glob`, `ignore_case` | Regex search over repository text files; returns `path:line: text` matches, skipping binary and oversized files (max 200 matches) |
+| `glob` | `pattern`, optional `path`, `max_results` | Match repository-relative paths (`*`, `?`, `**`); max 200 results |
 | `bash` | `command`, `timeout_secs` | `sh -c`, captured output, exit status |
 | `web_search` | `query`, `max_results` | TinyFish TinySearch; returns titles, URLs, and snippets (max 10). Set `TINYFISH_API_KEY` in the environment. |
 | `web_fetch` | `url`, `format`, `timeout_secs` | GET an HTTP(S) URL; HTML to `markdown` (default), `text`, or raw `html` |

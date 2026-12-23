@@ -5,7 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use hilo::{
     config::RuntimeConfig,
-    tools::{Tool, ToolContext, WebSearchTool, default_registry},
+    tools::{Risk, Tool, ToolContext, WebSearchTool, default_registry},
 };
 
 fn context(root: &Path) -> ToolContext {
@@ -50,6 +50,8 @@ fn default_registry_exposes_only_the_enabled_tool_set() {
             "ask_user",
             "bash",
             "edit",
+            "glob",
+            "grep",
             "read",
             "web_fetch",
             "web_search",
@@ -59,11 +61,56 @@ fn default_registry_exposes_only_the_enabled_tool_set() {
 
     assert_eq!(
         hilo_core::tools::subagent_registry(true).names(),
-        vec!["read", "web_fetch", "web_search"]
+        vec!["glob", "grep", "read", "web_fetch", "web_search"]
     );
     assert_eq!(
         hilo_core::tools::subagent_registry(false).names(),
-        vec!["bash", "edit", "read", "web_fetch", "web_search", "write"]
+        vec![
+            "bash",
+            "edit",
+            "glob",
+            "grep",
+            "read",
+            "web_fetch",
+            "web_search",
+            "write"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn grep_and_glob_tools_search_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("src/main.rs"),
+        "fn main() {\n    println!(\"needle\");\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("README.md"), "needle in docs\n").unwrap();
+    let ctx = context(dir.path());
+    let tools = default_registry();
+
+    let grep = tools
+        .execute(&ctx, "grep", json!({ "pattern": "needle", "glob": "*.rs" }))
+        .await;
+    assert!(!grep.is_error, "{}", grep.content);
+    assert!(grep.content.contains("src/main.rs:2:"));
+    assert!(!grep.content.contains("README.md"));
+
+    let glob = tools
+        .execute(&ctx, "glob", json!({ "pattern": "**/*.rs" }))
+        .await;
+    assert!(!glob.is_error, "{}", glob.content);
+    assert!(glob.content.contains("src/main.rs"));
+    assert!(!glob.content.contains("README.md"));
+    assert_eq!(
+        tools.risk("grep", &json!({ "pattern": "x" })),
+        Some(Risk::ReadOnly)
+    );
+    assert_eq!(
+        tools.risk("glob", &json!({ "pattern": "*" })),
+        Some(Risk::ReadOnly)
     );
 }
 

@@ -3,6 +3,7 @@ pub mod bash;
 pub mod edit;
 pub mod read;
 pub mod registry;
+pub mod search;
 pub mod skill;
 pub mod subagent;
 pub mod types;
@@ -102,6 +103,8 @@ pub fn default_registry() -> ToolRegistry {
     registry.register(Arc::new(read::ReadTool));
     registry.register(Arc::new(write::WriteTool));
     registry.register(Arc::new(edit::EditTool));
+    registry.register(Arc::new(search::GrepTool));
+    registry.register(Arc::new(search::GlobTool));
     registry.register(Arc::new(bash::BashTool));
     registry.register(Arc::new(web::WebSearchTool::new()));
     registry.register(Arc::new(web::WebFetchTool));
@@ -113,6 +116,8 @@ pub fn default_registry() -> ToolRegistry {
 pub fn subagent_registry(read_only: bool) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(read::ReadTool));
+    registry.register(Arc::new(search::GrepTool));
+    registry.register(Arc::new(search::GlobTool));
     registry.register(Arc::new(web::WebSearchTool::new()));
     registry.register(Arc::new(web::WebFetchTool));
     if !read_only {

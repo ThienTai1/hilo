@@ -598,7 +598,7 @@ MCP setup and manual tool activation are covered in
 [the MCP guide](docs/guides/mcp.md).
 Skills can be added as `SKILL.md` resources; see [the skills guide](docs/guides/skills.md).
 
-Hilo exposes seven built-in tools in direct mode:
+Hilo exposes nine built-in tools in direct mode:
 
 | Tool | Purpose | Risk |
 |------|---------|------|
@@ -606,6 +606,8 @@ Hilo exposes seven built-in tools in direct mode:
 | `read` | Read a file or bounded line range | Read-only |
 | `write` | Create or overwrite a file in the repository | Repository write |
 | `edit` | Replace an exact string in a file | Repository write |
+| `grep` | Search repository text files with a regular expression | Read-only |
+| `glob` | Find repository files matching a glob pattern | Read-only |
 | `bash` | Run a shell command | Shell or destructive |
 | `web_search` | Search the public web with TinyFish TinySearch | Read-only |
 | `web_fetch` | Fetch an HTTP(S) URL, converting HTML to Markdown by default | Read-only |
