@@ -55,6 +55,12 @@ allow_outside_repo = false
 auto_approve_shell = false
 auto_approve_destructive = false
 
+# Persistent "always allow" rules saved from approval prompts or /permissions.
+# Each rule only upgrades an Ask decision for that exact tool and risk to Allow.
+# [[permissions.rules]]
+# tool = "bash"
+# risk = "shell"
+
 [storage]
 # sessions_dir = "/absolute/path/to/sessions"
 

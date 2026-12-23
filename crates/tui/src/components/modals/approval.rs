@@ -55,9 +55,11 @@ pub(crate) fn approval(f: &mut Frame, a: Rect, p: &PendingApproval) {
     }
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chunks[0]);
     f.render_widget(
-        Paragraph::new("[y] allow   [a] always allow   [n] reject")
-            .alignment(Alignment::Center)
-            .style(Style::default().fg(theme::muted())),
+        Paragraph::new(
+            "[y] allow   [a] always allow (session)   [p] always allow (save)   [n] reject",
+        )
+        .alignment(Alignment::Center)
+        .style(Style::default().fg(theme::muted())),
         chunks[1],
     );
 }

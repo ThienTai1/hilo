@@ -633,6 +633,9 @@ impl Agent {
                 match decision {
                     ApprovalDecision::Allow => {}
                     ApprovalDecision::AlwaysAllow => self.permissions.grant(&call.name, risk),
+                    ApprovalDecision::AlwaysAllowPersistent => {
+                        self.permissions.grant_persistent(&call.name, risk)
+                    }
                     ApprovalDecision::Reject => {
                         let outcome = ToolOutcome::error(format!(
                             "permission denied by user for tool '{}'",

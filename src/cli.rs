@@ -883,7 +883,7 @@ impl AgentUi for CliUi {
 
     async fn approve(&mut self, request: &ApprovalRequest) -> crate::permission::ApprovalDecision {
         eprintln!("\n⚠ approval required: {}", request.summary);
-        print!("Approve? [y/N/a=always] ");
+        print!("Approve? [y/N/a=always this session/p=always save] ");
         let _ = io::stdout().flush();
         let mut answer = String::new();
         if io::stdin().read_line(&mut answer).is_err() {
@@ -892,6 +892,7 @@ impl AgentUi for CliUi {
         match answer.trim().to_ascii_lowercase().as_str() {
             "y" | "yes" => crate::permission::ApprovalDecision::Allow,
             "a" | "always" => crate::permission::ApprovalDecision::AlwaysAllow,
+            "p" | "persist" | "save" => crate::permission::ApprovalDecision::AlwaysAllowPersistent,
             _ => crate::permission::ApprovalDecision::Reject,
         }
     }

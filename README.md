@@ -471,7 +471,7 @@ and `/reload`.
 | `/compact [instructions]` | Summarize active context into an appended note |
 | `/diff [entry-number]` | Open a tool diff in a scrollable modal |
 | `/git` | Show Git status and diff in a modal (footer shows dirty state) |
-| `/permissions` | Edit policy toggles and revoke or clear session Always Allow grants |
+| `/permissions` | Edit policy toggles, session grants, and persistent permission rules |
 | `/status` | Show live status, context usage, and cumulative session metrics (`/metrics` alias) |
 | `/find [text]` | Search the transcript; `n`/`N` cycle matches, `Esc` clears |
 | `/clear` | Clear the visible transcript (history on disk is kept) |
@@ -497,12 +497,17 @@ becomes a checkpoint; `/undo` restores it and deletes the checkpoint so repeated
 create no checkpoint. Changes made through `bash` commands are not tracked.
 
 `/permissions` opens an interactive modal with the four policy toggles (allow
-repository reads/writes, auto-approve shell/destructive commands) and the
-current session's Always Allow grants. Use `Up`/`Down` to move, `Enter`/`Space`
-to toggle a policy setting or revoke the selected grant, `x`/`Delete` to revoke
-a grant, `c` to clear all session grants, and `Esc` to close. Policy changes are
-persisted to config and apply to future turns; grants live only in the current
-session.
+repository reads/writes, auto-approve shell/destructive commands), the current
+session's Always Allow grants, and persistent rules saved to the configuration
+file. Use `Up`/`Down` to move, `Enter`/`Space` to toggle a policy setting or
+revoke the selected grant/rule, `x`/`Delete` to revoke it, `c` to clear all
+session grants, `C` to clear all persistent rules, and `Esc` to close. Policy
+changes and persistent rules are saved to config and apply to future turns and
+restarts; session grants live only in the current session.
+
+On an approval prompt, `a` grants Always Allow for the current session only,
+while `p` also saves the rule to `[[permissions.rules]]` in config so it
+survives restarts (`p` / `persist` in `hilo chat`).
 
 `/status` (alias `/metrics`) opens a scrollable status and metrics overlay.
 It shows the active endpoint/model, session state, context usage and remaining
@@ -656,8 +661,10 @@ Approval policy lives in one place and applies to both clients:
 - `bash` asks unless `permissions.auto_approve_shell = true`.
 - Destructive shell patterns ask separately.
 - `AlwaysAllow` grants future calls for the same tool and risk for the current
-  session only; policy `Deny` still wins. Inspect and revoke grants or toggle
-  the four policy flags from `/permissions` in the TUI.
+  session only; `AlwaysAllowPersistent` saves the same tool/risk rule to
+  `[[permissions.rules]]` in config so it survives restarts. Persistent rules
+  can be listed or removed from `/permissions` in the TUI (or edited directly
+  in config). Policy `Deny` still wins.
 
 > `bash` runs with your operating-system permissions. Hilo does **not** sandbox
 > shell commands. Review approvals rather than treating the agent as a security

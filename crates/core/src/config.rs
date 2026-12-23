@@ -7,6 +7,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HiloError, Result};
+use crate::permission::PermissionRule;
 
 /// Provider/protocol compatibility mode for an endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +185,10 @@ pub struct PermissionConfig {
     pub auto_approve_shell: bool,
     #[serde(default)]
     pub auto_approve_destructive: bool,
+    /// Persistent tool/risk rules saved from approval prompts or the
+    /// permissions modal. Rules only upgrade `Ask` to `Allow`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<PermissionRule>,
 }
 
 /// Terminal color palette selected in the TUI.
@@ -1184,6 +1189,7 @@ impl Default for PermissionConfig {
             allow_outside_repo: false,
             auto_approve_shell: false,
             auto_approve_destructive: false,
+            rules: Vec::new(),
         }
     }
 }
@@ -1578,5 +1584,35 @@ model = "qwen2.5"
         config.ensure_defaults();
         let error = config.validate().unwrap_err().to_string();
         assert!(error.contains("custom_theme.base"), "{error}");
+    }
+    #[test]
+    fn permission_rules_roundtrip_through_toml() {
+        let raw = r#"
+permissions
+
+[permissions]
+auto_approve_shell = false
+
+[[permissions.rules]]
+tool = "bash"
+risk = "shell"
+
+[[permissions.rules]]
+tool = "write"
+risk = "repository_write"
+"#;
+        // TOML does not allow a bare key before a table; keep a valid header.
+        let raw = raw.replace("permissions\n\n", "");
+        let config: Config = toml::from_str(&raw).unwrap();
+        assert_eq!(config.permissions.rules.len(), 2);
+        assert_eq!(config.permissions.rules[0].tool, "bash");
+        assert_eq!(config.permissions.rules[0].risk, crate::tools::Risk::Shell);
+        assert_eq!(
+            config.permissions.rules[1].risk,
+            crate::tools::Risk::RepositoryWrite
+        );
+        let rendered = toml::to_string_pretty(&config).unwrap();
+        let reparsed: Config = toml::from_str(&rendered).unwrap();
+        assert_eq!(reparsed.permissions.rules, config.permissions.rules);
     }
 }

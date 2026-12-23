@@ -46,7 +46,7 @@ Agent core
 | Adapters | `src/provider/{ollama,openai,openrouter,anthropic,openai_codex,google,github_copilot}.rs` | Protocol, auth headers, streaming, model lists; Ollama URLs may target other devices and optionally use bearer auth for reverse proxies |
 | Tool registry | `src/tools/registry.rs` | Enabled tools and their schemas |
 | Built-in tools | `src/tools/*.rs` | File, shell, web, and `ask_user` interactive question capability |
-| Permission layer | `src/permission/policy.rs` | Allow/ask decisions plus session grants |
+| Permission layer | `src/permission/policy.rs` | Allow/ask decisions plus session grants and persistent rules |
 | Project info | `src/project/mod.rs` | Read-only project name, Git branch/worktree |
 | Code Mode | `crates/program/src/lib.rs` (interpreter) and `crates/core/src/program.rs` (adapter) | Sandboxed QuickJS JavaScript interpreter, host bridge, and core adapter |
 | Session store | `src/session/store.rs` | JSON metadata + append-only JSONL |
@@ -167,7 +167,7 @@ exactly as in direct mode.
 - The permission layer is applied before every execution.
 - Session persistence must not be coupled to a provider.
 - Reasoning is presentation-only; the context builder excludes it.
-- Approval policy and session grants live in Agent Core, never in the TUI.
+- Approval policy, session grants, and persistent rules live in Agent Core, never in the TUI.
 - Git information used by the status bar is read-only and never executes tools.
 - Context assembly is independently testable.
 - File tools enforce repository scope, including symlink resolution.

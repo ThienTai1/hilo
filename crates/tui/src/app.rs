@@ -598,12 +598,17 @@ async fn run_loop(
                             });
                         }
                         Some(TuiCommand::OpenPermissions) => {
-                            state.open_permissions_modal(app.permission_grant_list());
+                            state.open_permissions_modal_with_rules(
+                                app.permission_grant_list(),
+                                app.persistent_permission_list(),
+                            );
                         }
                         Some(TuiCommand::RevokePermissionGrant { tool, risk }) => {
                             let removed = app.revoke_permission_grant(&tool, risk);
-                            let grants = app.permission_grant_list();
-                            state.refresh_permission_grants(grants);
+                            state.refresh_permission_state(
+                                app.permission_grant_list(),
+                                app.persistent_permission_list(),
+                            );
                             if let Some(modal) = &mut state.permissions_modal {
                                 modal.status = Some(if removed {
                                     format!("revoked always-allow for {tool} ({})", state::risk_label(risk))
@@ -612,11 +617,59 @@ async fn run_loop(
                                 });
                             }
                         }
+                        Some(TuiCommand::RevokePersistentRule { tool, risk }) => {
+                            match app.revoke_persistent_permission_rule(&tool, risk) {
+                                Ok(removed) => {
+                                    state.refresh_permission_state(
+                                        app.permission_grant_list(),
+                                        app.persistent_permission_list(),
+                                    );
+                                    if let Some(modal) = &mut state.permissions_modal {
+                                        modal.status = Some(if removed {
+                                            format!(
+                                                "removed persistent rule for {tool} ({})",
+                                                state::risk_label(risk)
+                                            )
+                                        } else {
+                                            "rule was already inactive".into()
+                                        });
+                                    }
+                                }
+                                Err(error) => {
+                                    if let Some(modal) = &mut state.permissions_modal {
+                                        modal.status =
+                                            Some(format!("failed to save permission rule: {error}"));
+                                    }
+                                }
+                            }
+                        }
                         Some(TuiCommand::ClearPermissionGrants) => {
                             app.clear_permission_grants();
-                            state.refresh_permission_grants(app.permission_grant_list());
+                            state.refresh_permission_state(
+                                app.permission_grant_list(),
+                                app.persistent_permission_list(),
+                            );
                             if let Some(modal) = &mut state.permissions_modal {
                                 modal.status = Some("cleared all session grants".into());
+                            }
+                        }
+                        Some(TuiCommand::ClearPersistentRules) => {
+                            match app.clear_persistent_permission_rules() {
+                                Ok(()) => {
+                                    state.refresh_permission_state(
+                                        app.permission_grant_list(),
+                                        app.persistent_permission_list(),
+                                    );
+                                    if let Some(modal) = &mut state.permissions_modal {
+                                        modal.status = Some("cleared all persistent rules".into());
+                                    }
+                                }
+                                Err(error) => {
+                                    if let Some(modal) = &mut state.permissions_modal {
+                                        modal.status =
+                                            Some(format!("failed to save permission rules: {error}"));
+                                    }
+                                }
                             }
                         }
                         Some(TuiCommand::McpCatalog) => {

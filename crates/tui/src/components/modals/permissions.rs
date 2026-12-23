@@ -21,8 +21,9 @@ pub(crate) fn permissions(f: &mut Frame, area: Rect, state: &TuiState) {
     };
     let width = area.width.min(88);
     let grant_lines = modal.grants.len().max(1) as u16;
+    let rule_lines = modal.rules.len().max(1) as u16;
     let status_lines = u16::from(modal.status.is_some());
-    let desired_height = 10 + grant_lines + status_lines;
+    let desired_height = 14 + grant_lines + rule_lines + status_lines;
     let height = area.height.saturating_sub(4).max(1).min(desired_height);
     let popup = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
@@ -34,7 +35,7 @@ pub(crate) fn permissions(f: &mut Frame, area: Rect, state: &TuiState) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::accent()))
-        .title(" Permissions · Enter toggle/revoke · x revoke · c clear · Esc close ");
+        .title(" Permissions · Enter toggle/revoke · x revoke · c clear session · C clear saved · Esc close ");
     let inner = block.inner(popup);
     f.render_widget(block, popup);
 
@@ -99,6 +100,44 @@ pub(crate) fn permissions(f: &mut Frame, area: Rect, state: &TuiState) {
     } else {
         for (grant_index, (tool, risk)) in modal.grants.iter().enumerate() {
             let index = PermissionsModal::POLICY_ROWS + grant_index;
+            let selected = modal.selected == index;
+            if selected {
+                selected_line = lines.len();
+            }
+            let row_style = if selected {
+                Style::default()
+                    .fg(theme::on_accent())
+                    .bg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::body())
+            };
+            let detail_style = if selected {
+                row_style
+            } else {
+                Style::default().fg(theme::muted())
+            };
+            lines.push(Line::from(vec![
+                Span::styled(if selected { " › " } else { "   " }, row_style),
+                Span::styled(format!("{tool:<24}"), row_style),
+                Span::styled(format!(" · {}", risk_label(*risk)), detail_style),
+            ]));
+        }
+    }
+
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        " Persistent rules (saved to config · survive restarts)",
+        header_style,
+    )));
+    if modal.rules.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "   No persistent rules yet. Press p on an approval prompt to save one.",
+            Style::default().fg(theme::muted()),
+        )));
+    } else {
+        for (rule_index, (tool, risk)) in modal.rules.iter().enumerate() {
+            let index = PermissionsModal::POLICY_ROWS + modal.grants.len() + rule_index;
             let selected = modal.selected == index;
             if selected {
                 selected_line = lines.len();

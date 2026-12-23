@@ -721,6 +721,32 @@ async fn always_allow_grants_future_calls_for_the_same_tool_and_risk() {
 }
 
 #[tokio::test]
+async fn always_allow_persistent_grants_future_calls_like_session_grants() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(MockProvider::new(vec![
+        response_with_tool(bash_call("call_1")),
+        response_with_tool(bash_call("call_2")),
+        final_response("done"),
+    ]));
+    let agent = build_agent(provider, dir.path(), RuntimeConfig::default());
+    let mut ui = TestUi {
+        decision: ApprovalDecision::AlwaysAllowPersistent,
+        ..TestUi::default()
+    };
+
+    agent
+        .run_turn(&store, &mut session, "run twice", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        ui.approvals.len(),
+        1,
+        "the second call is covered by the persistent grant"
+    );
+}
+
+#[tokio::test]
 async fn cancellation_during_streaming_returns_cancelled() {
     let (dir, store, mut session) = setup();
     let agent = build_agent(Arc::new(SlowProvider), dir.path(), RuntimeConfig::default());

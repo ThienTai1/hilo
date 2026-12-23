@@ -425,7 +425,12 @@ pub enum Action {
         tool: String,
         risk: Risk,
     },
+    RevokePersistentRule {
+        tool: String,
+        risk: Risk,
+    },
     ClearPermissionGrants,
+    ClearPersistentRules,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -891,6 +896,7 @@ impl GitModal {
 pub struct PermissionsModal {
     pub selected: usize,
     pub grants: Vec<(String, Risk)>,
+    pub rules: Vec<(String, Risk)>,
     pub status: Option<String>,
 }
 
@@ -904,7 +910,7 @@ impl PermissionsModal {
     ];
 
     pub fn row_count(&self) -> usize {
-        Self::POLICY_ROWS + self.grants.len()
+        Self::POLICY_ROWS + self.grants.len() + self.rules.len()
     }
 
     pub fn selected_grant(&self) -> Option<(String, Risk)> {
@@ -912,6 +918,14 @@ impl PermissionsModal {
             return None;
         }
         self.grants.get(self.selected - Self::POLICY_ROWS).cloned()
+    }
+
+    pub fn selected_rule(&self) -> Option<(String, Risk)> {
+        let start = Self::POLICY_ROWS + self.grants.len();
+        if self.selected < start {
+            return None;
+        }
+        self.rules.get(self.selected - start).cloned()
     }
 
     pub fn is_policy_row(&self, index: usize) -> bool {
@@ -944,7 +958,12 @@ impl PermissionsModal {
     }
 
     pub fn sync_grants(&mut self, grants: Vec<(String, Risk)>) {
+        self.sync_state(grants, self.rules.clone());
+    }
+
+    pub fn sync_state(&mut self, grants: Vec<(String, Risk)>, rules: Vec<(String, Risk)>) {
         self.grants = grants;
+        self.rules = rules;
         self.selected = self.selected.min(self.row_count().saturating_sub(1));
     }
 }
@@ -3486,9 +3505,18 @@ impl TuiState {
     }
 
     pub fn open_permissions_modal(&mut self, grants: Vec<(String, Risk)>) {
+        self.open_permissions_modal_with_rules(grants, Vec::new());
+    }
+
+    pub fn open_permissions_modal_with_rules(
+        &mut self,
+        grants: Vec<(String, Risk)>,
+        rules: Vec<(String, Risk)>,
+    ) {
         self.permissions_modal = Some(PermissionsModal {
             selected: 0,
             grants,
+            rules,
             status: None,
         });
         self.palette_dismissed = true;
@@ -3502,6 +3530,16 @@ impl TuiState {
         }
     }
 
+    pub fn refresh_permission_state(
+        &mut self,
+        grants: Vec<(String, Risk)>,
+        rules: Vec<(String, Risk)>,
+    ) {
+        if let Some(modal) = &mut self.permissions_modal {
+            modal.sync_state(grants, rules);
+        }
+    }
+
     fn permissions_key(&mut self, k: KeyEvent) -> Action {
         let Some(modal) = self.permissions_modal.as_ref() else {
             return Action::None;
@@ -3509,7 +3547,9 @@ impl TuiState {
         let selected = modal.selected;
         let row_count = modal.row_count();
         let grants_empty = modal.grants.is_empty();
+        let rules_empty = modal.rules.is_empty();
         let selected_grant = modal.selected_grant();
+        let selected_rule = modal.selected_rule();
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.permissions_modal = None;
@@ -3536,6 +3576,8 @@ impl TuiState {
                         modal.status = Some("saving permission policy…".into());
                     }
                     Action::SaveSettings(self.settings.values.clone())
+                } else if let Some((tool, risk)) = selected_rule {
+                    Action::RevokePersistentRule { tool, risk }
                 } else {
                     selected_grant.map_or(Action::None, |(tool, risk)| {
                         Action::RevokePermissionGrant { tool, risk }
@@ -3543,12 +3585,15 @@ impl TuiState {
                 }
             }
             KeyCode::Delete | KeyCode::Char('x') | KeyCode::Char('X') => {
-                selected_grant.map_or(Action::None, |(tool, risk)| Action::RevokePermissionGrant {
-                    tool,
-                    risk,
-                })
+                if let Some((tool, risk)) = selected_rule {
+                    Action::RevokePersistentRule { tool, risk }
+                } else {
+                    selected_grant.map_or(Action::None, |(tool, risk)| {
+                        Action::RevokePermissionGrant { tool, risk }
+                    })
+                }
             }
-            KeyCode::Char('c') | KeyCode::Char('C') => {
+            KeyCode::Char('c') => {
                 if grants_empty {
                     if let Some(modal) = &mut self.permissions_modal {
                         modal.status = Some("no session grants to clear".into());
@@ -3556,6 +3601,16 @@ impl TuiState {
                     Action::None
                 } else {
                     Action::ClearPermissionGrants
+                }
+            }
+            KeyCode::Char('C') => {
+                if rules_empty {
+                    if let Some(modal) = &mut self.permissions_modal {
+                        modal.status = Some("no persistent rules to clear".into());
+                    }
+                    Action::None
+                } else {
+                    Action::ClearPersistentRules
                 }
             }
             _ => Action::None,
@@ -3583,6 +3638,7 @@ impl TuiState {
             let d = match k.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => ApprovalDecision::Allow,
                 KeyCode::Char('a') | KeyCode::Char('A') => ApprovalDecision::AlwaysAllow,
+                KeyCode::Char('p') | KeyCode::Char('P') => ApprovalDecision::AlwaysAllowPersistent,
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => ApprovalDecision::Reject,
                 KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
                     return Action::Interrupt;
@@ -6595,6 +6651,76 @@ mod permissions_modal_tests {
         press(&mut state, KeyCode::Esc);
         assert!(state.permissions_modal.is_none());
         assert!(state.transcript_mouse_active());
+    }
+
+    #[test]
+    fn persistent_rules_are_navigable_revocable_and_clearable() {
+        let mut state = state();
+        state.open_permissions_modal_with_rules(
+            vec![("bash".into(), Risk::Shell)],
+            vec![("write".into(), Risk::RepositoryWrite)],
+        );
+        for _ in 0..5 {
+            press(&mut state, KeyCode::Down);
+        }
+        assert_eq!(state.permissions_modal.as_ref().unwrap().selected, 5);
+        assert!(matches!(
+            press(&mut state, KeyCode::Delete),
+            Action::RevokePersistentRule { tool, risk }
+                if tool == "write" && risk == Risk::RepositoryWrite
+        ));
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::RevokePersistentRule { tool, risk }
+                if tool == "write" && risk == Risk::RepositoryWrite
+        ));
+        assert!(matches!(
+            press(&mut state, KeyCode::Char('C')),
+            Action::ClearPersistentRules
+        ));
+        assert!(matches!(
+            press(&mut state, KeyCode::Char('c')),
+            Action::ClearPermissionGrants
+        ));
+    }
+
+    #[test]
+    fn empty_persistent_rules_report_clear_noop() {
+        let mut state = state();
+        state.open_permissions_modal_with_rules(Vec::new(), Vec::new());
+        assert!(matches!(
+            press(&mut state, KeyCode::Char('C')),
+            Action::None
+        ));
+        assert_eq!(
+            state.permissions_modal.as_ref().unwrap().status.as_deref(),
+            Some("no persistent rules to clear")
+        );
+    }
+
+    #[test]
+    fn approval_p_key_persists_always_allow() {
+        let mut state = state();
+        state.apply_event(UiEvent::Approval {
+            info: ApprovalInfo {
+                request_id: "a1".into(),
+                tool_name: "bash".into(),
+                risk: "Shell".into(),
+                summary: "run".into(),
+                arguments: "{}".into(),
+                ui_detail: None,
+                working_dir: "/repo".into(),
+            },
+            respond: {
+                let (tx, _rx) = tokio::sync::oneshot::channel();
+                tx
+            },
+        });
+        assert!(matches!(
+            state.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE)),
+            Action::Approval { request_id, decision: ApprovalDecision::AlwaysAllowPersistent }
+                if request_id == "a1"
+        ));
     }
 
     #[test]

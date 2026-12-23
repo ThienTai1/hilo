@@ -69,7 +69,12 @@ pub enum TuiCommand {
         tool: String,
         risk: Risk,
     },
+    RevokePersistentRule {
+        tool: String,
+        risk: Risk,
+    },
     ClearPermissionGrants,
+    ClearPersistentRules,
     Refresh,
     Quit,
 }
@@ -216,7 +221,11 @@ impl Action {
             Action::RevokePermissionGrant { tool, risk } => {
                 Some(TuiCommand::RevokePermissionGrant { tool, risk })
             }
+            Action::RevokePersistentRule { tool, risk } => {
+                Some(TuiCommand::RevokePersistentRule { tool, risk })
+            }
             Action::ClearPermissionGrants => Some(TuiCommand::ClearPermissionGrants),
+            Action::ClearPersistentRules => Some(TuiCommand::ClearPersistentRules),
             Action::Approval {
                 request_id,
                 decision,
@@ -356,6 +365,21 @@ mod tests {
         assert_eq!(
             Action::ClearPermissionGrants.into_command(),
             Some(TuiCommand::ClearPermissionGrants)
+        );
+        assert_eq!(
+            Action::ClearPersistentRules.into_command(),
+            Some(TuiCommand::ClearPersistentRules)
+        );
+        assert_eq!(
+            Action::RevokePersistentRule {
+                tool: "bash".into(),
+                risk: Risk::Shell,
+            }
+            .into_command(),
+            Some(TuiCommand::RevokePersistentRule {
+                tool: "bash".into(),
+                risk: Risk::Shell,
+            })
         );
         assert_eq!(
             Action::RevokePermissionGrant {

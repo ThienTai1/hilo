@@ -61,7 +61,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "/permissions",
-                "inspect policy toggles and revoke session Always Allow grants",
+                "inspect policy, session grants, and persistent permission rules",
             ),
             (
                 "/status",

@@ -73,13 +73,16 @@ Approval flow:
 1. The agent resolves the tool and computes risk from the actual arguments.
 2. The permission layer returns `Allow`, `Ask`, or `Deny`.
 3. On `Ask`, the client shows the tool, risk, summary, arguments, and working
-   directory. The CLI asks `y/N/a`; the TUI offers `y`/Enter (allow), `a`
-   (always allow), and `n`/Esc (reject).
+   directory. The CLI asks `y/N/a/p`; the TUI offers `y`/Enter (allow), `a`
+   (always allow for this session), `p` (always allow and save), and `n`/Esc
+   (reject).
 4. `AlwaysAllow` records a session-scoped grant in Agent Core for that tool and
-   risk. A policy `Deny` still wins and grants are not persisted across restarts.
-   In the TUI, `/permissions` lists active grants, lets you revoke one or clear
-   all of them, and toggles the four policy flags (saved to config for future
-   turns).
+   risk. `AlwaysAllowPersistent` records the same grant in memory and saves it
+   as a rule under `[[permissions.rules]]` in the configuration file, so it
+   survives restarts. Persistent rules only upgrade `Ask` to `Allow`; a policy
+   `Deny` still wins. In the TUI, `/permissions` lists session grants and
+   persistent rules, lets you revoke or clear either set, and toggles the four
+   policy flags (saved to config for future turns).
 5. A denial is returned to the model as an error tool result, not a crash.
 6. On timeout or cancellation, the approval prompt is closed and a structured
    result is still recorded.

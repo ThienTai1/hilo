@@ -4,10 +4,20 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::PermissionConfig;
 use crate::tools::Risk;
+
+/// A user-managed permission rule persisted in configuration. A matching rule
+/// upgrades the policy's `Ask` to `Allow` for that tool and risk only; an
+/// explicit denial or policy restriction still applies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionRule {
+    pub tool: String,
+    pub risk: Risk,
+}
 
 /// The central approval decision for a tool invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +34,9 @@ pub enum ApprovalDecision {
     Allow,
     /// Allow every future invocation of the same tool and risk for this session.
     AlwaysAllow,
+    /// Allow every future invocation of the same tool and risk and save the
+    /// rule to the configuration file so it survives restarts.
+    AlwaysAllowPersistent,
     /// Deny this invocation.
     Reject,
 }
@@ -32,36 +45,56 @@ impl ApprovalDecision {
     pub fn is_allowed(self) -> bool {
         matches!(
             self,
-            ApprovalDecision::Allow | ApprovalDecision::AlwaysAllow
+            ApprovalDecision::Allow
+                | ApprovalDecision::AlwaysAllow
+                | ApprovalDecision::AlwaysAllowPersistent
         )
     }
 }
 
-/// Session-scoped "Always Allow" grants. Kept in Agent Core, never in the TUI,
-/// and never persisted across restarts.
+/// "Always Allow" grants for the current session plus persisted rules loaded
+/// from configuration. Session grants never persist; persistent rules are
+/// managed through configuration and survive restarts.
 #[derive(Debug, Default)]
 pub struct PermissionGrants {
     allowed: HashSet<(String, Risk)>,
+    persistent: HashSet<(String, Risk)>,
 }
 
 impl PermissionGrants {
+    /// Seed the persistent rule set from configuration.
+    pub fn with_rules(rules: &[PermissionRule]) -> Self {
+        let mut grants = Self::default();
+        for rule in rules {
+            grants.allow_persistent(rule.tool.clone(), rule.risk);
+        }
+        grants
+    }
+
+    /// Allow every matching call for this session only.
     pub fn allow(&mut self, tool_name: impl Into<String>, risk: Risk) {
         self.allowed.insert((tool_name.into(), risk));
     }
 
-    pub fn is_allowed(&self, tool_name: &str, risk: Risk) -> bool {
-        self.allowed.contains(&(tool_name.to_string(), risk))
+    /// Allow every matching call across restarts; the caller is responsible for
+    /// persisting this rule to configuration.
+    pub fn allow_persistent(&mut self, tool_name: impl Into<String>, risk: Risk) {
+        self.persistent.insert((tool_name.into(), risk));
     }
 
-    /// Snapshot of active grants, sorted for stable presentation.
+    pub fn is_allowed(&self, tool_name: &str, risk: Risk) -> bool {
+        let key = (tool_name.to_string(), risk);
+        self.allowed.contains(&key) || self.persistent.contains(&key)
+    }
+
+    /// Snapshot of active session grants, sorted for stable presentation.
     pub fn entries(&self) -> Vec<(String, Risk)> {
-        let mut entries: Vec<(String, Risk)> = self.allowed.iter().cloned().collect();
-        entries.sort_by(|(tool_a, risk_a), (tool_b, risk_b)| {
-            tool_a
-                .cmp(tool_b)
-                .then_with(|| risk_rank(*risk_a).cmp(&risk_rank(*risk_b)))
-        });
-        entries
+        sorted_entries(&self.allowed)
+    }
+
+    /// Snapshot of persisted rules, sorted for stable presentation.
+    pub fn persistent_entries(&self) -> Vec<(String, Risk)> {
+        sorted_entries(&self.persistent)
     }
 
     /// Remove one session grant. Returns whether it existed.
@@ -69,8 +102,17 @@ impl PermissionGrants {
         self.allowed.remove(&(tool_name.to_string(), risk))
     }
 
+    /// Remove one persistent rule. Returns whether it existed.
+    pub fn revoke_persistent(&mut self, tool_name: &str, risk: Risk) -> bool {
+        self.persistent.remove(&(tool_name.to_string(), risk))
+    }
+
     pub fn clear(&mut self) {
         self.allowed.clear();
+    }
+
+    pub fn clear_persistent(&mut self) {
+        self.persistent.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -80,6 +122,24 @@ impl PermissionGrants {
     pub fn is_empty(&self) -> bool {
         self.allowed.is_empty()
     }
+
+    pub fn persistent_len(&self) -> usize {
+        self.persistent.len()
+    }
+
+    pub fn persistent_is_empty(&self) -> bool {
+        self.persistent.is_empty()
+    }
+}
+
+fn sorted_entries(entries: &HashSet<(String, Risk)>) -> Vec<(String, Risk)> {
+    let mut entries: Vec<(String, Risk)> = entries.iter().cloned().collect();
+    entries.sort_by(|(tool_a, risk_a), (tool_b, risk_b)| {
+        tool_a
+            .cmp(tool_b)
+            .then_with(|| risk_rank(*risk_a).cmp(&risk_rank(*risk_b)))
+    });
+    entries
 }
 
 /// Details shown to the user when approval is required.
@@ -133,14 +193,18 @@ pub struct PermissionLayer {
 
 impl PermissionLayer {
     pub fn new(config: PermissionConfig) -> Self {
-        Self {
-            config,
-            grants: Arc::new(Mutex::new(PermissionGrants::default())),
-        }
+        let grants = Arc::new(Mutex::new(PermissionGrants::with_rules(&config.rules)));
+        Self { config, grants }
     }
 
-    /// Build a layer that shares session-scoped grants with other turns.
+    /// Build a layer that shares session-scoped grants with other turns. Any
+    /// persistent rules in `config` are merged into the shared grant set.
     pub fn with_grants(config: PermissionConfig, grants: Arc<Mutex<PermissionGrants>>) -> Self {
+        if let Ok(mut grants) = grants.lock() {
+            for rule in &config.rules {
+                grants.allow_persistent(rule.tool.clone(), rule.risk);
+            }
+        }
         Self { config, grants }
     }
 
@@ -208,6 +272,14 @@ impl PermissionLayer {
     pub fn grant(&self, tool_name: impl Into<String>, risk: Risk) {
         if let Ok(mut grants) = self.grants.lock() {
             grants.allow(tool_name, risk);
+        }
+    }
+
+    /// Record an `Always Allow` rule that the application should persist to
+    /// configuration after the turn.
+    pub fn grant_persistent(&self, tool_name: impl Into<String>, risk: Risk) {
+        if let Ok(mut grants) = self.grants.lock() {
+            grants.allow_persistent(tool_name, risk);
         }
     }
 }
@@ -303,6 +375,77 @@ mod tests {
 
         layer.grants().lock().unwrap().clear();
         assert!(layer.grants().lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn persistent_rules_from_config_allow_matching_calls() {
+        let config = PermissionConfig {
+            allow_repo_reads: false,
+            allow_repo_writes: false,
+            rules: vec![
+                PermissionRule {
+                    tool: "bash".into(),
+                    risk: Risk::Shell,
+                },
+                PermissionRule {
+                    tool: "write".into(),
+                    risk: Risk::RepositoryWrite,
+                },
+            ],
+            ..PermissionConfig::default()
+        };
+        let layer = PermissionLayer::new(config);
+        assert_eq!(layer.decide_for("bash", Risk::Shell), Decision::Allow);
+        assert_eq!(layer.decide_for("bash", Risk::Destructive), Decision::Ask);
+        assert_eq!(
+            layer.decide_for("write", Risk::RepositoryWrite),
+            Decision::Allow
+        );
+        assert_eq!(layer.decide_for("write", Risk::ReadOnly), Decision::Ask);
+        assert_eq!(
+            layer.decide_for("edit", Risk::RepositoryWrite),
+            Decision::Ask
+        );
+    }
+
+    #[test]
+    fn persistent_grants_are_listed_revoked_and_cleared_separately() {
+        let layer = PermissionLayer::new(PermissionConfig {
+            allow_repo_writes: false,
+            ..PermissionConfig::default()
+        });
+        layer.grant("bash", Risk::Shell);
+        layer.grant_persistent("write", Risk::RepositoryWrite);
+
+        let grants = layer.grants();
+        assert_eq!(
+            grants.lock().unwrap().entries(),
+            vec![("bash".to_string(), Risk::Shell)]
+        );
+        assert_eq!(
+            grants.lock().unwrap().persistent_entries(),
+            vec![("write".to_string(), Risk::RepositoryWrite)]
+        );
+        assert_eq!(
+            layer.decide_for("write", Risk::RepositoryWrite),
+            Decision::Allow
+        );
+
+        assert!(
+            grants
+                .lock()
+                .unwrap()
+                .revoke_persistent("write", Risk::RepositoryWrite)
+        );
+        assert_eq!(
+            layer.decide_for("write", Risk::RepositoryWrite),
+            Decision::Ask
+        );
+        assert_eq!(grants.lock().unwrap().entries().len(), 1);
+
+        grants.lock().unwrap().clear();
+        assert!(grants.lock().unwrap().is_empty());
+        assert!(grants.lock().unwrap().persistent_is_empty());
     }
 
     #[test]

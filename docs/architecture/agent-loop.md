@@ -69,7 +69,7 @@ The `Agent` itself has no terminal or TUI dependency. Its collaborators are:
 Agent
 ├── provider: Arc<dyn Provider>       streams model output as StreamEvents
 ├── tools: Arc<ToolRegistry>          enabled tool definitions and lookup
-├── permissions: PermissionLayer      policy + shared session grants
+├── permissions: PermissionLayer      policy + shared session/persistent grants
 ├── context: ContextBuilder           session entries → provider messages
 ├── runtime: RuntimeConfig            limits, timeouts, direct vs Code Mode
 └── tool_context: ToolContext         working directory, output/read limits
@@ -405,7 +405,7 @@ the next turn still has a valid conversation.
 | Cooperative cancellation signal | `crates/core/src/agent/cancel.rs` |
 | Context assembly and compaction replay | `crates/core/src/context/builder.rs` |
 | Session entries and store | `crates/core/src/session/{model,store}.rs` |
-| Risk policy and session grants | `crates/core/src/permission/policy.rs` |
+| Risk policy and session/persistent grants | `crates/core/src/permission/policy.rs` |
 | Tool contract, registry, built-in tools | `crates/core/src/tools/` |
 | Code Mode interpreter and bridge | `crates/program/src/lib.rs` |
 | Code Mode core adapter | `crates/core/src/program.rs` |

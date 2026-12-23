@@ -38,7 +38,9 @@ Start Hilo and use:
 - /mcp setup google-calendar, /mcp setup notion, or /mcp setup obsidian for service notes.
 
 MCP tools are disabled by default. Enabled calls still pass through Hilo's
-permission prompt. Choosing “always allow” applies only to the current session.
+permission prompt. Choosing “always allow” applies only to the current session;
+choosing “always allow and save” writes a persistent rule for that tool and
+risk to `[[permissions.rules]]` in config.
 
 ## Service setup notes
 
