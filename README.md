@@ -453,6 +453,9 @@ and `/reload`.
 | `/skills` | Open the shared MCP/Skills picker on Skills |
 | `/skills <name> [request]` | Load a discovered skill's instructions for this turn |
 | `/reload` | Rescan instruction files (`AGENTS.md`) and discovered skills |
+| `/init` | Create a starter `AGENTS.md` from the current project layout (never overwrites) |
+| `/pin <path>` | Include a repository file's contents in project instructions |
+| `/unpin <path>` | Remove a pinned repository file from project instructions |
 | `/update` | Pull the latest Hilo source, rebuild the release binary, and replace the running executable |
 | `/undo` | Restore repository files changed by the previous turn (and remove files it created) |
 | `/settings` | Edit runtime, permissions, display, theme colors, and the active endpoint's server URL / IP |
@@ -660,9 +663,23 @@ Approval policy lives in one place and applies to both clients:
 > shell commands. Review approvals rather than treating the agent as a security
 > boundary.
 
-Project instructions are loaded from `AGENTS.md` and `.hilo/AGENTS.md` in the
-repository and included in the request context. Executable project resources
-are intentionally not loaded.
+Project instructions are assembled hierarchically into the request context:
+
+- global guidance from `~/.hilo/AGENTS.md` and `~/.config/hilo/AGENTS.md`;
+- `AGENTS.md` / `.hilo/AGENTS.md` in parent directories up to the Git root;
+- root `AGENTS.md`, `.hilo/AGENTS.md`, and optional durable memory in `HILO.md`
+  or `.hilo/HILO.md`;
+- nested `AGENTS.md` files under subdirectories (for monorepos and per-package
+  rules);
+- repository files listed in `.hilo/pinned`, included verbatim as pinned
+  context.
+
+Use `/init` to generate a starter `AGENTS.md` from the detected language,
+layout, and commands; it refuses to overwrite an existing file. Add durable
+project notes or decisions to `HILO.md`, and use `/pin <path>` / `/unpin <path>`
+to manage `.hilo/pinned` without leaving the TUI (or `hilo chat`). Pinned paths
+must resolve inside the repository. Executable project resources are
+intentionally not loaded.
 
 See the [tools and permissions guide](./docs/guides/tools-and-permissions.md)
 for the full policy and instructions on adding a tool.

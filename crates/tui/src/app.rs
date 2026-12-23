@@ -492,6 +492,49 @@ async fn run_loop(
                                 resources.skills.len()
                             );
                         }
+                        Some(TuiCommand::InitInstructions) => {
+                            match app.init_project_instructions() {
+                                Ok(path) => {
+                                    let resources = app.resources();
+                                    state.apply_resources(&resources);
+                                    state.refresh_project_files();
+                                    state.status = format!(
+                                        "created {} ({} instruction file(s) loaded)",
+                                        path.display(),
+                                        resources.sources.len()
+                                    );
+                                    state.entries.push(state::TranscriptEntry::new(
+                                        state::Speaker::System,
+                                        state.status.clone(),
+                                    ));
+                                }
+                                Err(error) => {
+                                    state.status = error.to_string();
+                                }
+                            }
+                        }
+                        Some(TuiCommand::PinFile(path)) => {
+                            match app.pin_project_file(&path) {
+                                Ok(message) => {
+                                    state.apply_resources(&app.resources());
+                                    state.status = message;
+                                }
+                                Err(error) => {
+                                    state.status = error.to_string();
+                                }
+                            }
+                        }
+                        Some(TuiCommand::UnpinFile(path)) => {
+                            match app.unpin_project_file(&path) {
+                                Ok(message) => {
+                                    state.apply_resources(&app.resources());
+                                    state.status = message;
+                                }
+                                Err(error) => {
+                                    state.status = error.to_string();
+                                }
+                            }
+                        }
                         Some(TuiCommand::Undo) => {
                             if task.is_some() {
                                 state.status = "wait for the current turn to finish".into();

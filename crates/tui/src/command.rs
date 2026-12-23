@@ -58,6 +58,9 @@ pub enum TuiCommand {
     McpSetup(String),
     ChangeDirectory(Option<String>),
     ReloadResources,
+    InitInstructions,
+    PinFile(String),
+    UnpinFile(String),
     Update,
     Undo,
     OpenGit,
@@ -98,6 +101,9 @@ pub enum SlashCommand {
     Mcp(Option<String>),
     Cd(Option<String>),
     Reload,
+    Init,
+    Pin(Option<String>),
+    Unpin(Option<String>),
     Update,
     Undo,
     Git,
@@ -142,6 +148,9 @@ impl SlashCommand {
             "mcp" => Self::Mcp(argument),
             "cd" => Self::Cd(argument),
             "reload" if argument.is_none() => Self::Reload,
+            "init" if argument.is_none() => Self::Init,
+            "pin" => Self::Pin(argument),
+            "unpin" => Self::Unpin(argument),
             "update" if argument.is_none() => Self::Update,
             "undo" if argument.is_none() => Self::Undo,
             "git" if argument.is_none() => Self::Git,
@@ -197,6 +206,9 @@ impl Action {
             Action::McpSetup(service) => Some(TuiCommand::McpSetup(service)),
             Action::ChangeDirectory(path) => Some(TuiCommand::ChangeDirectory(path)),
             Action::ReloadResources => Some(TuiCommand::ReloadResources),
+            Action::InitInstructions => Some(TuiCommand::InitInstructions),
+            Action::PinFile(path) => Some(TuiCommand::PinFile(path)),
+            Action::UnpinFile(path) => Some(TuiCommand::UnpinFile(path)),
             Action::Update => Some(TuiCommand::Update),
             Action::Undo => Some(TuiCommand::Undo),
             Action::OpenGit => Some(TuiCommand::OpenGit),
@@ -301,12 +313,37 @@ mod tests {
             SlashCommand::parse("/update extra"),
             Some(SlashCommand::Unknown("/update extra".into()))
         );
+        assert_eq!(SlashCommand::parse("/init"), Some(SlashCommand::Init));
+        assert_eq!(
+            SlashCommand::parse("/init extra"),
+            Some(SlashCommand::Unknown("/init extra".into()))
+        );
+        assert_eq!(
+            SlashCommand::parse("/pin src/lib.rs"),
+            Some(SlashCommand::Pin(Some("src/lib.rs".into())))
+        );
+        assert_eq!(
+            SlashCommand::parse("/unpin src/lib.rs"),
+            Some(SlashCommand::Unpin(Some("src/lib.rs".into())))
+        );
         assert_eq!(SlashCommand::parse("/undo"), Some(SlashCommand::Undo));
         assert_eq!(
             SlashCommand::parse("/undo extra"),
             Some(SlashCommand::Unknown("/undo extra".into()))
         );
         assert_eq!(Action::Undo.into_command(), Some(TuiCommand::Undo));
+        assert_eq!(
+            Action::InitInstructions.into_command(),
+            Some(TuiCommand::InitInstructions)
+        );
+        assert_eq!(
+            Action::PinFile("src/lib.rs".into()).into_command(),
+            Some(TuiCommand::PinFile("src/lib.rs".into()))
+        );
+        assert_eq!(
+            Action::UnpinFile("src/lib.rs".into()).into_command(),
+            Some(TuiCommand::UnpinFile("src/lib.rs".into()))
+        );
         assert_eq!(Action::Update.into_command(), Some(TuiCommand::Update));
         assert_eq!(
             Action::Copy("answer".into()).into_command(),

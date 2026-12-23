@@ -871,11 +871,16 @@ fn compaction_prompt(instructions: Option<&str>) -> String {
         "You are compacting a coding-agent session to free context space. \
          Write a concise but complete handoff summary so another model can \
          continue the work without seeing the original messages.\n\n\
-         Preserve the user's goals, constraints, preferences, and decisions; \
-         repository files inspected or changed and why; commands and tests run \
-         with their outcomes; important errors, findings, and open questions; \
-         and explicit next steps or pending work. Omit raw tool output unless \
-         it is essential. Do not invent facts or claim work that did not happen.\n\n\
+         Structure the summary with these sections when relevant:\n\
+         - Goal and constraints: the user's request, requirements, preferences, \
+         and settled decisions (including rejected approaches and why).\n\
+         - Progress: what has been completed and the current state.\n\
+         - Changed files: exact repository paths and what changed in each.\n\
+         - Checks: commands run, their outcomes, and tests that still fail.\n\
+         - Open work: remaining TODOs, next steps, and unresolved questions.\n\n\
+         Preserve exact file paths, symbol names, error messages, numbers, and \
+         user-provided identifiers. Omit raw tool output unless essential. Do \
+         not invent facts or claim work that did not happen.\n\n\
          Return only the summary text, with no preamble or markdown fence.",
     );
     if let Some(instructions) = instructions
@@ -886,4 +891,23 @@ fn compaction_prompt(instructions: Option<&str>) -> String {
         prompt.push_str(instructions);
     }
     prompt
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compaction_prompt_requests_structured_handoff() {
+        let prompt = compaction_prompt(Some("Keep API names."));
+        for expected in [
+            "Goal and constraints",
+            "Changed files",
+            "Checks",
+            "Open work",
+            "Keep API names.",
+        ] {
+            assert!(prompt.contains(expected), "missing {expected}");
+        }
+    }
 }

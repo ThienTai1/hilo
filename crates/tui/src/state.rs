@@ -414,6 +414,9 @@ pub enum Action {
     McpSetup(String),
     ChangeDirectory(Option<String>),
     ReloadResources,
+    InitInstructions,
+    PinFile(String),
+    UnpinFile(String),
     Update,
     Undo,
     OpenGit,
@@ -2337,6 +2340,15 @@ impl TuiState {
                 "open the skills picker; run with /skills <name> <request>",
             ),
             ("/reload", "rescan instruction files and skills"),
+            (
+                "/init",
+                "create a starter AGENTS.md from the project layout",
+            ),
+            ("/pin", "include a repository file in project instructions"),
+            (
+                "/unpin",
+                "remove a repository file from pinned instructions",
+            ),
             ("/update", "pull latest Hilo source and rebuild the binary"),
             ("/undo", "restore files changed in the previous turn"),
             (
@@ -2750,6 +2762,27 @@ impl TuiState {
                         return Action::None;
                     }
                     return Action::ReloadResources;
+                }
+                "init" => {
+                    if argument.is_some() {
+                        self.status = "usage: /init".into();
+                        return Action::None;
+                    }
+                    return Action::InitInstructions;
+                }
+                "pin" => {
+                    let Some(path) = argument else {
+                        self.status = "usage: /pin <path>".into();
+                        return Action::None;
+                    };
+                    return Action::PinFile(path);
+                }
+                "unpin" => {
+                    let Some(path) = argument else {
+                        self.status = "usage: /unpin <path>".into();
+                        return Action::None;
+                    };
+                    return Action::UnpinFile(path);
                 }
                 "update" => {
                     if argument.is_some() {
@@ -7768,6 +7801,52 @@ mod update_command_tests {
                 .iter()
                 .any(|suggestion| suggestion.label == "/undo")
         );
+    }
+
+    #[test]
+    fn init_pin_and_unpin_commands_validate_arguments() {
+        let mut state = state();
+        state.input = "/init".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::InitInstructions
+        ));
+        state.input = "/init now".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert_eq!(state.status, "usage: /init");
+
+        state.input = "/pin".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert_eq!(state.status, "usage: /pin <path>");
+        state.input = "/pin src/lib.rs".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::PinFile(path) if path == "src/lib.rs"
+        ));
+
+        state.input = "/unpin".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert_eq!(state.status, "usage: /unpin <path>");
+        state.input = "/unpin src/lib.rs".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::UnpinFile(path) if path == "src/lib.rs"
+        ));
+    }
+
+    #[test]
+    fn context_command_palette_suggestions_include_init_pin_and_unpin() {
+        for command in ["/init", "/pin", "/unpin"] {
+            let mut state = state();
+            state.input = command[..2].into();
+            assert!(
+                state
+                    .suggestions()
+                    .iter()
+                    .any(|suggestion| suggestion.label == command),
+                "missing suggestion for {command}"
+            );
+        }
     }
 
     #[test]

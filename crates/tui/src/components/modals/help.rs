@@ -77,6 +77,18 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "rescan instruction files (AGENTS.md) and skills from disk",
             ),
             (
+                "/init",
+                "create a starter AGENTS.md from the project layout",
+            ),
+            (
+                "/pin <path>",
+                "include a repository file in project instructions",
+            ),
+            (
+                "/unpin <path>",
+                "remove a repository file from pinned instructions",
+            ),
+            (
                 "/update",
                 "pull the latest Hilo source and rebuild/replace the binary",
             ),

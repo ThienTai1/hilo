@@ -658,6 +658,44 @@ async fn interactive(app: &App, session: &mut Session) -> Result<()> {
             continue;
         }
 
+        if line == "/init" || line.starts_with("/init ") {
+            if line != "/init" {
+                eprintln!("usage: /init");
+                continue;
+            }
+            match app.init_project_instructions() {
+                Ok(path) => println!("created {}", path.display()),
+                Err(error) => eprintln!("init failed: {error}"),
+            }
+            continue;
+        }
+
+        if line == "/pin" || line.starts_with("/pin ") {
+            let path = line.strip_prefix("/pin").unwrap_or_default().trim();
+            if path.is_empty() {
+                eprintln!("usage: /pin <path>");
+                continue;
+            }
+            match app.pin_project_file(path) {
+                Ok(message) => println!("{message}"),
+                Err(error) => eprintln!("pin failed: {error}"),
+            }
+            continue;
+        }
+
+        if line == "/unpin" || line.starts_with("/unpin ") {
+            let path = line.strip_prefix("/unpin").unwrap_or_default().trim();
+            if path.is_empty() {
+                eprintln!("usage: /unpin <path>");
+                continue;
+            }
+            match app.unpin_project_file(path) {
+                Ok(message) => println!("{message}"),
+                Err(error) => eprintln!("unpin failed: {error}"),
+            }
+            continue;
+        }
+
         if line == "/compact" || line.starts_with("/compact ") {
             let instructions = line
                 .strip_prefix("/compact")
@@ -756,6 +794,9 @@ Commands:
   Chat
     /help                 show this help
     /reload               rescan instruction files and skills
+    /init                 create a starter AGENTS.md
+    /pin <path>           include a repository file in project instructions
+    /unpin <path>         remove a pinned repository file
     /login [provider]     log in to a provider
     /logout [provider]    remove a stored credential
 
