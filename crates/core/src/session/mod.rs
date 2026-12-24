@@ -3,6 +3,6 @@ pub mod store;
 
 pub use model::{
     EntryKind, SESSION_ARCHIVE_VERSION, Session, SessionArchive, SessionEntry, SessionMeta,
-    SessionMetrics,
+    SessionMetrics, SessionSearchHit,
 };
 pub use store::SessionStore;

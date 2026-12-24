@@ -17,6 +17,17 @@ show_reasoning = false         # start with the reasoning view enabled
 show_context_usage = true      # show token/window usage in the header
 auto_scroll = true             # follow new output in the transcript
 
+# Rebindable TUI shortcuts. Values are `modifier+key` (ctrl/alt/shift modifiers,
+# or a function key such as `f2`). Bindings must not collide.
+# [settings.keybindings]
+# search = "ctrl+f"            # search transcript
+# copy_latest = "ctrl+y"       # copy latest reply or focused entry
+# copy_code_block = "ctrl+g"   # copy newest fenced code block
+# toggle_reasoning = "ctrl+t"  # toggle reasoning view
+# refresh = "ctrl+l"           # redraw screen
+# interrupt = "ctrl+c"         # interrupt turn / quit when idle
+# toggle_sidebar = "ctrl+b"    # show or hide sidebar
+
 # Custom theme tokens (used when theme = "custom"). Omitted tokens inherit
 # from `base`; /settings can edit these rows interactively. Colors accept ANSI
 # names (e.g. cyan, dark_gray, light_blue), indexed:0..255, or #RRGGBB.
@@ -90,6 +101,11 @@ max_tokens = 4096
 # For other providers, set it explicitly; the TUI header shows
 # percentage/window, e.g. 0.0%/131k.
 # context_window = 32768
+# Optional USD prices per million tokens for hosted-provider cost estimates in
+# `/status` and turn summaries. Built-in estimates cover common models; local
+# Ollama endpoints are always shown as unpriced. Set either field to override.
+# input_cost_per_million = 2.0
+# output_cost_per_million = 8.0
 # Enable for reasoning models (for example deepseek-r1 or qwen3).
 # Sends Ollama's `think: true` and surfaces the streamed reasoning separately.
 # thinking = true

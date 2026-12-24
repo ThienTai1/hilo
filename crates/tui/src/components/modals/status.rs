@@ -123,6 +123,10 @@ fn status_rows(s: &TuiState) -> Vec<StatusRow> {
         "tokens",
         token_summary(&s.turn_usage).unwrap_or_else(|| "—".into()),
     ));
+    rows.push(pair(
+        "est. cost",
+        s.turn_cost().unwrap_or_else(|| "—".into()),
+    ));
     rows.push(pair("tool calls", s.turn_tool_calls.to_string()));
 
     rows.push(StatusRow::Section("Session totals"));
@@ -141,6 +145,10 @@ fn status_rows(s: &TuiState) -> Vec<StatusRow> {
                 format_tokens(metrics.total_tokens())
             )
         },
+    ));
+    rows.push(pair(
+        "est. cost",
+        s.session_cost().unwrap_or_else(|| "—".into()),
     ));
     rows.push(pair(
         "wall time",
@@ -307,6 +315,44 @@ mod tests {
         assert!(text.contains("6.0s"));
         assert!(text.contains("avg / turn"));
         assert!(text.contains("2.0s"));
+    }
+
+    #[test]
+    fn status_modal_renders_cost_estimates_for_priced_endpoints() {
+        let mut s = state();
+        s.configure(
+            vec![hilo_core::app::EndpointSummary {
+                name: "cloud".into(),
+                provider: "openai".into(),
+                model: "gpt-4o-mini".into(),
+                thinking: false,
+                context_window: Some(128_000),
+                pricing: Some(hilo_core::config::TokenPricing {
+                    input_per_million: 1.0,
+                    output_per_million: 2.0,
+                }),
+            }],
+            s.settings.values.clone(),
+        );
+        s.endpoint = "cloud".into();
+        s.turn_usage = TokenUsage {
+            input_tokens: Some(1_200),
+            output_tokens: Some(80),
+        };
+        let text = rendered(&mut s);
+        assert!(text.contains("est. cost"));
+        assert!(text.contains("~$0.0014"), "{text}");
+        assert!(text.contains("~$0.015"), "{text}");
+        // Local/unpriced endpoints keep the placeholder.
+        s.endpoint = "unpriced".into();
+        let rows = status_rows(&s)
+            .into_iter()
+            .filter_map(|row| match row {
+                StatusRow::Pair(pair) if pair.key == "est. cost" => Some(pair.value),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows, vec!["—", "—"]);
     }
 
     #[test]

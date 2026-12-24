@@ -93,9 +93,51 @@ pub struct EndpointConfig {
     /// Optional model context-window size for the TUI usage display.
     #[serde(default)]
     pub context_window: Option<usize>,
+    /// Optional input price in USD per million tokens. When either price is
+    /// set, it overrides the built-in estimate table for hosted providers.
+    #[serde(default)]
+    pub input_cost_per_million: Option<f64>,
+    /// Optional output price in USD per million tokens.
+    #[serde(default)]
+    pub output_cost_per_million: Option<f64>,
+}
+
+/// Per-token pricing used to estimate spend for hosted providers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TokenPricing {
+    pub input_per_million: f64,
+    pub output_per_million: f64,
+}
+
+impl TokenPricing {
+    pub fn estimate(&self, input_tokens: u64, output_tokens: u64) -> f64 {
+        input_tokens as f64 / 1_000_000.0 * self.input_per_million
+            + output_tokens as f64 / 1_000_000.0 * self.output_per_million
+    }
 }
 
 impl EndpointConfig {
+    /// Resolve pricing for cost estimates. Explicit per-endpoint prices win;
+    /// otherwise a small built-in table covers common hosted models. Local
+    /// Ollama endpoints have no cost estimate.
+    pub fn pricing(&self) -> Option<TokenPricing> {
+        if self.input_cost_per_million.is_some() || self.output_cost_per_million.is_some() {
+            let input = self.input_cost_per_million.unwrap_or(0.0);
+            let output = self.output_cost_per_million.unwrap_or(0.0);
+            if input.is_finite() && output.is_finite() && input >= 0.0 && output >= 0.0 {
+                return Some(TokenPricing {
+                    input_per_million: input,
+                    output_per_million: output,
+                });
+            }
+            return None;
+        }
+        if self.provider == ProviderKind::Ollama {
+            return None;
+        }
+        default_model_pricing(&self.model)
+    }
+
     pub fn timeout(&self) -> Duration {
         Duration::from_secs(self.timeout_secs)
     }
@@ -107,6 +149,40 @@ impl EndpointConfig {
             .and_then(|name| env::var(name).ok())
             .filter(|value| !value.trim().is_empty())
     }
+}
+
+/// Approximate list prices (USD per million tokens) for common hosted models.
+/// Values are estimates only and can always be overridden per endpoint.
+fn default_model_pricing(model: &str) -> Option<TokenPricing> {
+    let lower = model.trim().to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    let table: &[(&str, f64, f64)] = &[
+        ("gpt-4o-mini", 0.15, 0.60),
+        ("gpt-4o", 2.50, 10.0),
+        ("gpt-4.1-mini", 0.40, 1.60),
+        ("gpt-4.1-nano", 0.10, 0.40),
+        ("gpt-4.1", 2.00, 8.00),
+        ("gpt-5-mini", 0.25, 2.00),
+        ("gpt-5", 1.25, 10.0),
+        ("o4-mini", 1.10, 4.40),
+        ("o3-mini", 1.10, 4.40),
+        ("o3", 2.00, 8.00),
+        ("claude-opus", 15.0, 75.0),
+        ("claude-sonnet", 3.0, 15.0),
+        ("claude-haiku", 0.80, 4.0),
+        ("gemini-2.5-pro", 1.25, 10.0),
+        ("gemini-2.5-flash", 0.30, 2.50),
+        ("gemini-2.0-flash", 0.10, 0.40),
+        ("gemini-1.5-pro", 1.25, 5.0),
+        ("gemini-1.5-flash", 0.075, 0.30),
+    ];
+    table
+        .iter()
+        .find(|(needle, _, _)| name.contains(needle))
+        .map(|(_, input, output)| TokenPricing {
+            input_per_million: *input,
+            output_per_million: *output,
+        })
 }
 
 /// How the model reaches the tools.
@@ -602,6 +678,228 @@ impl CustomTheme {
     }
 }
 
+/// A parsed key shortcut stored as a normalized `modifier+key` string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyChord {
+    pub control: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub key: String,
+}
+
+impl KeyChord {
+    /// Parse a shortcut such as `ctrl+f`, `alt+shift+left`, or `f2`. Plain
+    /// typing keys are rejected so a binding cannot steal normal input.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let mut control = false;
+        let mut alt = false;
+        let mut shift = false;
+        let parts: Vec<&str> = raw.split('+').map(str::trim).collect();
+        if parts.iter().any(|part| part.is_empty()) {
+            return None;
+        }
+        let key_raw = *parts.last()?;
+        for modifier in &parts[..parts.len() - 1] {
+            match modifier.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => {
+                    if control {
+                        return None;
+                    }
+                    control = true;
+                }
+                "alt" | "option" | "opt" => {
+                    if alt {
+                        return None;
+                    }
+                    alt = true;
+                }
+                "shift" => {
+                    if shift {
+                        return None;
+                    }
+                    shift = true;
+                }
+                _ => return None,
+            }
+        }
+        let key = key_raw.to_ascii_lowercase();
+        let valid_key = key.chars().count() == 1 && key.chars().all(|c| c.is_ascii_alphanumeric())
+            || matches!(
+                key.as_str(),
+                "enter"
+                    | "esc"
+                    | "tab"
+                    | "space"
+                    | "backspace"
+                    | "delete"
+                    | "up"
+                    | "down"
+                    | "left"
+                    | "right"
+                    | "home"
+                    | "end"
+                    | "pageup"
+                    | "pagedown"
+                    | "f1"
+                    | "f2"
+                    | "f3"
+                    | "f4"
+                    | "f5"
+                    | "f6"
+                    | "f7"
+                    | "f8"
+                    | "f9"
+                    | "f10"
+                    | "f11"
+                    | "f12"
+            );
+        if !valid_key {
+            return None;
+        }
+        let is_function_key =
+            key.starts_with('f') && key.len() > 1 && key[1..].chars().all(|c| c.is_ascii_digit());
+        if !control && !alt && !is_function_key {
+            return None;
+        }
+        Some(Self {
+            control,
+            alt,
+            shift,
+            key,
+        })
+    }
+}
+
+impl std::fmt::Display for KeyChord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.control {
+            write!(f, "ctrl+")?;
+        }
+        if self.alt {
+            write!(f, "alt+")?;
+        }
+        if self.shift {
+            write!(f, "shift+")?;
+        }
+        write!(f, "{}", self.key)
+    }
+}
+
+impl Serialize for KeyChord {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyChord {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "invalid key binding '{raw}' (use modifier+key, e.g. ctrl+f)"
+            ))
+        })
+    }
+}
+
+/// User-configurable TUI key bindings stored under `[settings.keybindings]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyBindingsConfig {
+    #[serde(default = "default_key_search")]
+    pub search: KeyChord,
+    #[serde(default = "default_key_copy_latest")]
+    pub copy_latest: KeyChord,
+    #[serde(default = "default_key_copy_code_block")]
+    pub copy_code_block: KeyChord,
+    #[serde(default = "default_key_toggle_reasoning")]
+    pub toggle_reasoning: KeyChord,
+    #[serde(default = "default_key_refresh")]
+    pub refresh: KeyChord,
+    #[serde(default = "default_key_interrupt")]
+    pub interrupt: KeyChord,
+    #[serde(default = "default_key_toggle_sidebar")]
+    pub toggle_sidebar: KeyChord,
+}
+
+impl Default for KeyBindingsConfig {
+    fn default() -> Self {
+        Self {
+            search: default_key_search(),
+            copy_latest: default_key_copy_latest(),
+            copy_code_block: default_key_copy_code_block(),
+            toggle_reasoning: default_key_toggle_reasoning(),
+            refresh: default_key_refresh(),
+            interrupt: default_key_interrupt(),
+            toggle_sidebar: default_key_toggle_sidebar(),
+        }
+    }
+}
+
+impl KeyBindingsConfig {
+    pub fn entries(&self) -> [(&'static str, &KeyChord); 7] {
+        [
+            ("search", &self.search),
+            ("copy_latest", &self.copy_latest),
+            ("copy_code_block", &self.copy_code_block),
+            ("toggle_reasoning", &self.toggle_reasoning),
+            ("refresh", &self.refresh),
+            ("interrupt", &self.interrupt),
+            ("toggle_sidebar", &self.toggle_sidebar),
+        ]
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        for (index, (name, chord)) in self.entries().iter().enumerate() {
+            for (other_name, other) in self.entries().iter().skip(index + 1) {
+                if chord == other {
+                    return Err(HiloError::Config(format!(
+                        "keybindings '{name}' and '{other_name}' both use '{chord}'"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn default_key_search() -> KeyChord {
+    KeyChord::parse("ctrl+f").expect("valid default key binding")
+}
+
+fn default_key_copy_latest() -> KeyChord {
+    KeyChord::parse("ctrl+y").expect("valid default key binding")
+}
+
+fn default_key_copy_code_block() -> KeyChord {
+    KeyChord::parse("ctrl+g").expect("valid default key binding")
+}
+
+fn default_key_toggle_reasoning() -> KeyChord {
+    KeyChord::parse("ctrl+t").expect("valid default key binding")
+}
+
+fn default_key_refresh() -> KeyChord {
+    KeyChord::parse("ctrl+l").expect("valid default key binding")
+}
+
+fn default_key_interrupt() -> KeyChord {
+    KeyChord::parse("ctrl+c").expect("valid default key binding")
+}
+
+fn default_key_toggle_sidebar() -> KeyChord {
+    KeyChord::parse("ctrl+b").expect("valid default key binding")
+}
+
 /// User-facing presentation preferences stored under `[settings]`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsConfig {
@@ -620,6 +918,9 @@ pub struct SettingsConfig {
     /// Keep the transcript pinned to the newest output as it streams.
     #[serde(default = "default_true")]
     pub auto_scroll: bool,
+    /// Configurable TUI shortcuts.
+    #[serde(default)]
+    pub keybindings: KeyBindingsConfig,
 }
 
 impl Default for SettingsConfig {
@@ -630,6 +931,7 @@ impl Default for SettingsConfig {
             show_reasoning: false,
             show_context_usage: true,
             auto_scroll: true,
+            keybindings: KeyBindingsConfig::default(),
         }
     }
 }
@@ -755,6 +1057,8 @@ impl Config {
                         max_tokens: default_max_tokens(),
                         thinking: ollama_thinking.unwrap_or(false),
                         context_window: None,
+                        input_cost_per_million: None,
+                        output_cost_per_million: None,
                     });
                 }
             }
@@ -783,6 +1087,8 @@ impl Config {
                 max_tokens: default_max_tokens(),
                 thinking: false,
                 context_window: None,
+                input_cost_per_million: None,
+                output_cost_per_million: None,
             });
         }
 
@@ -797,6 +1103,7 @@ impl Config {
 
     pub(crate) fn validate(&self) -> Result<()> {
         self.settings.custom_theme.validate()?;
+        self.settings.keybindings.validate()?;
         hilo_mcp::validate_servers(&self.mcp.servers)
             .map_err(|error| HiloError::Config(error.to_string()))?;
         if self.endpoints.is_empty() {
@@ -830,6 +1137,19 @@ impl Config {
                     "endpoint '{}' has an empty model",
                     endpoint.name
                 )));
+            }
+            for (field, value) in [
+                ("input_cost_per_million", endpoint.input_cost_per_million),
+                ("output_cost_per_million", endpoint.output_cost_per_million),
+            ] {
+                if let Some(price) = value
+                    && (!price.is_finite() || price < 0.0)
+                {
+                    return Err(HiloError::Config(format!(
+                        "endpoint '{}' has an invalid {field} price",
+                        endpoint.name
+                    )));
+                }
             }
         }
 
@@ -887,6 +1207,8 @@ impl Config {
             max_tokens: default_max_tokens(),
             thinking: false,
             context_window: None,
+            input_cost_per_million: None,
+            output_cost_per_million: None,
         });
         self.validate()?;
         Ok(self.endpoints.last().expect("just pushed endpoint"))
@@ -954,6 +1276,7 @@ pub struct EditableSettings {
     pub show_reasoning: bool,
     pub show_context_usage: bool,
     pub auto_scroll: bool,
+    pub keybindings: Box<KeyBindingsConfig>,
     pub max_tool_iterations: usize,
     pub max_turn_secs: u64,
     pub tool_timeout_secs: u64,
@@ -981,6 +1304,7 @@ impl Default for EditableSettings {
             show_reasoning: false,
             show_context_usage: true,
             auto_scroll: true,
+            keybindings: Box::new(KeyBindingsConfig::default()),
             max_tool_iterations: default_max_tool_iterations(),
             max_turn_secs: default_max_turn_secs(),
             tool_timeout_secs: default_tool_timeout_secs(),
@@ -1013,6 +1337,7 @@ impl EditableSettings {
             show_reasoning: config.settings.show_reasoning,
             show_context_usage: config.settings.show_context_usage,
             auto_scroll: config.settings.auto_scroll,
+            keybindings: Box::new(config.settings.keybindings.clone()),
             max_tool_iterations: config.runtime.max_tool_iterations,
             max_turn_secs: config.runtime.max_turn_secs,
             tool_timeout_secs: config.runtime.tool_timeout_secs,
@@ -1078,6 +1403,8 @@ impl EditableSettings {
         config.settings.show_reasoning = self.show_reasoning;
         config.settings.show_context_usage = self.show_context_usage;
         config.settings.auto_scroll = self.auto_scroll;
+        self.keybindings.validate()?;
+        config.settings.keybindings = (*self.keybindings).clone();
 
         config.permissions.allow_repo_reads = self.allow_repo_reads;
         config.permissions.allow_repo_writes = self.allow_repo_writes;
@@ -1630,6 +1957,115 @@ model = "qwen2.5"
         let error = config.validate().unwrap_err().to_string();
         assert!(error.contains("custom_theme.base"), "{error}");
     }
+    #[test]
+    fn endpoint_pricing_uses_explicit_rates_or_hosted_model_fallbacks() {
+        let raw = r#"
+default_endpoint = "cloud"
+
+[[endpoints]]
+name = "cloud"
+provider = "openai"
+model = "gpt-4o-mini"
+
+[[endpoints]]
+name = "custom"
+provider = "openai"
+model = "my-hosted-model"
+input_cost_per_million = 1.5
+output_cost_per_million = 6.0
+
+[[endpoints]]
+name = "local"
+provider = "ollama"
+model = "qwen2.5"
+"#;
+        let mut config: Config = toml::from_str(raw).unwrap();
+        config.ensure_defaults();
+        config.validate().unwrap();
+        let fallback = config.endpoints[0].pricing().unwrap();
+        assert_eq!(fallback.input_per_million, 0.15);
+        assert_eq!(fallback.output_per_million, 0.60);
+        assert!((fallback.estimate(1_000_000, 1_000_000) - 0.75).abs() < 1e-9);
+
+        let custom = config.endpoints[1].pricing().unwrap();
+        assert_eq!(custom.input_per_million, 1.5);
+        assert_eq!(custom.output_per_million, 6.0);
+        assert!((custom.estimate(2_000_000, 500_000) - 6.0).abs() < 1e-9);
+
+        assert_eq!(config.endpoints[2].pricing(), None);
+
+        config.endpoints[1].input_cost_per_million = Some(-1.0);
+        let error = config.validate().unwrap_err().to_string();
+        assert!(error.contains("input_cost_per_million"), "{error}");
+    }
+
+    #[test]
+    fn keybindings_parse_roundtrip_and_reject_duplicates() {
+        assert_eq!(
+            KeyChord::parse("Ctrl+Shift+F").unwrap().to_string(),
+            "ctrl+shift+f"
+        );
+        assert_eq!(KeyChord::parse("F2").unwrap().to_string(), "f2");
+        for invalid in ["f", "ctrl+", "ctrl+ctrl+f", "meta+f", "ctrl+?"] {
+            assert_eq!(KeyChord::parse(invalid), None, "{invalid}");
+        }
+
+        let raw = r#"
+[settings.keybindings]
+search = "alt+s"
+copy_code_block = "alt+g"
+"#;
+        let config: Config = toml::from_str(raw).unwrap();
+        assert_eq!(config.settings.keybindings.search.to_string(), "alt+s");
+        assert_eq!(
+            config.settings.keybindings.copy_code_block.to_string(),
+            "alt+g"
+        );
+        assert_eq!(
+            config.settings.keybindings.copy_latest.to_string(),
+            "ctrl+y"
+        );
+        config.settings.keybindings.validate().unwrap();
+
+        let duplicate: Config = toml::from_str(
+            r#"
+[settings.keybindings]
+search = "ctrl+l"
+refresh = "ctrl+l"
+"#,
+        )
+        .unwrap();
+        let error = duplicate.settings.keybindings.validate().unwrap_err();
+        assert!(error.to_string().contains("both use 'ctrl+l'"));
+    }
+
+    #[test]
+    fn editable_keybindings_roundtrip_and_validate_on_apply() {
+        let raw = r#"
+[[endpoints]]
+name = "local"
+provider = "ollama"
+model = "qwen2.5"
+"#;
+        let mut config: Config = toml::from_str(raw).unwrap();
+        config.ensure_defaults();
+        let mut editable = EditableSettings::from_config(&config, "local");
+        editable.keybindings.search = KeyChord::parse("alt+s").unwrap();
+        editable.keybindings.copy_code_block = KeyChord::parse("alt+g").unwrap();
+        editable.apply(&mut config, "local").unwrap();
+
+        let encoded = toml::to_string_pretty(&config).unwrap();
+        let decoded: Config = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.settings.keybindings.search.to_string(), "alt+s");
+        assert_eq!(
+            decoded.settings.keybindings.copy_code_block.to_string(),
+            "alt+g"
+        );
+
+        editable.keybindings.copy_code_block = editable.keybindings.search.clone();
+        assert!(editable.apply(&mut config, "local").is_err());
+    }
+
     #[test]
     fn permission_rules_roundtrip_through_toml() {
         let raw = r#"

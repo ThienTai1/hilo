@@ -30,6 +30,11 @@ show_reasoning = false
 show_context_usage = true
 auto_scroll = true
 
+[settings.keybindings]
+search = "ctrl+f"             # also: copy_latest, copy_code_block,
+toggle_reasoning = "ctrl+t"   # refresh, interrupt, toggle_sidebar
+copy_code_block = "ctrl+g"
+
 [settings.custom_theme]
 base = "light"                # preset inherited by omitted tokens
 accent = "#ff8700"
@@ -71,6 +76,10 @@ base_url = "http://localhost:11434"
 model = "qwen2.5"
 timeout_secs = 60
 max_tokens = 4096
+# Hosted-provider cost estimates use built-in rates for common models; set
+# these USD-per-million-token fields to override them.
+# input_cost_per_million = 2.0
+# output_cost_per_million = 8.0
 # thinking = true   # enable for reasoning models
 
 [[endpoints]]
@@ -152,11 +161,14 @@ at `http://127.0.0.1:8000/v1` by default.
 ## Editing from the TUI
 
 The TUI's `/settings` screen edits display preferences (`theme`,
-`show_reasoning`, `show_context_usage`, `auto_scroll`), the custom theme base
-and every color token, `runtime.tool_mode`
-(`direct` or `code`), runtime limits (both turn/tool and code-mode budgets),
-permission flags, and the active endpoint's `base_url` (shown as `server URL /
-IP (endpoint)`) and `thinking` flag. To point Ollama at another device, select
+`show_reasoning`, `show_context_usage`, `auto_scroll`), rebindable shortcuts
+under `[settings.keybindings]`, the custom theme base and every color token,
+`runtime.tool_mode` (`direct` or `code`), runtime limits (both turn/tool and
+code-mode budgets), permission flags, and the active endpoint's `base_url`
+(shown as `server URL / IP (endpoint)`) and `thinking` flag. Keybindings use
+`modifier+key` chords (`ctrl+f`, `alt+shift+left`, or `f2`); duplicate bindings
+are rejected before saving and defaults are listed in
+[`config.example.toml`](../../config.example.toml). To point Ollama at another device, select
 that row, press Enter, type an address such as `192.168.1.50`,
 `gpu-box.local:11434`, or `http://192.168.1.50:11434`, press Enter to finish
 the field, then `s` to save. Bare Ollama values are normalized to

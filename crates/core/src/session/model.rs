@@ -186,6 +186,16 @@ pub struct SessionArchive {
 
 pub const SESSION_ARCHIVE_VERSION: u32 = 1;
 
+/// One saved session matched by a full-text search across entry logs.
+#[derive(Debug, Clone)]
+pub struct SessionSearchHit {
+    pub meta: SessionMeta,
+    /// Whitespace-normalized excerpt around the first match.
+    pub snippet: String,
+    /// Total case-insensitive occurrences found in the session.
+    pub matches: usize,
+}
+
 /// A session is metadata plus an ordered list of entries.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {

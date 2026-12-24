@@ -37,6 +37,7 @@ pub enum TuiCommand {
     Logout(Option<String>),
     NewSession,
     OpenSessions,
+    SearchSessions(String),
     ResumeSession(String),
     RenameSession(String),
     RenameSavedSession {
@@ -101,7 +102,7 @@ pub enum SlashCommand {
     Login(Option<String>),
     Logout(Option<String>),
     New,
-    Sessions,
+    Sessions(Option<String>),
     Resume(Option<String>),
     Rename(Option<String>),
     Export(Option<String>),
@@ -149,7 +150,7 @@ impl SlashCommand {
             "login" => Self::Login(argument),
             "logout" => Self::Logout(argument),
             "new" if argument.is_none() => Self::New,
-            "sessions" if argument.is_none() => Self::Sessions,
+            "sessions" => Self::Sessions(argument),
             "resume" => Self::Resume(argument),
             "rename" => Self::Rename(argument),
             "export" => Self::Export(argument),
@@ -208,6 +209,7 @@ impl Action {
             Action::Logout(provider) => Some(TuiCommand::Logout(provider)),
             Action::NewSession => Some(TuiCommand::NewSession),
             Action::OpenSessions => Some(TuiCommand::OpenSessions),
+            Action::SearchSessions(query) => Some(TuiCommand::SearchSessions(query)),
             Action::ResumeSession(id) => Some(TuiCommand::ResumeSession(id)),
             Action::RenameSession(title) => Some(TuiCommand::RenameSession(title)),
             Action::RenameSavedSession { id, title } => {

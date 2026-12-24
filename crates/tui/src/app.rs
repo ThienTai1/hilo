@@ -1009,6 +1009,24 @@ async fn run_loop(
                                 }
                             }
                         }
+                        Some(TuiCommand::SearchSessions(query)) => {
+                            match app.search_sessions(&query) {
+                                Ok(hits) if hits.is_empty() => {
+                                    state.session_picker_open = false;
+                                    state.status =
+                                        format!("no saved sessions match \"{}\"", query.trim());
+                                }
+                                Ok(hits) => {
+                                    let count = hits.len();
+                                    state.open_session_search(hits, &query);
+                                    state.status =
+                                        format!("{count} saved session match(es) · Enter resume");
+                                }
+                                Err(error) => {
+                                    state.status = format!("could not search sessions: {error}");
+                                }
+                            }
+                        }
                         Some(TuiCommand::ResumeSession(id)) => {
                             if task.is_some() {
                                 state.status = "wait for the current turn to finish".to_string();

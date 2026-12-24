@@ -592,6 +592,8 @@ mod tests {
             max_tokens: 256,
             thinking: false,
             context_window: None,
+            input_cost_per_million: None,
+            output_cost_per_million: None,
         }
     }
 

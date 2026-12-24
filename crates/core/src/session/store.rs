@@ -9,7 +9,7 @@ use chrono::Utc;
 
 use crate::error::{HiloError, Result};
 
-use super::model::{EntryKind, Session, SessionEntry, SessionMeta};
+use super::model::{EntryKind, Session, SessionEntry, SessionMeta, SessionSearchHit};
 
 /// Persists sessions as a `<id>.json` metadata file plus an append-only
 /// `<id>.jsonl` entry log. Keeping them separate keeps the log append-only
@@ -92,6 +92,55 @@ impl SessionStore {
             .into_iter()
             .filter(|meta| meta.project_dir == project_dir)
             .collect())
+    }
+
+    /// Case-insensitive full-text search across the entry logs of this
+    /// project's saved sessions. Returns matches newest-first with an excerpt
+    /// around the first hit. Empty queries return no results.
+    pub fn search_for_project(
+        &self,
+        project_dir: &Path,
+        query: &str,
+    ) -> Result<Vec<SessionSearchHit>> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        let needle_chars: Vec<char> = needle.chars().collect();
+        let mut hits = Vec::new();
+        for meta in self.for_project(project_dir)? {
+            let session = match self.load(&meta.id) {
+                Ok(session) => session,
+                Err(error) => {
+                    tracing::warn!(id = %meta.id, %error, "skipping unreadable session during search");
+                    continue;
+                }
+            };
+            let mut matches = 0usize;
+            let mut snippet = None;
+            for entry in &session.entries {
+                let text = entry_search_text(entry);
+                if text.is_empty() {
+                    continue;
+                }
+                if let Some((count, start)) = count_query(&text, &needle_chars)
+                    && count > 0
+                {
+                    matches += count;
+                    if snippet.is_none() {
+                        snippet = Some(excerpt_around(&text, start, needle_chars.len()));
+                    }
+                }
+            }
+            if matches > 0 {
+                hits.push(SessionSearchHit {
+                    meta,
+                    snippet: snippet.unwrap_or_default(),
+                    matches,
+                });
+            }
+        }
+        Ok(hits)
     }
 
     pub fn latest_for_project(&self, project_dir: &Path) -> Result<Option<Session>> {
@@ -296,6 +345,74 @@ fn safe_fork_end(entries: &[SessionEntry], end: usize) -> usize {
         }
         end += 1;
     }
+}
+
+fn entry_search_text(entry: &SessionEntry) -> String {
+    match &entry.kind {
+        EntryKind::User { content }
+        | EntryKind::Assistant { content, .. }
+        | EntryKind::Reasoning { content }
+        | EntryKind::Note { content } => content.clone(),
+        EntryKind::ToolResult {
+            tool_name, content, ..
+        } => format!("{tool_name}\n{content}"),
+    }
+}
+
+/// Count non-overlapping case-insensitive matches and return the char index
+/// of the first match in the original text. `needle` is already lowercase.
+fn count_query(text: &str, needle: &[char]) -> Option<(usize, usize)> {
+    if needle.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let lower: Vec<Vec<char>> = chars
+        .iter()
+        .map(|c| c.to_lowercase().collect::<Vec<char>>())
+        .collect();
+    let mut count = 0usize;
+    let mut first = None;
+    let mut index = 0usize;
+    while index < chars.len() {
+        if let Some(end) = match_at(&lower, index, needle) {
+            if first.is_none() {
+                first = Some(index);
+            }
+            count += 1;
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    first.map(|start| (count, start))
+}
+
+fn match_at(lower: &[Vec<char>], start: usize, needle: &[char]) -> Option<usize> {
+    let mut index = start;
+    for expected in needle {
+        let piece = lower.get(index)?;
+        if piece.len() != 1 || piece[0] != *expected {
+            return None;
+        }
+        index += 1;
+    }
+    Some(index)
+}
+
+fn excerpt_around(text: &str, start_char: usize, needle_len: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let context = 32usize;
+    let from = start_char.saturating_sub(context);
+    let to = (start_char + needle_len + context * 2).min(chars.len());
+    let mut excerpt: String = chars[from..to].iter().collect();
+    excerpt = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if from > 0 {
+        excerpt.insert(0, '…');
+    }
+    if to < chars.len() {
+        excerpt.push('…');
+    }
+    excerpt
 }
 
 #[cfg(test)]

@@ -89,6 +89,11 @@ pub(crate) fn session_picker(f: &mut Frame, area: Rect, s: &TuiState) {
             matches.len(),
             s.sessions.len()
         ),
+        None if s.session_search_query.is_some() => format!(
+            " Sessions  {} hit(s) for \"{}\"  ·  Enter restore · / filter · Esc close ",
+            matches.len(),
+            truncate(s.session_search_query.as_deref().unwrap_or_default(), 22)
+        ),
         None => format!(
             " Sessions  {}/{}  ·  Enter restore · / filter · r rename · d delete ",
             matches.len(),
@@ -159,7 +164,14 @@ pub(crate) fn session_picker(f: &mut Frame, area: Rect, s: &TuiState) {
                 _ => "(untitled)".into(),
             };
             let marker = if active { "●" } else { " " };
-            let detail = if meta.metrics.is_empty() {
+            let detail = if let Some(snippet) = s.session_search_snippets.get(&meta.id) {
+                format!(
+                    "  {short}  {}/{}  ·  {}",
+                    meta.endpoint,
+                    meta.model,
+                    truncate(snippet, 52)
+                )
+            } else if meta.metrics.is_empty() {
                 format!(
                     "  {short}  {}/{}  ·  {}  ·  new",
                     meta.endpoint,
@@ -261,6 +273,24 @@ mod tests {
         assert!(text.contains("Refactor parser"));
         assert!(!text.contains("Fix login bug"));
         assert!(text.contains("typing filter"));
+    }
+
+    #[test]
+    fn picker_shows_full_text_search_header_and_snippets() {
+        let mut meta = SessionMeta::new(PathBuf::from("/repo"), "local", "qwen2.5");
+        meta.id = "cccc3333full".into();
+        meta.title = Some("Debug login".into());
+        let hit = hilo_core::session::SessionSearchHit {
+            meta,
+            snippet: "…please fix the login bug now…".into(),
+            matches: 2,
+        };
+        let mut s = state_with(Vec::new());
+        s.open_session_search(vec![hit], "login");
+        let text = rendered(&s);
+        assert!(text.contains("1 hit(s) for \"login\""));
+        assert!(text.contains("Debug login"));
+        assert!(text.contains("please fix the login bug"));
     }
 
     #[test]

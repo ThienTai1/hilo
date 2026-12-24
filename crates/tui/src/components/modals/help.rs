@@ -54,7 +54,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "/compact [instructions]",
                 "summarize active context into a note",
             ),
-            ("/copy [entry-number]", "copy the latest reply or an entry"),
+            (
+                "/copy [entry | code [n]]",
+                "copy the latest reply, code block, or a transcript entry",
+            ),
             (
                 "/diff [entry-number]",
                 "open a tool diff in a scrollable view",
@@ -107,6 +110,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("/new", "start a new session"),
             ("/sessions", "pick a saved session to restore"),
+            (
+                "/sessions <query>",
+                "full-text search saved sessions by message content",
+            ),
             ("/resume [id]", "restore by id/prefix, or open the picker"),
             ("/rename [title]", "edit the session title in a dialog"),
             ("/export [path]", "export the current session as JSON"),
@@ -151,6 +158,8 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             ("Ctrl+C", "interrupt a turn; quit when idle"),
             ("Ctrl+F", "search the transcript (n/N cycle, Esc clears)"),
+            ("Ctrl+G", "copy the newest fenced code block (rebindable)"),
+            ("Ctrl+T", "toggle the reasoning view (rebindable)"),
             (
                 "@file",
                 "type @ to complete project files; Tab/Enter accepts",
@@ -160,7 +169,14 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "complete the highlighted slash command or @file mention",
             ),
             ("Ctrl+L", "refresh the screen"),
-            ("Ctrl+Y", "copy latest reply or focused entry"),
+            (
+                "Ctrl+Y / Ctrl+Shift+C",
+                "copy latest reply or focused entry",
+            ),
+            (
+                "Keybindings",
+                "/settings → Keybindings or [settings.keybindings]",
+            ),
             (
                 "Drag transcript",
                 "select one or more messages; Ctrl+Y copies them",

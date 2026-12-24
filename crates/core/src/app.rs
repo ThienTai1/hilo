@@ -29,13 +29,14 @@ struct AppState {
 }
 
 /// Presentation-neutral view of a configured endpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EndpointSummary {
     pub name: String,
     pub provider: String,
     pub model: String,
     pub thinking: bool,
     pub context_window: Option<usize>,
+    pub pricing: Option<crate::config::TokenPricing>,
 }
 
 impl EndpointSummary {
@@ -46,6 +47,7 @@ impl EndpointSummary {
             model: endpoint.model.clone(),
             thinking: endpoint.thinking,
             context_window: endpoint.context_window,
+            pricing: endpoint.pricing(),
         }
     }
 }
@@ -200,6 +202,11 @@ impl App {
 
     pub fn sessions(&self) -> Result<Vec<SessionMeta>> {
         self.store.for_project(&self.project_dir)
+    }
+
+    /// Full-text search across this project's saved session entry logs.
+    pub fn search_sessions(&self, query: &str) -> Result<Vec<crate::session::SessionSearchHit>> {
+        self.store.search_for_project(&self.project_dir, query)
     }
 
     /// Restore a session by full id or an unambiguous id prefix.

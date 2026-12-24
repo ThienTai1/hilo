@@ -403,6 +403,10 @@ reported to the model.
 | `Esc` twice | Cancel the running tool, or interrupt a streaming response/turn |
 | `Ctrl+C` | Interrupt the running turn; quit when idle |
 | `Ctrl+F` | Search the transcript (`n`/`N` cycle matches, `Esc` clears) |
+| `Ctrl+Y` / `Ctrl+Shift+C` | Copy the latest reply, selected text, or focused tool card |
+| `Ctrl+G` | Copy the newest fenced code block from the transcript |
+| `Ctrl+T` | Toggle the reasoning view |
+| `Ctrl+B` | Show or hide the sidebar |
 | `Ctrl+L` | Refresh the screen |
 | `y` / `Enter` | Allow an approval |
 | `a` | Always allow this tool and risk for the session |
@@ -413,12 +417,17 @@ reported to the model.
 | `Enter` on "Other" | Type a custom answer or follow-up |
 
 The TUI renders streamed Markdown, separate reasoning, tool activity, approval
-prompts, and structured question modals. Built-in `dark`, `light`, and
+prompts, and structured question modals. Fenced code blocks receive lightweight
+syntax highlighting for common languages, and pipe tables render as aligned
+box-drawing tables with inline styling. Built-in `dark`, `light`, and
 `high_contrast` themes are selectable in `/settings`; `custom` inherits a base
 preset and lets you override any foreground or surface token with ANSI names,
 `indexed:N`, or `#RRGGBB` from `[settings.custom_theme]` or the settings modal. `edit` and `write` approval requests
-include a unified diff preview, and their tool cards expand automatically when
-the call finishes. `Esc` dismisses a question with no answers (returned to the
+include a line-numbered unified diff preview with colored additions/removals,
+and their tool cards expand automatically when the call finishes. The shortcuts
+in the table default to the listed keys and can be rebound under
+`[settings.keybindings]` or `/settings` → Keybindings (duplicate chords are
+rejected on save). `Esc` dismisses a question with no answers (returned to the
 model as an error result). Press `Esc` twice while a turn is running: the first
 press arms the footer prompt, and the second cancels the running tool (the
 model receives a cancelled tool result and continues) or interrupts a streaming
@@ -463,6 +472,7 @@ and `/reload`.
 | `/settings` | Edit runtime, permissions, display, theme colors, and the active endpoint's server URL / IP |
 | `/new` | Start a new session |
 | `/sessions` | Open the saved-session picker (filter, rename, delete, restore) |
+| `/sessions <query>` | Full-text search saved-session entries, with matching snippets |
 | `/resume [id]` | Restore by id/prefix, or open the picker |
 | `/rename [title]` | Edit the title in a dialog, or set it directly |
 | `/export [path]` | Export the session as a JSON archive |
@@ -476,6 +486,7 @@ and `/reload`.
 | `/permissions` | Edit policy toggles, session grants, and persistent permission rules |
 | `/status` | Show live status, context usage, and cumulative session metrics (`/metrics` alias) |
 | `/find [text]` | Search the transcript; `n`/`N` cycle matches, `Esc` clears |
+| `/copy [entry \| code [n]]` | Copy latest reply, a transcript entry, or the newest/nth fenced code block |
 | `/clear` | Clear the visible transcript (history on disk is kept) |
 | `/reasoning` | Toggle the reasoning view |
 | `/quit` | Exit Hilo |
@@ -522,9 +533,12 @@ array concurrently and return labeled results from each child.
 
 `/status` (alias `/metrics`) opens a scrollable status and metrics overlay.
 It shows the active endpoint/model, session state, context usage and remaining
-window, auto-compaction threshold, current-turn elapsed time/tokens/tool calls,
-and cumulative session totals (turns, tool calls, input/output tokens, wall
-time, and average turn time). The sidebar also summarizes session metrics, and
+window, auto-compaction threshold, current-turn elapsed time/tokens/estimated
+cost/tool calls, and cumulative session totals (turns, tool calls, input/output
+tokens, estimated cost, wall time, and average turn time). Hosted endpoints with
+known or configured pricing show approximate USD estimates (`input_cost_per_million`
+and `output_cost_per_million` override built-in model rates; local Ollama
+endpoints stay unpriced). The sidebar also summarizes session metrics, and
 while a turn is running the footer shows live elapsed time and token usage
 (`↑` input / `↓` output). Cumulative metrics are persisted in session metadata
 and restored on resume; they are never added to the model context.
@@ -608,6 +622,10 @@ filter by title, id, endpoint, or model (Enter/Esc returns to navigation,
 Ctrl+U clears), `r` to rename the selected session in place, `d` to delete it
 after confirmation, and Enter to restore it. Rows show the session title, id,
 endpoint/model, last-updated age, and completed-turn/token totals.
+`/sessions <query>` searches the full text of this project's saved session logs
+(case-insensitive across user, assistant, reasoning, note, and tool-result
+entries); matching sessions appear in the same picker with match snippets and a
+hit count in the title.
 
 The same picker is keyboard accessible with `/find`-style navigation:
 Home/End jump to the first or last match and PageUp/PageDown move eight rows.

@@ -315,3 +315,67 @@ fn rename_session_by_id_updates_metadata_without_resuming() {
     let missing = app.rename_session_by_id("nope", Some("x"));
     assert!(missing.is_err());
 }
+
+#[test]
+fn searches_saved_session_contents_with_snippets_and_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().canonicalize().unwrap();
+    let config = write_config(dir.path());
+    let app = App::bootstrap(Some(project.clone()), Some(config), None).unwrap();
+
+    let mut matching = app.new_session().unwrap();
+    app.store
+        .append(
+            &mut matching,
+            EntryKind::User {
+                content: "please FIX the login bug".into(),
+            },
+        )
+        .unwrap();
+    app.store
+        .append(
+            &mut matching,
+            EntryKind::Assistant {
+                content: "I will fix it and add a test for the fix.".into(),
+                tool_calls: Vec::new(),
+            },
+        )
+        .unwrap();
+
+    let mut other = app.new_session().unwrap();
+    app.store
+        .append(
+            &mut other,
+            EntryKind::User {
+                content: "unrelated work".into(),
+            },
+        )
+        .unwrap();
+
+    let mut elsewhere = app
+        .store
+        .create(
+            std::path::PathBuf::from("/other-project"),
+            "local",
+            "qwen2.5",
+        )
+        .unwrap();
+    app.store
+        .append(
+            &mut elsewhere,
+            EntryKind::User {
+                content: "fix in another project".into(),
+            },
+        )
+        .unwrap();
+
+    let hits = app.search_sessions("fIx").unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].meta.id, matching.meta.id);
+    assert_eq!(hits[0].matches, 3);
+    assert!(hits[0].snippet.to_lowercase().contains("fix"));
+    assert!(hits[0].snippet.chars().count() <= 80);
+
+    assert!(app.search_sessions("   ").unwrap().is_empty());
+    assert!(app.search_sessions("no-such-text").unwrap().is_empty());
+}

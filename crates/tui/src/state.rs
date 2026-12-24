@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -9,12 +10,14 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hilo_core::{
     agent::{CompactionOutcome, ToolScope, TurnOutcome},
     auth::{AuthEvent, AuthPrompt, LoginOutcome, PROVIDERS},
-    config::{EditableSettings, Theme, ThemeColorKey, parse_theme_color},
+    config::{
+        EditableSettings, KeyBindingsConfig, KeyChord, Theme, ThemeColorKey, parse_theme_color,
+    },
     error::HiloError,
     interaction::{QuestionAnswer, QuestionRequest, QuestionResponse, UserQuestion},
     permission::ApprovalDecision,
     provider::TokenUsage,
-    session::{EntryKind, Session, SessionMeta, SessionMetrics},
+    session::{EntryKind, Session, SessionMeta, SessionMetrics, SessionSearchHit},
     subagent::SubagentTaskSummary,
     tools::Risk,
 };
@@ -394,6 +397,7 @@ pub enum Action {
     Logout(Option<String>),
     NewSession,
     OpenSessions,
+    SearchSessions(String),
     ResumeSession(String),
     RenameSession(String),
     RenameSavedSession {
@@ -472,6 +476,55 @@ pub struct SettingRow {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BindingId {
+    Search,
+    CopyLatest,
+    CopyCodeBlock,
+    ToggleReasoning,
+    Refresh,
+    Interrupt,
+    ToggleSidebar,
+}
+
+impl BindingId {
+    fn chord(self, bindings: &KeyBindingsConfig) -> &KeyChord {
+        match self {
+            BindingId::Search => &bindings.search,
+            BindingId::CopyLatest => &bindings.copy_latest,
+            BindingId::CopyCodeBlock => &bindings.copy_code_block,
+            BindingId::ToggleReasoning => &bindings.toggle_reasoning,
+            BindingId::Refresh => &bindings.refresh,
+            BindingId::Interrupt => &bindings.interrupt,
+            BindingId::ToggleSidebar => &bindings.toggle_sidebar,
+        }
+    }
+
+    fn set(self, bindings: &mut KeyBindingsConfig, chord: KeyChord) {
+        match self {
+            BindingId::Search => bindings.search = chord,
+            BindingId::CopyLatest => bindings.copy_latest = chord,
+            BindingId::CopyCodeBlock => bindings.copy_code_block = chord,
+            BindingId::ToggleReasoning => bindings.toggle_reasoning = chord,
+            BindingId::Refresh => bindings.refresh = chord,
+            BindingId::Interrupt => bindings.interrupt = chord,
+            BindingId::ToggleSidebar => bindings.toggle_sidebar = chord,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            BindingId::Search => "key: search transcript",
+            BindingId::CopyLatest => "key: copy latest reply",
+            BindingId::CopyCodeBlock => "key: copy latest code block",
+            BindingId::ToggleReasoning => "key: toggle reasoning view",
+            BindingId::Refresh => "key: refresh screen",
+            BindingId::Interrupt => "key: interrupt / quit",
+            BindingId::ToggleSidebar => "key: toggle sidebar",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
     BaseUrl,
     Thinking,
@@ -482,6 +535,7 @@ enum Field {
     ShowReasoning,
     ShowContextUsage,
     AutoScroll,
+    Keybinding(BindingId),
     AllowRepoReads,
     AllowRepoWrites,
     AutoApproveShell,
@@ -498,7 +552,7 @@ enum Field {
 }
 
 impl Field {
-    const ALL: [Field; 42] = [
+    const ALL: [Field; 49] = [
         Field::BaseUrl,
         Field::Thinking,
         Field::ToolMode,
@@ -528,6 +582,13 @@ impl Field {
         Field::ShowReasoning,
         Field::ShowContextUsage,
         Field::AutoScroll,
+        Field::Keybinding(BindingId::Search),
+        Field::Keybinding(BindingId::CopyLatest),
+        Field::Keybinding(BindingId::CopyCodeBlock),
+        Field::Keybinding(BindingId::ToggleReasoning),
+        Field::Keybinding(BindingId::Refresh),
+        Field::Keybinding(BindingId::Interrupt),
+        Field::Keybinding(BindingId::ToggleSidebar),
         Field::AllowRepoReads,
         Field::AllowRepoWrites,
         Field::AutoApproveShell,
@@ -550,6 +611,7 @@ impl Field {
             Field::Theme | Field::ShowReasoning | Field::ShowContextUsage | Field::AutoScroll => {
                 "Display"
             }
+            Field::Keybinding(_) => "Keybindings",
             Field::ThemeBase | Field::ThemeColor(_) => "Custom theme",
             Field::AllowRepoReads
             | Field::AllowRepoWrites
@@ -569,7 +631,7 @@ impl Field {
 
     fn kind(self) -> SettingKind {
         match self {
-            Field::BaseUrl | Field::ThemeColor(_) => SettingKind::Text,
+            Field::BaseUrl | Field::ThemeColor(_) | Field::Keybinding(_) => SettingKind::Text,
             Field::Thinking
             | Field::ShowReasoning
             | Field::ShowContextUsage
@@ -594,6 +656,7 @@ impl Field {
             Field::ShowReasoning => "show reasoning by default",
             Field::ShowContextUsage => "show context usage",
             Field::AutoScroll => "auto-scroll transcript",
+            Field::Keybinding(id) => id.label(),
             Field::AllowRepoReads => "allow repository reads",
             Field::AllowRepoWrites => "allow repository writes",
             Field::AutoApproveShell => "auto-approve shell commands",
@@ -624,6 +687,7 @@ impl Field {
             Field::ShowReasoning => toggle(values.show_reasoning),
             Field::ShowContextUsage => toggle(values.show_context_usage),
             Field::AutoScroll => toggle(values.auto_scroll),
+            Field::Keybinding(id) => id.chord(&values.keybindings).to_string(),
             Field::AllowRepoReads => toggle(values.allow_repo_reads),
             Field::AllowRepoWrites => toggle(values.allow_repo_writes),
             Field::AutoApproveShell => toggle(values.auto_approve_shell),
@@ -784,6 +848,7 @@ impl SettingsState {
                         .get(key)
                         .unwrap_or_default()
                         .to_string(),
+                    Field::Keybinding(id) => id.chord(&self.values.keybindings).to_string(),
                     _ => String::new(),
                 };
                 self.editing = Some(initial);
@@ -820,6 +885,23 @@ impl SettingsState {
                             Some("invalid color (use a name, indexed:N, or #RRGGBB)".into());
                         return false;
                     }
+                    self.editing = None;
+                    self.status = None;
+                    return true;
+                }
+                if let Field::Keybinding(id) = field {
+                    let Some(chord) = KeyChord::parse(raw) else {
+                        self.status =
+                            Some("invalid key binding (use modifier+key, e.g. ctrl+f)".into());
+                        return false;
+                    };
+                    let mut updated = (*self.values.keybindings).clone();
+                    id.set(&mut updated, chord);
+                    if let Err(error) = updated.validate() {
+                        self.status = Some(error.to_string());
+                        return false;
+                    }
+                    *self.values.keybindings = updated;
                     self.editing = None;
                     self.status = None;
                     return true;
@@ -1008,6 +1090,10 @@ pub struct TuiState {
     pub session_id: String,
     pub session_title: Option<String>,
     pub sessions: Vec<SessionMeta>,
+    /// Full-text search excerpts for the saved-session picker, keyed by id.
+    pub session_search_snippets: HashMap<String, String>,
+    /// Active saved-session full-text query when opened from `/sessions <q>`.
+    pub session_search_query: Option<String>,
     pub session_picker_open: bool,
     pub session_picker_selected: usize,
     /// Case-insensitive filter applied to the saved-session picker.
@@ -1163,7 +1249,79 @@ pub(crate) fn format_duration(duration: Duration) -> String {
     }
 }
 
+/// Extract fenced code block bodies from Markdown text, in order. An unclosed
+/// fence (for example during streaming) still yields the collected lines.
+pub(crate) fn extract_fenced_code_blocks(text: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    let mut in_code = false;
+    for line in text.split('\n') {
+        if line.trim_start().starts_with("```") {
+            if in_code {
+                blocks.push(current.join("\n"));
+                current.clear();
+                in_code = false;
+            } else {
+                in_code = true;
+            }
+            continue;
+        }
+        if in_code {
+            current.push(line);
+        }
+    }
+    if in_code && !current.is_empty() {
+        blocks.push(current.join("\n"));
+    }
+    blocks
+}
+
+fn format_estimated_cost(cost: f64) -> String {
+    if !cost.is_finite() || cost <= 0.0 {
+        "~$0.00".into()
+    } else if cost < 0.0001 {
+        format!("~${cost:.6}")
+    } else if cost < 0.01 {
+        format!("~${cost:.4}")
+    } else if cost < 1.0 {
+        format!("~${cost:.3}")
+    } else {
+        format!("~${cost:.2}")
+    }
+}
+
 impl TuiState {
+    /// Pricing for the active endpoint, when it is a hosted model with known
+    /// or configured rates.
+    pub fn pricing(&self) -> Option<hilo_core::config::TokenPricing> {
+        self.endpoints
+            .iter()
+            .find(|endpoint| endpoint.name == self.endpoint)
+            .and_then(|endpoint| endpoint.pricing)
+    }
+
+    /// Estimated cost for an input/output token pair on the active endpoint.
+    pub fn format_usage_cost(&self, input: u64, output: u64) -> Option<String> {
+        let pricing = self.pricing()?;
+        if input == 0 && output == 0 {
+            return None;
+        }
+        Some(format_estimated_cost(pricing.estimate(input, output)))
+    }
+
+    /// Estimated cost of the current/last turn.
+    pub fn turn_cost(&self) -> Option<String> {
+        let input = self.turn_usage.input_tokens.unwrap_or(0);
+        let output = self.turn_usage.output_tokens.unwrap_or(0);
+        self.format_usage_cost(input, output)
+    }
+
+    /// Estimated cost across completed turns in this session.
+    pub fn session_cost(&self) -> Option<String> {
+        let metrics = &self.session_metrics;
+        self.format_usage_cost(metrics.input_tokens, metrics.output_tokens)
+    }
+
     /// Whether any tool call is currently executing.
     pub fn tool_running(&self) -> bool {
         self.entries.iter().any(|entry| entry.tool_running)
@@ -1747,8 +1905,8 @@ impl TuiState {
     }
 
     fn search_key(&mut self, k: KeyEvent) -> Action {
-        if k.modifiers.contains(KeyModifiers::CONTROL)
-            && let Some(action) = crate::tui::keymap::global_action(k, self.running)
+        if let Some(action) =
+            crate::tui::keymap::global_action(k, self.running, &self.settings.values.keybindings)
         {
             return action;
         }
@@ -1819,6 +1977,8 @@ impl TuiState {
             session_id: s.meta.id.chars().take(8).collect(),
             session_title: s.meta.title.clone(),
             sessions: Vec::new(),
+            session_search_snippets: HashMap::new(),
+            session_search_query: None,
             session_picker_open: false,
             session_picker_selected: 0,
             session_filter: String::new(),
@@ -1997,6 +2157,8 @@ impl TuiState {
     }
     /// Populate and open the session picker from a fresh session listing.
     pub fn open_session_picker(&mut self, sessions: Vec<SessionMeta>) {
+        self.session_search_snippets.clear();
+        self.session_search_query = None;
         self.session_picker_selected = sessions
             .iter()
             .position(|meta| meta.id.starts_with(&self.session_id))
@@ -2008,6 +2170,23 @@ impl TuiState {
             .iter()
             .position(|meta| meta.id.starts_with(&self.session_id))
             .unwrap_or(0);
+        self.session_filter.clear();
+        self.session_picker_filtering = false;
+        self.session_delete_confirm = None;
+        self.palette_dismissed = true;
+    }
+
+    /// Open the picker with full-text search hits and their excerpts.
+    pub fn open_session_search(&mut self, hits: Vec<SessionSearchHit>, query: &str) {
+        self.session_search_snippets = hits
+            .iter()
+            .map(|hit| (hit.meta.id.clone(), hit.snippet.clone()))
+            .collect();
+        self.session_search_query = Some(query.trim().to_string());
+        let sessions: Vec<SessionMeta> = hits.into_iter().map(|hit| hit.meta).collect();
+        self.session_picker_selected = 0;
+        self.sessions = sessions;
+        self.session_picker_open = true;
         self.session_filter.clear();
         self.session_picker_filtering = false;
         self.session_delete_confirm = None;
@@ -2055,6 +2234,8 @@ impl TuiState {
     /// Refresh an open session picker after deleting an entry.
     pub fn reload_session_picker(&mut self, sessions: Vec<SessionMeta>) {
         self.sessions = sessions;
+        self.session_search_snippets.clear();
+        self.session_search_query = None;
         self.session_delete_confirm = None;
         if self.sessions.is_empty() {
             self.session_picker_selected = 0;
@@ -2398,7 +2579,10 @@ impl TuiState {
             ("/logout", "remove a stored credential"),
             ("/settings", "edit settings"),
             ("/new", "start a new session"),
-            ("/sessions", "restore a saved session"),
+            (
+                "/sessions",
+                "restore a saved session, or search with /sessions <text>",
+            ),
             ("/resume", "restore a saved session"),
             ("/rename", "set the session title"),
             ("/export", "export the session as JSON"),
@@ -2409,7 +2593,7 @@ impl TuiState {
             ("/git", "show git status and diff (UI only)"),
             ("/permissions", "inspect policy and manage session grants"),
             ("/status", "show session metrics and live status"),
-            ("/copy", "copy latest reply to clipboard"),
+            ("/copy", "copy latest reply, or /copy code [n]"),
             ("/find", "search transcript text; n/N cycles matches"),
             ("/clear", "clear transcript"),
             ("/reasoning", "toggle reasoning"),
@@ -2587,8 +2771,10 @@ impl TuiState {
             .map(|entry| entry.text.clone())
     }
 
-    /// Resolve `/copy [entry-number]`: no argument copies the latest assistant
-    /// reply; a 1-based number copies that visible transcript entry.
+    /// Resolve `/copy [entry-number | code [n]]`: no argument copies the
+    /// latest assistant reply; `code [n]` copies the latest (or nth newest)
+    /// fenced code block; a 1-based number copies that visible transcript
+    /// entry.
     fn copy_command(&mut self, argument: Option<&str>) -> Action {
         let argument = argument.map(str::trim).filter(|value| !value.is_empty());
         match argument {
@@ -2606,6 +2792,18 @@ impl TuiState {
                     Action::None
                 }
             },
+            Some("code" | "block") => self.copy_code_block_command(None),
+            Some(raw) if raw.starts_with("code ") || raw.starts_with("block ") => {
+                let rest = raw
+                    .split_once(' ')
+                    .map(|(_, rest)| rest.trim())
+                    .unwrap_or("");
+                if rest.is_empty() {
+                    self.copy_code_block_command(None)
+                } else {
+                    self.copy_code_block_command(Some(rest))
+                }
+            }
             Some(raw) => match raw.parse::<usize>() {
                 Ok(number) if number > 0 => match self.entries.get(number - 1) {
                     Some(entry) if !entry.text.trim().is_empty() => {
@@ -2624,11 +2822,57 @@ impl TuiState {
                     }
                 },
                 _ => {
-                    self.status = "usage: /copy [entry-number]".into();
+                    self.status = "usage: /copy [entry-number | code [n]]".into();
                     Action::None
                 }
             },
         }
+    }
+
+    /// Copy the newest fenced code block (or the nth newest when `index` is
+    /// given) from the transcript or the in-progress stream.
+    fn copy_code_block_command(&mut self, index: Option<&str>) -> Action {
+        let which = match index {
+            None => 1usize,
+            Some(raw) => match raw.trim().parse::<usize>() {
+                Ok(value) if value > 0 => value,
+                _ => {
+                    self.status = "usage: /copy code [n]".into();
+                    return Action::None;
+                }
+            },
+        };
+        let mut blocks = Vec::new();
+        for entry in &self.entries {
+            if matches!(entry.speaker, Speaker::Assistant | Speaker::System) {
+                blocks.extend(extract_fenced_code_blocks(&entry.text));
+            }
+        }
+        if !self.streaming.trim().is_empty() {
+            blocks.extend(extract_fenced_code_blocks(&self.streaming));
+        }
+        if blocks.is_empty() {
+            self.status = "no fenced code block in transcript".into();
+            return Action::None;
+        }
+        if which > blocks.len() {
+            self.status = format!(
+                "code block {which} is out of range; transcript has {} code block(s)",
+                blocks.len()
+            );
+            return Action::None;
+        }
+        let block = blocks[blocks.len() - which].clone();
+        self.status = format!("copying code block {which} of {}…", blocks.len());
+        Action::Copy(block)
+    }
+
+    fn toggle_reasoning(&mut self) {
+        self.show_reasoning = !self.show_reasoning;
+        self.status = format!(
+            "reasoning {}",
+            if self.show_reasoning { "on" } else { "off" }
+        );
     }
 
     fn submit_or_command(&mut self) -> Action {
@@ -2686,18 +2930,19 @@ impl TuiState {
                     return Action::None;
                 }
                 "reasoning" | "think" => {
-                    self.show_reasoning = !self.show_reasoning;
-                    self.status = format!(
-                        "reasoning {}",
-                        if self.show_reasoning { "on" } else { "off" }
-                    );
+                    self.toggle_reasoning();
                     return Action::None;
                 }
                 "login" => return Action::Login(argument),
                 "logout" => return Action::Logout(argument),
                 "quit" => return Action::Quit,
                 "new" => return Action::NewSession,
-                "sessions" => return Action::OpenSessions,
+                "sessions" => {
+                    return match argument {
+                        Some(query) => Action::SearchSessions(query),
+                        None => Action::OpenSessions,
+                    };
+                }
                 "resume" => {
                     return match argument {
                         Some(id) => Action::ResumeSession(id),
@@ -3028,8 +3273,8 @@ impl TuiState {
     }
 
     fn rename_key(&mut self, k: KeyEvent) -> Action {
-        if k.modifiers.contains(KeyModifiers::CONTROL)
-            && let Some(action) = crate::tui::keymap::global_action(k, self.running)
+        if let Some(action) =
+            crate::tui::keymap::global_action(k, self.running, &self.settings.values.keybindings)
         {
             return action;
         }
@@ -3487,10 +3732,17 @@ impl TuiState {
                 let tokens = token_summary(&self.turn_usage)
                     .map(|summary| format!(" · {summary}"))
                     .unwrap_or_default();
+                let cost = self
+                    .turn_cost()
+                    .map(|cost| format!(" · est {cost}"))
+                    .unwrap_or_default();
                 if o.tool_calls == 0 {
-                    format!("done{tokens} · {seconds}")
+                    format!("done{tokens}{cost} · {seconds}")
                 } else {
-                    format!("done · {} tool call(s){tokens} · {seconds}", o.tool_calls)
+                    format!(
+                        "done · {} tool call(s){tokens}{cost} · {seconds}",
+                        o.tool_calls
+                    )
                 }
             }
             Err(HiloError::Cancelled) => "interrupted".into(),
@@ -4181,11 +4433,29 @@ impl TuiState {
                 _ => Action::None,
             };
         }
-        if k.modifiers.contains(KeyModifiers::CONTROL)
-            && matches!(k.code, KeyCode::Char('f') | KeyCode::Char('F'))
+        if let Some(binding) =
+            crate::tui::keymap::action_for_key(k, &self.settings.values.keybindings)
         {
-            self.open_search();
-            return Action::None;
+            use crate::tui::keymap::BindingAction;
+            match binding {
+                BindingAction::Search => {
+                    self.open_search();
+                    return Action::None;
+                }
+                BindingAction::CopyCodeBlock => return self.copy_code_block_command(None),
+                BindingAction::ToggleReasoning => {
+                    self.toggle_reasoning();
+                    return Action::None;
+                }
+                BindingAction::ToggleSidebar => {
+                    self.sidebar_open = !self.sidebar_open;
+                    return Action::None;
+                }
+                BindingAction::CopyLatest if !self.transcript_focus => {
+                    return self.copy_command(None);
+                }
+                _ => {}
+            }
         }
         if self.transcript_focus {
             let rows: Vec<usize> = self
@@ -4204,8 +4474,11 @@ impl TuiState {
                     .position(|i| *i == self.focused_entry)
                     .unwrap_or(0);
                 match k.code {
-                    KeyCode::Char('y') | KeyCode::Char('Y')
-                        if k.modifiers.contains(KeyModifiers::CONTROL) =>
+                    _ if crate::tui::keymap::matches_action(
+                        k,
+                        crate::tui::keymap::BindingAction::CopyLatest,
+                        &self.settings.values.keybindings,
+                    ) =>
                     {
                         if let Some(text) = self.selected_text() {
                             return Action::Copy(text);
@@ -4289,6 +4562,11 @@ impl TuiState {
             self.focus_transcript();
             return Action::None;
         }
+        if let Some(action) =
+            crate::tui::keymap::global_action(k, self.running, &self.settings.values.keybindings)
+        {
+            return action;
+        }
         if k.modifiers.contains(KeyModifiers::CONTROL) {
             if !self.settings.open {
                 if matches!(k.code, KeyCode::Char('z') | KeyCode::Char('Z')) {
@@ -4326,21 +4604,6 @@ impl TuiState {
                     }
                     _ => {}
                 }
-            }
-            if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
-                return self.copy_command(None);
-            }
-            if matches!(k.code, KeyCode::Char('b') | KeyCode::Char('B')) {
-                self.sidebar_open = !self.sidebar_open;
-                return Action::None;
-            }
-            if k.modifiers.contains(KeyModifiers::SHIFT)
-                && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('C'))
-            {
-                return self.copy_command(None);
-            }
-            if let Some(action) = crate::tui::keymap::global_action(k, self.running) {
-                return action;
             }
             if self.settings.open && self.settings.editing.is_some() && k.code == KeyCode::Char('u')
             {
@@ -4576,8 +4839,8 @@ impl TuiState {
         }
     }
     fn question_key(&mut self, k: KeyEvent) -> Action {
-        if k.modifiers.contains(KeyModifiers::CONTROL)
-            && let Some(action) = crate::tui::keymap::global_action(k, self.running)
+        if let Some(action) =
+            crate::tui::keymap::global_action(k, self.running, &self.settings.values.keybindings)
         {
             return action;
         }
@@ -4962,6 +5225,7 @@ mod model_picker_tests {
                     model: "qwen2.5".into(),
                     thinking: false,
                     context_window: None,
+                    pricing: None,
                 },
                 EndpointSummary {
                     name: "cloud".into(),
@@ -4969,6 +5233,10 @@ mod model_picker_tests {
                     model: "gpt-4o-mini".into(),
                     thinking: false,
                     context_window: None,
+                    pricing: Some(hilo_core::config::TokenPricing {
+                        input_per_million: 0.15,
+                        output_per_million: 0.60,
+                    }),
                 },
             ],
             state.settings.values.clone(),
@@ -5221,7 +5489,11 @@ mod model_picker_tests {
         state.input = "/settings".into();
         assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
         assert!(state.settings.open);
-        assert_eq!(state.settings.rows().len(), 42);
+        assert_eq!(
+            state.settings.rows().len(),
+            Field::ALL.len(),
+            "settings modal should render every field"
+        );
         assert_eq!(state.settings.rows()[0].kind, SettingKind::Text);
 
         press(&mut state, KeyCode::Down);
@@ -5471,7 +5743,12 @@ mod model_picker_tests {
     fn numeric_setting_edit_validates_before_committing() {
         let mut state = state();
         state.settings.open = true;
-        state.settings.selected = 33;
+        state.settings.selected = state
+            .settings
+            .rows()
+            .iter()
+            .position(|row| row.label == "max tool iterations per turn")
+            .unwrap();
         press(&mut state, KeyCode::Enter);
         assert_eq!(state.settings.editing.as_deref(), Some("20"));
         state.settings.editing = Some("nope".into());
@@ -5675,6 +5952,94 @@ mod model_picker_tests {
     }
 
     #[test]
+    fn copy_code_block_uses_shortcut_and_code_argument() {
+        let mut state = state();
+        state.entries.push(TranscriptEntry::new(
+            Speaker::Assistant,
+            "first\n```rust\nlet a = 1;\n```\nsecond\n```sh\necho hi\n```",
+        ));
+
+        let copied = state.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        assert!(matches!(copied, Action::Copy(text) if text == "echo hi"));
+
+        state.input = "/copy code 2".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::Copy(text) if text == "let a = 1;"
+        ));
+
+        state.input = "/copy code 9".into();
+        assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+        assert!(state.status.contains("out of range"));
+
+        // An in-progress streaming block counts as the newest block.
+        state.streaming = "```json\n{\"a\": 1}\n```".into();
+        let copied = state.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        assert!(matches!(copied, Action::Copy(text) if text == "{\"a\": 1}"));
+    }
+
+    #[test]
+    fn rendered_keybindings_drive_dispatch_and_settings_rejects_duplicates() {
+        let mut state = state();
+        state.entries.push(TranscriptEntry::new(
+            Speaker::Assistant,
+            "```txt\ncode\n```",
+        ));
+        state.settings.values.keybindings.copy_code_block = KeyChord::parse("alt+g").unwrap();
+        let old = state.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        assert!(!matches!(old, Action::Copy(_)));
+        let rebound = state.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT));
+        assert!(matches!(rebound, Action::Copy(text) if text == "code"));
+
+        state.settings.open = true;
+        state.settings.selected = state
+            .settings
+            .rows()
+            .iter()
+            .position(|row| row.label == "key: copy latest reply")
+            .unwrap();
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.settings.editing.as_deref(), Some("ctrl+y"));
+        // Duplicate of the interrupt binding is rejected without changing it.
+        state.settings.editing = Some("ctrl+c".into());
+        press(&mut state, KeyCode::Enter);
+        assert!(state.settings.editing.is_some());
+        assert_eq!(
+            state.settings.values.keybindings.copy_latest.to_string(),
+            "ctrl+y"
+        );
+        assert!(
+            state
+                .settings
+                .status
+                .as_deref()
+                .unwrap_or("")
+                .contains("both use")
+        );
+        state.settings.editing = Some("alt+y".into());
+        press(&mut state, KeyCode::Enter);
+        assert!(state.settings.editing.is_none());
+        assert_eq!(
+            state.settings.values.keybindings.copy_latest.to_string(),
+            "alt+y"
+        );
+    }
+
+    #[test]
+    fn sessions_command_with_argument_requests_full_text_search() {
+        let mut state = state();
+        state.input = "/sessions login bug".into();
+        assert!(
+            matches!(press(&mut state, KeyCode::Enter), Action::SearchSessions(query) if query == "login bug")
+        );
+        state.input = "/sessions".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::OpenSessions
+        ));
+    }
+
+    #[test]
     fn copy_in_transcript_focus_copies_the_focused_entry() {
         let mut state = state();
         state
@@ -5713,6 +6078,7 @@ mod model_picker_tests {
                 model: "gpt-4o-mini".into(),
                 thinking: false,
                 context_window: Some(128_000),
+                pricing: None,
             }],
             state.settings.values.clone(),
         );
@@ -7455,7 +7821,13 @@ mod paste_tests {
         settings_state.paste_text("gpt\r\n4");
         assert_eq!(settings_state.settings.editing.as_deref(), Some("gpt 4"));
         press(&mut settings_state, KeyCode::Esc);
-        for _ in 0..33 {
+        let numeric_row = settings_state
+            .settings
+            .rows()
+            .iter()
+            .position(|row| row.label == "max tool iterations per turn")
+            .unwrap();
+        for _ in 0..numeric_row {
             press(&mut settings_state, KeyCode::Down);
         }
         press(&mut settings_state, KeyCode::Enter);
