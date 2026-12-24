@@ -15,6 +15,7 @@ use hilo_core::{
     permission::ApprovalDecision,
     provider::TokenUsage,
     session::{EntryKind, Session, SessionMeta, SessionMetrics},
+    subagent::SubagentTaskSummary,
     tools::Risk,
 };
 use tokio::sync::oneshot;
@@ -375,7 +376,12 @@ pub enum Action {
     RunSubagent {
         prompt: String,
         endpoint: Option<String>,
+        model: Option<String>,
+        background: bool,
     },
+    OpenTasks,
+    CancelSubagentTask(String),
+    ClearFinishedTasks,
     AddOllamaServer {
         name: String,
         base_url: String,
@@ -1026,6 +1032,10 @@ pub struct TuiState {
     /// Open `/status` metrics overlay and its scroll offset.
     pub status_open: bool,
     pub status_scroll: usize,
+    /// Open `/tasks` modal for background subagent runs.
+    pub tasks_open: bool,
+    pub tasks: Vec<SubagentTaskSummary>,
+    pub tasks_selected: usize,
     pub settings: SettingsState,
     pub endpoints: Vec<hilo_core::app::EndpointSummary>,
     pub palette_selected: usize,
@@ -1518,7 +1528,12 @@ impl TuiState {
             }
             return;
         }
-        if self.mcp_open || self.help_open || self.status_open || self.permissions_modal.is_some() {
+        if self.mcp_open
+            || self.help_open
+            || self.status_open
+            || self.tasks_open
+            || self.permissions_modal.is_some()
+        {
             return;
         }
         if self.session_picker_open {
@@ -1822,6 +1837,9 @@ impl TuiState {
             help_scroll: 0,
             status_open: false,
             status_scroll: 0,
+            tasks_open: false,
+            tasks: Vec::new(),
+            tasks_selected: 0,
             settings: SettingsState::new(EditableSettings::default()),
             endpoints: Vec::new(),
             palette_selected: 0,
@@ -2251,6 +2269,7 @@ impl TuiState {
             || self.session_picker_open
             || self.fork_picker_open
             || self.help_open
+            || self.tasks_open
             || self.git_modal.is_some()
             || self.permissions_modal.is_some()
         {
@@ -2350,8 +2369,9 @@ impl TuiState {
             ("/model", "switch endpoint or model"),
             (
                 "/subagent",
-                "run an isolated subagent: /subagent [@server] <prompt>",
+                "run a subagent: /subagent [--bg] [@server[/model]] <prompt>",
             ),
+            ("/tasks", "inspect or cancel background subagent tasks"),
             ("/server", "add or remove Ollama server IPs"),
             ("/mcp", "list and enable or disable MCP tools"),
             (
@@ -2903,33 +2923,82 @@ impl TuiState {
                         }
                     }
                 }
+                "tasks" => {
+                    if argument.is_some() {
+                        self.status = "usage: /tasks".to_string();
+                        return Action::None;
+                    }
+                    self.tasks_open = true;
+                    self.tasks_selected = 0;
+                    self.palette_dismissed = true;
+                    self.cancel_armed = false;
+                    self.cancel_tool_armed = false;
+                    return Action::OpenTasks;
+                }
                 "subagent" | "sub" => {
                     let Some(arg) = argument else {
-                        self.status = "usage: /subagent [@endpoint] <prompt>".to_string();
+                        self.status =
+                            "usage: /subagent [--bg] [@endpoint[/model]] <prompt>".to_string();
                         return Action::None;
                     };
-                    let trimmed = arg.trim();
-                    let (endpoint, prompt) = if let Some(rest) = trimmed.strip_prefix('@') {
+                    let mut trimmed = arg.trim();
+                    let mut background = false;
+                    loop {
+                        if let Some(rest) = trimmed.strip_prefix("--bg ") {
+                            background = true;
+                            trimmed = rest.trim_start();
+                            continue;
+                        }
+                        if let Some(rest) = trimmed.strip_prefix("-b ") {
+                            background = true;
+                            trimmed = rest.trim_start();
+                            continue;
+                        }
+                        break;
+                    }
+                    let (endpoint, model, prompt) = if let Some(rest) = trimmed.strip_prefix('@') {
                         let mut parts = rest.splitn(2, char::is_whitespace);
-                        let ep = parts.next().unwrap_or_default().trim();
-                        let pr = parts.next().unwrap_or_default().trim();
-                        if ep.is_empty() || pr.is_empty() {
-                            self.status = "usage: /subagent @<endpoint> <prompt>".to_string();
+                        let target = parts.next().unwrap_or_default().trim();
+                        let prompt = parts.next().unwrap_or_default().trim();
+                        if target.is_empty() || prompt.is_empty() {
+                            self.status =
+                                "usage: /subagent [--bg] [@endpoint[/model]] <prompt>".to_string();
                             return Action::None;
                         }
-                        (Some(ep.to_string()), pr.to_string())
+                        let (endpoint, model) = match target.split_once('/') {
+                            Some((endpoint, model)) if !endpoint.is_empty() => (
+                                Some(endpoint.to_string()),
+                                (!model.is_empty()).then(|| model.to_string()),
+                            ),
+                            _ => (Some(target.to_string()), None),
+                        };
+                        (endpoint, model, prompt.to_string())
                     } else {
-                        (None, trimmed.to_string())
+                        if trimmed.is_empty() {
+                            self.status =
+                                "usage: /subagent [--bg] [@endpoint[/model]] <prompt>".to_string();
+                            return Action::None;
+                        }
+                        (None, None, trimmed.to_string())
                     };
-                    self.record_prompt_history(&format!("/subagent {trimmed}"));
-                    self.push_user(format!("/subagent {trimmed}"));
-                    self.running = true;
-                    self.status = "subagent working…".into();
-                    self.turn_usage = TokenUsage::default();
-                    self.turn_tool_calls = 0;
-                    self.turn_started = Some(Instant::now());
-                    self.turn_elapsed = None;
-                    return Action::RunSubagent { prompt, endpoint };
+                    self.record_prompt_history(&format!("/subagent {}", arg.trim()));
+                    self.push_user(format!("/subagent {}", arg.trim()));
+                    if background {
+                        self.status = "starting background subagent…".into();
+                    } else {
+                        self.running = true;
+                        self.status = "subagent working…".into();
+                        self.turn_usage = TokenUsage::default();
+                        self.turn_tool_calls = 0;
+                        self.turn_started = Some(Instant::now());
+                        self.turn_elapsed = None;
+                    }
+                    return Action::RunSubagent {
+                        prompt,
+                        endpoint,
+                        model,
+                        background,
+                    };
                 }
                 _ => {}
             }
@@ -3463,6 +3532,7 @@ impl TuiState {
         !self.search_open
             && self.diff_entry.is_none()
             && self.git_modal.is_none()
+            && !self.tasks_open
             && self.permissions_modal.is_none()
             && self.pending.is_none()
             && self.question.is_none()
@@ -3537,6 +3607,64 @@ impl TuiState {
     ) {
         if let Some(modal) = &mut self.permissions_modal {
             modal.sync_state(grants, rules);
+        }
+    }
+
+    /// Refresh background subagent snapshots and return tasks that finished
+    /// since the previous sync so the caller can surface their results.
+    pub fn sync_tasks(&mut self, tasks: Vec<SubagentTaskSummary>) -> Vec<SubagentTaskSummary> {
+        let mut newly_finished = Vec::new();
+        for task in &tasks {
+            if task.status.is_running() {
+                continue;
+            }
+            let previous = self.tasks.iter().find(|old| old.id == task.id);
+            if previous.is_none() || previous.is_some_and(|old| old.status.is_running()) {
+                newly_finished.push(task.clone());
+            }
+        }
+        self.tasks = tasks;
+        self.tasks_selected = self.tasks_selected.min(self.tasks.len().saturating_sub(1));
+        newly_finished
+    }
+
+    fn tasks_key(&mut self, k: KeyEvent) -> Action {
+        let count = self.tasks.len();
+        let selected = self.tasks.get(self.tasks_selected).cloned();
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
+                self.tasks_open = false;
+                Action::None
+            }
+            KeyCode::Up => {
+                self.tasks_selected = self.tasks_selected.saturating_sub(1);
+                Action::None
+            }
+            KeyCode::Down => {
+                if count > 0 {
+                    self.tasks_selected = (self.tasks_selected + 1).min(count - 1);
+                }
+                Action::None
+            }
+            KeyCode::Enter | KeyCode::Delete | KeyCode::Char('x') | KeyCode::Char('X') => {
+                match selected {
+                    Some(task) if task.status.is_running() => Action::CancelSubagentTask(task.id),
+                    Some(task) => {
+                        self.status = format!("task {} is {}", task.id, task.status.label());
+                        Action::None
+                    }
+                    None => Action::None,
+                }
+            }
+            KeyCode::Char('c') => {
+                if self.tasks.iter().any(|task| !task.status.is_running()) {
+                    Action::ClearFinishedTasks
+                } else {
+                    self.status = "no finished tasks to clear".into();
+                    Action::None
+                }
+            }
+            _ => Action::None,
         }
     }
 
@@ -3846,6 +3974,9 @@ impl TuiState {
                 }
                 _ => Action::None,
             };
+        }
+        if self.tasks_open {
+            return self.tasks_key(k);
         }
         if self.permissions_modal.is_some() {
             return self.permissions_key(k);
@@ -7991,5 +8122,112 @@ mod update_command_tests {
                 .any(|entry| entry.speaker == Speaker::Error
                     && entry.text.contains("uncommitted changes"))
         );
+    }
+    fn sample_task(
+        id: &str,
+        status: hilo_core::subagent::SubagentTaskStatus,
+        output: Option<&str>,
+    ) -> SubagentTaskSummary {
+        SubagentTaskSummary {
+            id: id.into(),
+            prompt: format!("prompt for {id}"),
+            endpoint: Some("local".into()),
+            model: Some("qwen".into()),
+            status,
+            elapsed: Duration::from_millis(1200),
+            output: output.map(str::to_string),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn subagent_command_parses_background_endpoint_and_model() {
+        let mut state = state();
+        state.input = "/subagent --bg @local/qwen summarize the repo".into();
+        match press(&mut state, KeyCode::Enter) {
+            Action::RunSubagent {
+                prompt,
+                endpoint,
+                model,
+                background,
+            } => {
+                assert_eq!(prompt, "summarize the repo");
+                assert_eq!(endpoint.as_deref(), Some("local"));
+                assert_eq!(model.as_deref(), Some("qwen"));
+                assert!(background);
+            }
+            _ => panic!("unexpected action"),
+        }
+        assert!(!state.running, "background runs do not block the composer");
+
+        state.input = "/subagent @remote inspect".into();
+        match press(&mut state, KeyCode::Enter) {
+            Action::RunSubagent {
+                endpoint,
+                model,
+                background,
+                ..
+            } => {
+                assert_eq!(endpoint.as_deref(), Some("remote"));
+                assert_eq!(model, None);
+                assert!(!background);
+            }
+            _ => panic!("unexpected action"),
+        }
+        assert!(state.running);
+    }
+
+    #[test]
+    fn tasks_command_opens_modal_and_keys_cancel_or_clear() {
+        let mut state = state();
+        state.input = "/tasks".into();
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::OpenTasks
+        ));
+        assert!(state.tasks_open);
+
+        state.sync_tasks(vec![
+            sample_task(
+                "task-1",
+                hilo_core::subagent::SubagentTaskStatus::Running,
+                None,
+            ),
+            sample_task(
+                "task-2",
+                hilo_core::subagent::SubagentTaskStatus::Completed,
+                Some("finished"),
+            ),
+        ]);
+        assert!(matches!(
+            press(&mut state, KeyCode::Enter),
+            Action::CancelSubagentTask(id) if id == "task-1"
+        ));
+        assert!(matches!(
+            press(&mut state, KeyCode::Char('c')),
+            Action::ClearFinishedTasks
+        ));
+        press(&mut state, KeyCode::Esc);
+        assert!(!state.tasks_open);
+    }
+
+    #[test]
+    fn sync_tasks_reports_only_newly_finished_tasks() {
+        let mut state = state();
+        let running = sample_task(
+            "task-1",
+            hilo_core::subagent::SubagentTaskStatus::Running,
+            None,
+        );
+        let completed = sample_task(
+            "task-1",
+            hilo_core::subagent::SubagentTaskStatus::Completed,
+            Some("done"),
+        );
+        assert!(state.sync_tasks(vec![running.clone()]).is_empty());
+        let finished = state.sync_tasks(vec![completed.clone()]);
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].id, "task-1");
+        assert!(state.sync_tasks(vec![completed]).is_empty());
     }
 }

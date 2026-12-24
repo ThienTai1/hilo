@@ -70,6 +70,8 @@ pub struct App {
     /// Session-scoped "Always Allow" grants. Agent Core owns the policy; the
     /// TUI only ever reports the user's choice.
     pub permission_grants: Arc<Mutex<PermissionGrants>>,
+    /// Background subagent task registry shared with presentation clients.
+    subagent_tasks: Arc<crate::subagent::SubagentTaskManager>,
     auth: AuthManager,
     mcp: crate::mcp::McpHub,
 }
@@ -153,6 +155,7 @@ impl App {
             config_path: resolved_config_path,
             state_path,
             permission_grants,
+            subagent_tasks: Arc::new(crate::subagent::SubagentTaskManager::new()),
             auth,
             mcp,
         })
@@ -793,6 +796,7 @@ impl App {
         });
         let mcp_tools = self.mcp.active_registry().await?;
         let mut tools = crate::tools::default_registry();
+        tools.register(Arc::new(crate::tools::subagent::SubagentTool));
         if resources
             .skills
             .iter()
@@ -953,6 +957,19 @@ impl App {
         endpoint: Option<&str>,
         cancellation: &Cancellation,
     ) -> Result<String> {
+        self.run_subagent_with_model(session, prompt, endpoint, None, cancellation)
+            .await
+    }
+
+    /// Run one isolated subagent turn with an optional endpoint model override.
+    pub async fn run_subagent_with_model(
+        &self,
+        session: &Session,
+        prompt: &str,
+        endpoint: Option<&str>,
+        model: Option<&str>,
+        cancellation: &Cancellation,
+    ) -> Result<String> {
         let config = self.config();
         let resources = self.resources();
         let runner = AppSubagentRunner {
@@ -970,6 +987,7 @@ impl App {
             crate::tools::types::SubagentRequest {
                 prompt: prompt.to_string(),
                 endpoint: endpoint.map(ToOwned::to_owned),
+                model: model.map(ToOwned::to_owned),
                 read_only: true,
                 max_iterations: 8,
             },
@@ -978,6 +996,54 @@ impl App {
         .map_err(HiloError::Config);
         self.sync_persistent_permission_rules();
         result
+    }
+
+    /// Start a background subagent turn. The returned task id can be inspected
+    /// with [`App::subagent_tasks`] or cancelled with [`App::cancel_subagent_task`].
+    pub fn spawn_subagent_task(
+        self: &Arc<Self>,
+        session: &Session,
+        prompt: String,
+        endpoint: Option<String>,
+        model: Option<String>,
+    ) -> String {
+        let (id, cancellation) =
+            self.subagent_tasks
+                .register(prompt.clone(), endpoint.clone(), model.clone());
+        let app = Arc::clone(self);
+        let session = session.clone();
+        let manager = Arc::clone(&self.subagent_tasks);
+        let task_id = id.clone();
+        tokio::spawn(async move {
+            let result = app
+                .run_subagent_with_model(
+                    &session,
+                    &prompt,
+                    endpoint.as_deref(),
+                    model.as_deref(),
+                    &cancellation,
+                )
+                .await
+                .map_err(|error| error.to_string());
+            let cancelled = cancellation.is_cancelled();
+            manager.finish(&task_id, result, cancelled);
+        });
+        id
+    }
+
+    /// Snapshot of background subagent tasks in creation order.
+    pub fn subagent_tasks(&self) -> Vec<crate::subagent::SubagentTaskSummary> {
+        self.subagent_tasks.snapshot()
+    }
+
+    /// Request cancellation of a running background subagent task.
+    pub fn cancel_subagent_task(&self, id: &str) -> bool {
+        self.subagent_tasks.cancel(id)
+    }
+
+    /// Remove finished background subagent tasks. Returns the number removed.
+    pub fn clear_finished_subagent_tasks(&self) -> usize {
+        self.subagent_tasks.clear_finished()
     }
 
     /// Compact the session's active context into an appended summary note.
@@ -1181,11 +1247,20 @@ impl crate::tools::types::SubagentRunner for AppSubagentRunner {
             .endpoint
             .as_deref()
             .unwrap_or(&self.default_endpoint);
-        let endpoint = self
+        let mut endpoint = self
             .config
             .endpoint(endpoint_name)
+            .cloned()
             .ok_or_else(|| format!("unknown endpoint '{endpoint_name}'"))?;
-        let provider = crate::provider::build_provider(endpoint).map_err(|e| e.to_string())?;
+        if let Some(model) = request
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+        {
+            endpoint.model = model.to_string();
+        }
+        let provider = crate::provider::build_provider(&endpoint).map_err(|e| e.to_string())?;
 
         let store_dir = std::env::temp_dir().join("hilo-subagents");
         let store = SessionStore::new(store_dir);

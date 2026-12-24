@@ -19,7 +19,12 @@ pub enum TuiCommand {
     RunSubagent {
         prompt: String,
         endpoint: Option<String>,
+        model: Option<String>,
+        background: bool,
     },
+    OpenTasks,
+    CancelSubagentTask(String),
+    ClearFinishedTasks,
     AddOllamaServer {
         name: String,
         base_url: String,
@@ -86,6 +91,7 @@ pub enum SlashCommand {
     Help,
     Model(Option<String>),
     Subagent(Option<String>),
+    Tasks,
     Server(Option<String>),
     Settings,
     Clear,
@@ -133,6 +139,7 @@ impl SlashCommand {
             "help" | "h" | "?" if argument.is_none() => Self::Help,
             "model" | "m" => Self::Model(argument),
             "subagent" | "sub" => Self::Subagent(argument),
+            "tasks" if argument.is_none() => Self::Tasks,
             "server" | "ollama" => Self::Server(argument),
             "settings" | "config" if argument.is_none() => Self::Settings,
             "clear" if argument.is_none() => Self::Clear,
@@ -176,9 +183,20 @@ impl Action {
             Action::Interrupt => Some(TuiCommand::Interrupt),
             Action::CancelTool => Some(TuiCommand::CancelTool),
             Action::SwitchModel(name) => Some(TuiCommand::SwitchModel(name)),
-            Action::RunSubagent { prompt, endpoint } => {
-                Some(TuiCommand::RunSubagent { prompt, endpoint })
-            }
+            Action::RunSubagent {
+                prompt,
+                endpoint,
+                model,
+                background,
+            } => Some(TuiCommand::RunSubagent {
+                prompt,
+                endpoint,
+                model,
+                background,
+            }),
+            Action::OpenTasks => Some(TuiCommand::OpenTasks),
+            Action::CancelSubagentTask(id) => Some(TuiCommand::CancelSubagentTask(id)),
+            Action::ClearFinishedTasks => Some(TuiCommand::ClearFinishedTasks),
             Action::AddOllamaServer { name, base_url } => {
                 Some(TuiCommand::AddOllamaServer { name, base_url })
             }
@@ -314,6 +332,11 @@ mod tests {
         assert_eq!(
             SlashCommand::parse("/permissions"),
             Some(SlashCommand::Permissions)
+        );
+        assert_eq!(SlashCommand::parse("/tasks"), Some(SlashCommand::Tasks));
+        assert_eq!(
+            SlashCommand::parse("/tasks extra"),
+            Some(SlashCommand::Unknown("/tasks extra".into()))
         );
         assert_eq!(SlashCommand::parse("/status"), Some(SlashCommand::Status));
         assert_eq!(SlashCommand::parse("/metrics"), Some(SlashCommand::Status));

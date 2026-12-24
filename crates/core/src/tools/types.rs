@@ -16,6 +16,8 @@ use crate::provider::ToolDefinition;
 pub struct SubagentRequest {
     pub prompt: String,
     pub endpoint: Option<String>,
+    /// Optional model override on the selected endpoint.
+    pub model: Option<String>,
     pub read_only: bool,
     pub max_iterations: usize,
 }

@@ -446,6 +446,8 @@ and `/reload`.
 |---------|--------|
 | `/help` | Open the grouped command reference |
 | `/model` | Pick a model for the active endpoint |
+| `/subagent [--bg] [@endpoint[/model]] <prompt>` | Run an isolated subagent turn (background with `/tasks`) |
+| `/tasks` | Inspect, cancel, or clear background subagent tasks |
 | `/model <endpoint>` | Switch this session to another configured endpoint |
 | `/login [provider]` | Log in through an interactive prompt |
 | `/logout [provider]` | Remove a stored credential |
@@ -508,6 +510,15 @@ restarts; session grants live only in the current session.
 On an approval prompt, `a` grants Always Allow for the current session only,
 while `p` also saves the rule to `[[permissions.rules]]` in config so it
 survives restarts (`p` / `persist` in `hilo chat`).
+
+`/subagent [--bg] [@endpoint[/model]] <prompt>` runs an isolated child turn.
+The optional `@endpoint/model` targets another configured endpoint and/or model
+for that run. Without `--bg` it blocks like a normal turn and prints the
+result; with `--bg` it runs in the background so you can keep working. `/tasks`
+opens a modal listing background subagent runs with status, elapsed time, and
+target. Use `Enter`/`x` to cancel a running task, `c` to clear finished tasks,
+and `Esc` to close. The model-facing `subagent` tool can also run a `tasks`
+array concurrently and return labeled results from each child.
 
 `/status` (alias `/metrics`) opens a scrollable status and metrics overlay.
 It shows the active endpoint/model, session state, context usage and remaining
@@ -886,7 +897,7 @@ sessions, TUI, and Code Mode are implemented. Planned work includes:
 - Skills, prompt templates, and project-local extensions.
 - Custom tool registration as an extension point.
 - Optional sandboxing for shell commands.
-- Subagents and more advanced orchestration.
+- Further subagent orchestration controls.
 - Additional polish for cancellation, approvals, and terminal rendering.
 
 The [architecture decision records](./docs/adr/README.md) and the product

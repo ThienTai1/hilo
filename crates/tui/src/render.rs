@@ -113,6 +113,8 @@ pub fn draw(f: &mut Frame, s: &mut TuiState) -> components::transcript::Transcri
         components::modals::fork_picker(f, area, s);
     } else if s.permissions_modal.is_some() {
         components::modals::permissions(f, area, s);
+    } else if s.tasks_open {
+        components::modals::tasks(f, area, s);
     } else if s.status_open {
         components::modals::status(f, area, s);
     } else if s.settings.open {
@@ -379,5 +381,28 @@ mod tests {
         assert!(text.contains("bash"));
         assert!(text.contains("shell"));
         assert!(text.contains("revoked always-allow for bash"));
+    }
+    #[test]
+    fn tasks_modal_renders_task_rows_and_detail() {
+        use hilo_core::subagent::{SubagentTaskStatus, SubagentTaskSummary};
+        use std::time::Duration;
+
+        let mut state = state();
+        state.tasks_open = true;
+        state.tasks = vec![SubagentTaskSummary {
+            id: "task-1".into(),
+            prompt: "summarize repository".into(),
+            endpoint: Some("local".into()),
+            model: Some("qwen".into()),
+            status: SubagentTaskStatus::Completed,
+            elapsed: Duration::from_millis(2100),
+            output: Some("all good".into()),
+            error: None,
+        }];
+        let text = rendered(&mut state, 100, 32);
+        assert!(text.contains("Subagent tasks"), "{text}");
+        assert!(text.contains("task-1"), "{text}");
+        assert!(text.contains("summarize repository"), "{text}");
+        assert!(text.contains("all good"), "{text}");
     }
 }

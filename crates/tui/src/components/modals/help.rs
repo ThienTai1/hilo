@@ -40,8 +40,12 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "switch project directory and start or restore its session",
             ),
             (
-                "/subagent [@server] <prompt>",
-                "run an isolated subagent turn manually",
+                "/subagent [--bg] [@endpoint[/model]] <prompt>",
+                "run an isolated subagent (optionally in the background)",
+            ),
+            (
+                "/tasks",
+                "inspect, cancel, or clear background subagent tasks",
             ),
             ("/login [provider]", "sign in to a provider"),
             ("/logout [provider]", "remove a stored credential"),

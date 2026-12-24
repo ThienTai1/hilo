@@ -34,6 +34,8 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
         "help".to_string()
     } else if s.permissions_modal.is_some() {
         "permissions".to_string()
+    } else if s.tasks_open {
+        "tasks".to_string()
     } else if s.status_open {
         "status".to_string()
     } else {
@@ -134,6 +136,8 @@ fn footer_hint_compact(s: &TuiState) -> &'static str {
         "↑↓ scroll · enter/esc"
     } else if s.permissions_modal.is_some() {
         "↑↓ · enter · x · c · esc"
+    } else if s.tasks_open {
+        "↑↓ · enter cancel · c clear · esc"
     } else if s.status_open {
         "↑↓ scroll · enter/esc"
     } else if s.transcript_focus {
@@ -209,6 +213,8 @@ fn footer_hint(s: &TuiState) -> &'static str {
         "↑/↓ scroll · enter/esc close"
     } else if s.permissions_modal.is_some() {
         "↑/↓ move · enter toggle/revoke · x revoke · c clear · esc close"
+    } else if s.tasks_open {
+        "↑/↓ select task · enter/x cancel running · c clear finished · esc close"
     } else if s.status_open {
         "↑/↓ scroll · enter/esc close"
     } else if s.transcript_focus {
@@ -248,6 +254,7 @@ fn footer_marker(s: &TuiState) -> (&'static str, Style) {
     } else if s.auth_prompt.is_some()
         || s.help_open
         || s.permissions_modal.is_some()
+        || s.tasks_open
         || s.status_open
     {
         ("?", Style::default().fg(theme::accent()))

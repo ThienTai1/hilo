@@ -195,6 +195,28 @@ fn spawn_turn(
     (handle, cancel)
 }
 
+/// Refresh background subagent snapshots and surface newly finished tasks in
+/// the transcript.
+fn sync_subagent_tasks(app: &App, state: &mut TuiState) {
+    let finished = state.sync_tasks(app.subagent_tasks());
+    for task in finished {
+        let body = match (&task.output, &task.error) {
+            (_, Some(error)) => format!("error: {error}"),
+            (Some(output), None) => output.trim().to_string(),
+            (None, None) => String::new(),
+        };
+        let mut message = format!("subagent {} {}", task.id, task.status.label());
+        if !body.is_empty() {
+            message.push_str(":\n");
+            message.push_str(&body);
+        }
+        state
+            .entries
+            .push(state::TranscriptEntry::new(state::Speaker::System, message));
+        state.status = format!("subagent {} {}", task.id, task.status.label());
+    }
+}
+
 async fn run_loop(
     terminal: &mut ratatui::DefaultTerminal,
     app: App,
@@ -226,6 +248,7 @@ async fn run_loop(
         tokio::select! {
             _ = ticker.tick() => {
                 state.tick = state.tick.wrapping_add(1);
+                sync_subagent_tasks(&app, &mut state);
             }
             Some(event) = ui_rx.recv() => {
                 match event {
@@ -738,47 +761,87 @@ async fn run_loop(
                                 cancellation.cancel_tool();
                             }
                         }
-                        Some(TuiCommand::RunSubagent { prompt, endpoint }) => {
-                            if task.is_some() {
-                                state.status = "wait for the current turn to finish".to_string();
-                                continue;
-                            }
+                        Some(TuiCommand::RunSubagent {
+                            prompt,
+                            endpoint,
+                            model,
+                            background,
+                        }) => {
                             persist_prompt_history(
                                 &app,
                                 &mut current_session,
                                 &state.prompt_history,
                                 &mut state.status,
                             );
-                            let app_task = Arc::clone(&app);
-                            let session_snapshot = current_session.clone();
-                            let tx = ui_tx.clone();
-                            let cancel = Cancellation::new();
-                            let subagent_cancel = cancel.clone();
-                            task = Some(tokio::spawn(async move {
-                                match app_task
-                                    .run_subagent(
-                                        &session_snapshot,
-                                        &prompt,
-                                        endpoint.as_deref(),
-                                        &subagent_cancel,
-                                    )
-                                    .await
-                                {
-                                    Ok(output) => {
-                                        let _ = tx.send(UiEvent::Text(output));
-                                        let _ = tx.send(UiEvent::Finished {
-                                            session: Box::new(session_snapshot),
-                                            result: Ok(hilo_core::agent::TurnOutcome::default()),
-                                        });
-                                    }
-                                    Err(error) => {
-                                        let _ = tx.send(UiEvent::Finished {
-                                            session: Box::new(session_snapshot),
-                                            result: Err(error),
-                                        });
-                                    }
+                            if background {
+                                let id = app.spawn_subagent_task(
+                                    &current_session,
+                                    prompt,
+                                    endpoint,
+                                    model,
+                                );
+                                state.status =
+                                    format!("started {id}; use /tasks to inspect or cancel");
+                                sync_subagent_tasks(&app, &mut state);
+                            } else {
+                                if task.is_some() {
+                                    state.status =
+                                        "wait for the current turn to finish".to_string();
+                                    continue;
                                 }
-                            }));
+                                let app_task = Arc::clone(&app);
+                                let session_snapshot = current_session.clone();
+                                let tx = ui_tx.clone();
+                                let cancel = Cancellation::new();
+                                let subagent_cancel = cancel.clone();
+                                task = Some(tokio::spawn(async move {
+                                    match app_task
+                                        .run_subagent_with_model(
+                                            &session_snapshot,
+                                            &prompt,
+                                            endpoint.as_deref(),
+                                            model.as_deref(),
+                                            &subagent_cancel,
+                                        )
+                                        .await
+                                    {
+                                        Ok(output) => {
+                                            let _ = tx.send(UiEvent::Text(output));
+                                            let _ = tx.send(UiEvent::Finished {
+                                                session: Box::new(session_snapshot),
+                                                result: Ok(hilo_core::agent::TurnOutcome::default()),
+                                            });
+                                        }
+                                        Err(error) => {
+                                            let _ = tx.send(UiEvent::Finished {
+                                                session: Box::new(session_snapshot),
+                                                result: Err(error),
+                                            });
+                                        }
+                                    }
+                                }));
+                            }
+                        }
+                        Some(TuiCommand::OpenTasks) => {
+                            state.tasks_open = true;
+                            sync_subagent_tasks(&app, &mut state);
+                        }
+                        Some(TuiCommand::CancelSubagentTask(id)) => {
+                            if app.cancel_subagent_task(&id) {
+                                state.status = format!("cancelling {id}…");
+                            } else {
+                                state.status = format!("{id} is not running");
+                            }
+                            sync_subagent_tasks(&app, &mut state);
+                        }
+                        Some(TuiCommand::ClearFinishedTasks) => {
+                            let removed = app.clear_finished_subagent_tasks();
+                            sync_subagent_tasks(&app, &mut state);
+                            state.status = if removed == 0 {
+                                "no finished tasks to clear".into()
+                            } else {
+                                format!("cleared {removed} finished task(s)")
+                            };
                         }
                         Some(TuiCommand::SwitchModel(name)) => {
                             if task.is_some() {

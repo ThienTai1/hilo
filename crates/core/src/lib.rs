@@ -14,6 +14,7 @@ pub mod project;
 pub mod provider;
 pub mod resources;
 pub mod session;
+pub mod subagent;
 pub mod tools;
 pub mod update;
 
