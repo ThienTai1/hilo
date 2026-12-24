@@ -55,6 +55,19 @@ pub async fn run_process(
     timeout: Duration,
     max_output_bytes: usize,
 ) -> std::result::Result<ProcessOutput, String> {
+    run_process_with_sandbox(working_dir, program, args, timeout, max_output_bytes, None).await
+}
+
+/// Like [`run_process`], optionally applying an OS sandbox inside the spawned
+/// child (used for Linux Landlock; macOS wraps the command line instead).
+pub async fn run_process_with_sandbox(
+    working_dir: &Path,
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+    max_output_bytes: usize,
+    sandbox: Option<crate::sandbox::ProcessSandbox>,
+) -> std::result::Result<ProcessOutput, String> {
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)
@@ -66,13 +79,24 @@ pub async fn run_process(
 
     #[cfg(unix)]
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::setsid() == -1 {
                 return Err(std::io::Error::last_os_error());
             }
+            #[cfg(target_os = "linux")]
+            if let Some(landlock) = sandbox
+                .as_ref()
+                .and_then(|sandbox| sandbox.landlock.as_ref())
+            {
+                crate::sandbox::apply_landlock(landlock)?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = &sandbox;
             Ok(())
         });
     }
+    #[cfg(not(unix))]
+    let _ = sandbox;
 
     let child = command
         .spawn()

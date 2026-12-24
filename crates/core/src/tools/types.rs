@@ -35,6 +35,8 @@ pub struct ToolContext {
     pub timeout: Duration,
     pub max_output_bytes: usize,
     pub read_limit_lines: usize,
+    /// Optional OS sandbox mode for `bash`.
+    pub shell_sandbox: crate::config::ShellSandboxMode,
     pub subagent_runner: Option<Arc<dyn SubagentRunner>>,
     /// Optional per-turn file checkpoint recorder used by write/edit tools.
     pub checkpoint: Option<Arc<crate::checkpoint::CheckpointRecorder>>,
@@ -50,6 +52,7 @@ impl ToolContext {
             timeout: Duration::from_secs(runtime.tool_timeout_secs),
             max_output_bytes: runtime.max_tool_output_bytes,
             read_limit_lines: runtime.read_limit_lines,
+            shell_sandbox: runtime.shell_sandbox,
             subagent_runner: None,
             checkpoint: None,
         }
@@ -248,6 +251,7 @@ mod tests {
             timeout: Duration::from_secs(1),
             max_output_bytes: 100,
             read_limit_lines: 10,
+            shell_sandbox: crate::config::ShellSandboxMode::Off,
             subagent_runner: None,
             checkpoint: None,
         };

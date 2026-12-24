@@ -53,6 +53,11 @@ approval_timeout_secs = 300
 # program_max_tool_calls = 64
 # Cap on the text a script can return to the model.
 # program_max_output_bytes = 20000
+# Opt-in OS sandbox for bash. "off" (default) runs commands with your normal
+# user permissions. "repo" confines shell writes to the repository root and
+# system temp directories (macOS sandbox-exec; Linux bubblewrap or Landlock).
+# Also configurable with HILO_SHELL_SANDBOX=repo.
+shell_sandbox = "off"
 
 [permissions]
 allow_repo_reads = true

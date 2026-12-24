@@ -92,11 +92,19 @@ model is told so.
 
 ## Shell safety
 
-- `bash` runs with your OS user's permissions.
-- Timeouts and output limits are enforced.
+- By default `bash` runs with your OS user's permissions; Hilo is not a
+  security boundary on its own.
+- Timeouts and output limits are enforced, and the whole child process group
+  is killed on timeout or cancellation.
 - The command is shown before execution.
-- This is **not** a sandbox. A process can still read/write anything your user
-  can. Sandboxing is a future, separate design decision.
+- Opt in to repo-only sandboxing with `[runtime] shell_sandbox = "repo"` or
+  `HILO_SHELL_SANDBOX=repo`. Shell writes are then confined to the repository
+  root, system temp directories, and `/dev/null` while reads and network
+  access continue to work. On macOS this uses `sandbox-exec`; on Linux it
+  prefers `bubblewrap` and otherwise uses Landlock. If the requested sandbox
+  is unavailable, the command fails closed instead of running unsandboxed.
+- Shell output includes `[sandbox: repo-only]` when the mode is active so the
+  model and user can see that confinement applied.
 
 ## Adding a tool
 

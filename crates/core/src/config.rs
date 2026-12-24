@@ -170,6 +170,44 @@ pub struct RuntimeConfig {
     /// Cap on the text a script can return to the model.
     #[serde(default = "default_program_max_output_bytes")]
     pub program_max_output_bytes: usize,
+    /// Opt-in OS sandbox for `bash`. Defaults to off (commands run with your
+    /// normal user permissions).
+    #[serde(default)]
+    pub shell_sandbox: ShellSandboxMode,
+}
+
+/// How shell commands are confined by the optional OS sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellSandboxMode {
+    /// Run shell commands directly, as before.
+    #[default]
+    Off,
+    /// Restrict shell writes to the repository root and temp directories.
+    Repo,
+}
+
+impl ShellSandboxMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ShellSandboxMode::Off => "off",
+            ShellSandboxMode::Repo => "repo",
+        }
+    }
+
+    pub fn is_repo(self) -> bool {
+        matches!(self, ShellSandboxMode::Repo)
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "disabled" | "0" | "false" | "no" => Some(ShellSandboxMode::Off),
+            "repo" | "repo-only" | "repo_only" | "on" | "enabled" | "1" | "true" | "yes" => {
+                Some(ShellSandboxMode::Repo)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Centralised, risk-based approval settings.
@@ -725,6 +763,12 @@ impl Config {
         if self.default_endpoint.is_none() {
             self.default_endpoint = env::var("HILO_DEFAULT_ENDPOINT").ok();
         }
+
+        if let Ok(mode) = env::var("HILO_SHELL_SANDBOX")
+            && let Some(mode) = ShellSandboxMode::parse(&mode)
+        {
+            self.runtime.shell_sandbox = mode;
+        }
     }
 
     fn ensure_defaults(&mut self) {
@@ -1177,6 +1221,7 @@ impl Default for RuntimeConfig {
             program_timeout_secs: default_program_timeout_secs(),
             program_max_tool_calls: default_program_max_tool_calls(),
             program_max_output_bytes: default_program_max_output_bytes(),
+            shell_sandbox: ShellSandboxMode::Off,
         }
     }
 }

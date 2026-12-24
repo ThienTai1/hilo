@@ -13,6 +13,7 @@ pub mod program;
 pub mod project;
 pub mod provider;
 pub mod resources;
+pub mod sandbox;
 pub mod session;
 pub mod subagent;
 pub mod tools;

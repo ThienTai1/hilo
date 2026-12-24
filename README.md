@@ -677,9 +677,13 @@ Approval policy lives in one place and applies to both clients:
   can be listed or removed from `/permissions` in the TUI (or edited directly
   in config). Policy `Deny` still wins.
 
-> `bash` runs with your operating-system permissions. Hilo does **not** sandbox
-> shell commands. Review approvals rather than treating the agent as a security
-> boundary.
+> By default `bash` runs with your operating-system permissions. Hilo does
+> **not** sandbox shell commands unless you opt in with
+> `[runtime] shell_sandbox = "repo"` (or `HILO_SHELL_SANDBOX=repo`). Repo mode
+> restricts shell writes to the repository root plus temp directories on macOS
+> (`sandbox-exec`) and Linux (`bubblewrap`, falling back to Landlock); reads
+> and network access remain available. Review approvals rather than treating
+> the agent as a security boundary.
 
 Project instructions are assembled hierarchically into the request context:
 
@@ -896,7 +900,6 @@ sessions, TUI, and Code Mode are implemented. Planned work includes:
 
 - Skills, prompt templates, and project-local extensions.
 - Custom tool registration as an extension point.
-- Optional sandboxing for shell commands.
 - Further subagent orchestration controls.
 - Additional polish for cancellation, approvals, and terminal rendering.
 

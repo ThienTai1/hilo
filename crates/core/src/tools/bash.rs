@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::{
     types::{Risk, Tool, ToolContext, ToolOutcome},
-    util::run_process,
+    util::run_process_with_sandbox,
 };
 
 const DANGEROUS: &[&str] = &[
@@ -77,17 +77,27 @@ impl Tool for BashTool {
             .unwrap_or(ctx.timeout);
         let timeout = requested.min(ctx.timeout);
 
-        match run_process(
+        let plan = match crate::sandbox::prepare_shell(&ctx.working_dir, command, ctx.shell_sandbox)
+        {
+            Ok(plan) => plan,
+            Err(error) => return ToolOutcome::error(error),
+        };
+
+        match run_process_with_sandbox(
             &ctx.working_dir,
-            "sh",
-            &["-c".to_string(), command.to_string()],
+            &plan.program,
+            &plan.args,
             timeout,
             ctx.max_output_bytes,
+            plan.sandbox,
         )
         .await
         {
             Ok(result) => {
                 let mut output = format!("$ {command}\n");
+                if ctx.shell_sandbox.is_repo() {
+                    output.push_str("[sandbox: repo-only]\n");
+                }
                 match result.code {
                     Some(code) => output.push_str(&format!("[exit {code}]\n")),
                     None => output.push_str("[terminated by signal]\n"),
