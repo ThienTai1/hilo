@@ -362,6 +362,27 @@ impl App {
         &self.config_path
     }
 
+    /// Path of the diagnostic trace file from `[trace]` configuration.
+    pub fn trace_path(&self) -> PathBuf {
+        self.config().trace_path()
+    }
+
+    /// Initialise the process-wide diagnostic trace logger from `[trace]` plus
+    /// CLI overrides. Returns the active trace path when tracing is enabled.
+    pub fn init_trace(
+        &self,
+        force_enabled: bool,
+        file_override: Option<PathBuf>,
+    ) -> Result<Option<PathBuf>> {
+        let config = self.config();
+        if !(force_enabled || file_override.is_some() || config.trace.enabled) {
+            return Ok(None);
+        }
+        let path = file_override.unwrap_or_else(|| config.trace_path());
+        let path = crate::trace::init(&path, config.trace.preview_chars)?;
+        Ok(Some(path))
+    }
+
     /// Presentation-only working-tree summary for the project repository.
     /// Never included in the model context.
     pub fn git_status(&self) -> Option<crate::project::git::GitStatus> {
@@ -814,6 +835,15 @@ impl App {
             )));
         }
         tools.extend(mcp_tools);
+        if config.web_v2.enabled {
+            tools.register(Arc::new(crate::tools::web_v2::WebSearchV2Tool::new(
+                web_v2_backend(&config),
+                config.web_v2.search_engine.clone(),
+            )));
+            tools.register(Arc::new(crate::tools::web_v2::ComputerUseTool::new(
+                web_v2_computer_backend(&config),
+            )));
+        }
         let agent = Agent::from_config_with_grants(
             provider,
             &config,
@@ -1223,6 +1253,31 @@ fn expand_tilde(path: &Path) -> PathBuf {
         return home.join(rest);
     }
     path.to_path_buf()
+}
+
+/// Build the CDP web-v2 configuration from `[web_v2]`.
+fn web_v2_config(config: &Config) -> hilo_web_v2::Config {
+    let timeout = Duration::from_secs(config.web_v2.timeout_secs.max(1));
+    hilo_web_v2::Config {
+        chrome_path: config.web_v2.chrome_path.clone(),
+        search_engine: hilo_web_v2::SearchEngine::from_name(&config.web_v2.search_engine),
+        headless: config.web_v2.headless,
+        no_sandbox: config.web_v2.no_sandbox,
+        timeout,
+        launch_timeout: timeout.max(Duration::from_secs(15)),
+    }
+}
+
+/// Build the CDP web-search backend from the `[web_v2]` configuration. Chrome
+/// is launched lazily on the first search, so this never blocks or fails here.
+fn web_v2_backend(config: &Config) -> Arc<dyn hilo_web_v2::SearchBackend> {
+    Arc::new(hilo_web_v2::WebSearchV2::new(web_v2_config(config)))
+}
+
+/// Build the persistent CDP computer-use backend. Chrome is launched lazily on
+/// the first `navigate` action and kept alive for the turn's later tool calls.
+fn web_v2_computer_backend(config: &Config) -> Arc<dyn hilo_web_v2::ComputerBackend> {
+    Arc::new(hilo_web_v2::WebComputerV2::new(web_v2_config(config)))
 }
 
 struct AppSubagentRunner {

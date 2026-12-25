@@ -104,8 +104,9 @@ impl GoogleProvider {
         let (system, contents) = convert_messages(request, self.requires_tool_call_id());
         let mut body = json!({ "contents": contents });
         let mut generation_config = serde_json::Map::new();
-        if self.max_tokens > 0 {
-            generation_config.insert("maxOutputTokens".to_string(), json!(self.max_tokens));
+        let max_tokens = request.max_tokens.unwrap_or(self.max_tokens);
+        if max_tokens > 0 {
+            generation_config.insert("maxOutputTokens".to_string(), json!(max_tokens));
         }
         if let Some(temperature) = request.temperature {
             generation_config.insert("temperature".to_string(), json!(temperature));
@@ -338,7 +339,9 @@ impl Provider for GoogleProvider {
             if let Some(usage) = usage {
                 yield StreamEvent::Usage(usage);
             }
-            yield StreamEvent::Done;
+            yield StreamEvent::Done {
+                finish_reason: Some(reason),
+            };
         });
 
         Ok(stream)

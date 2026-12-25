@@ -62,6 +62,14 @@ pub struct Cli {
     #[arg(long, short = 'v')]
     pub verbose: bool,
 
+    /// Write opt-in diagnostic trace events (JSONL) for this run
+    #[arg(long)]
+    pub trace: bool,
+
+    /// Trace file path (implies tracing when passed with a run)
+    #[arg(long, value_name = "FILE")]
+    pub trace_file: Option<PathBuf>,
+
     /// Manage provider authentication or saved sessions
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -78,6 +86,21 @@ pub enum Command {
     Session {
         #[command(subcommand)]
         command: SessionCommand,
+    },
+    /// Inspect the opt-in diagnostic trace log
+    Trace {
+        /// Print raw JSONL records instead of formatted lines
+        #[arg(long)]
+        json: bool,
+        /// Show only the most recent N records (0 shows all)
+        #[arg(long, default_value_t = 50, value_name = "N")]
+        last: usize,
+        /// Keep printing new records as they are appended
+        #[arg(long, short = 'f')]
+        follow: bool,
+        /// Print the trace file path and exit
+        #[arg(long)]
+        path: bool,
     },
 }
 
@@ -158,8 +181,25 @@ pub async fn run(cli: Cli) -> Result<()> {
         cli.endpoint.clone(),
     )?;
 
+    if let Some(Command::Trace {
+        json,
+        last,
+        follow,
+        path,
+    }) = &cli.command
+    {
+        let trace_path = cli.trace_file.clone().unwrap_or_else(|| app.trace_path());
+        return run_trace_command(&trace_path, *json, *last, *follow, *path).await;
+    }
+
     if let Some(Command::Session { command }) = &cli.command {
         return run_session_command(&app, command.clone()).await;
+    }
+
+    if let Some(trace_path) = app.init_trace(cli.trace, cli.trace_file.clone())? {
+        if cli.trace || cli.trace_file.is_some() {
+            eprintln!("trace: {}", trace_path.display());
+        }
     }
 
     if cli.code_mode {
@@ -205,6 +245,55 @@ fn select_session(app: &App, cli: &Cli) -> Result<Session> {
         eprintln!("no previous session for this project; starting a new one");
     }
     app.new_session()
+}
+
+async fn run_trace_command(
+    path: &Path,
+    json: bool,
+    last: usize,
+    follow: bool,
+    print_path: bool,
+) -> Result<()> {
+    if print_path {
+        println!("{}", path.display());
+        return Ok(());
+    }
+    if !path.exists() {
+        return Err(HiloError::Config(format!(
+            "trace file '{}' does not exist; run with --trace or HILO_TRACE=1 first",
+            path.display()
+        )));
+    }
+    let mut printed = 0usize;
+    let mut first = true;
+    loop {
+        let lines = crate::trace::tail_lines(path, 0)?;
+        let start = if first {
+            first = false;
+            if last == 0 || lines.len() <= last {
+                0
+            } else {
+                lines.len() - last
+            }
+        } else {
+            printed.min(lines.len())
+        };
+        for line in &lines[start..] {
+            if json {
+                println!("{line}");
+            } else {
+                println!("{}", crate::trace::format_line(line));
+            }
+        }
+        printed = lines.len();
+        if !follow {
+            return Ok(());
+        }
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => return Ok(()),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+        }
+    }
 }
 
 fn list_sessions(app: &App) -> Result<()> {

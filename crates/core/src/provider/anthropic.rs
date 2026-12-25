@@ -209,9 +209,10 @@ impl AnthropicProvider {
 
     fn body(&self, request: &ChatRequest, stream: bool, claude_oauth: bool) -> Value {
         let (system, messages) = convert_messages(&request.messages, claude_oauth);
+        let max_tokens = request.max_tokens.unwrap_or(self.max_tokens);
         let mut body = json!({
             "model": self.model,
-            "max_tokens": self.max_tokens,
+            "max_tokens": max_tokens,
             "messages": messages,
             "stream": stream,
         });
@@ -240,7 +241,7 @@ impl AnthropicProvider {
         {
             body["temperature"] = json!(temperature);
         }
-        if self.thinking && self.max_tokens > 1024 {
+        if self.thinking && max_tokens > 1024 {
             body["thinking"] = json!({ "type": "enabled", "budget_tokens": 1024 });
         }
         body
@@ -368,6 +369,7 @@ impl Provider for AnthropicProvider {
             let mut builders: HashMap<u64, AnthropicToolBuilder> = HashMap::new();
             let mut input_tokens: Option<u64> = None;
             let mut output_tokens: Option<u64> = None;
+            let mut finish_reason: Option<String> = None;
             let mut finished = false;
 
             loop {
@@ -470,6 +472,12 @@ impl Provider for AnthropicProvider {
                             }
                         }
                         "message_delta" => {
+                            if let Some(delta) = value.get("delta")
+                                && let Some(reason) =
+                                    delta.get("stop_reason").and_then(Value::as_str)
+                            {
+                                finish_reason = Some(reason.to_string());
+                            }
                             if let Some(usage) = value.get("usage") {
                                 if let Some(output) = usage.get("output_tokens").and_then(Value::as_u64) {
                                     output_tokens = Some(output);
@@ -481,7 +489,9 @@ impl Provider for AnthropicProvider {
                         }
                         "message_stop" => {
                             yield StreamEvent::Usage(TokenUsage { input_tokens, output_tokens });
-                            yield StreamEvent::Done;
+                            yield StreamEvent::Done {
+                                finish_reason: finish_reason.clone(),
+                            };
                             finished = true;
                             break;
                         }
@@ -503,7 +513,7 @@ impl Provider for AnthropicProvider {
             }
             if !finished {
                 yield StreamEvent::Usage(TokenUsage { input_tokens, output_tokens });
-                yield StreamEvent::Done;
+                yield StreamEvent::Done { finish_reason };
             }
         });
 
@@ -937,6 +947,7 @@ mod tests {
                     }),
                 }],
                 temperature: Some(0.5),
+                max_tokens: None,
             })
             .await
             .unwrap();

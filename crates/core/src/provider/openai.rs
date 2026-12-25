@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -160,11 +162,12 @@ impl OpenAiProvider {
 
     fn body(&self, request: &ChatRequest, stream: bool) -> Value {
         let messages: Vec<Value> = request.messages.iter().map(message_to_openai).collect();
+        let max_tokens = request.max_tokens.unwrap_or(self.max_tokens);
         let mut body = json!({
             "model": self.model,
             "messages": messages,
             "stream": stream,
-            "max_tokens": self.max_tokens,
+            "max_tokens": max_tokens,
         });
 
         if !request.tools.is_empty() {
@@ -203,9 +206,56 @@ impl OpenAiProvider {
                 .header("X-GitHub-Api-Version", "2026-06-01");
         }
 
-        let response = builder.send().await?;
+        let started = Instant::now();
+        if crate::trace::enabled() {
+            crate::trace::event(
+                "http.request",
+                json!({
+                    "provider": self.kind,
+                    "endpoint": self.name,
+                    "model": self.model,
+                    "stream": stream,
+                    "max_tokens": request.max_tokens.unwrap_or(self.max_tokens),
+                    "messages": request.messages.len(),
+                    "tools": request.tools.len(),
+                }),
+            );
+        }
+        let response = match builder.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                if crate::trace::enabled() {
+                    crate::trace::error(
+                        "http.error",
+                        json!({
+                            "provider": self.kind,
+                            "endpoint": self.name,
+                            "model": self.model,
+                            "stream": stream,
+                            "elapsed_ms": started.elapsed().as_millis() as u64,
+                            "error": error.to_string(),
+                        }),
+                    );
+                }
+                return Err(error.into());
+            }
+        };
+        let response_elapsed_ms = started.elapsed().as_millis() as u64;
+        let status = response.status().as_u16();
         if !response.status().is_success() {
-            let status = response.status().as_u16();
+            if crate::trace::enabled() {
+                crate::trace::error(
+                    "http.error",
+                    json!({
+                        "provider": self.kind,
+                        "endpoint": self.name,
+                        "model": self.model,
+                        "stream": stream,
+                        "status": status,
+                        "elapsed_ms": started.elapsed().as_millis() as u64,
+                    }),
+                );
+            }
             let body = response.text().await.unwrap_or_default();
             return Err(HiloError::Provider(format!(
                 "{} endpoint '{}' returned HTTP {status}: {}",
@@ -213,6 +263,22 @@ impl OpenAiProvider {
                 self.name,
                 describe_error_body(&body)
             )));
+        }
+        if crate::trace::enabled() {
+            crate::trace::event(
+                "http.response",
+                json!({
+                    "provider": self.kind,
+                    "endpoint": self.name,
+                    "model": self.model,
+                    "stream": stream,
+                    "status": status,
+                    "max_tokens": request.max_tokens.unwrap_or(self.max_tokens),
+                    "messages": request.messages.len(),
+                    "tools": request.tools.len(),
+                    "elapsed_ms": response_elapsed_ms,
+                }),
+            );
         }
         Ok(response)
     }
@@ -261,7 +327,13 @@ impl Provider for OpenAiProvider {
             .to_string();
         let reasoning = reasoning_from(&message);
         let tool_calls = parse_tool_calls(message.get("tool_calls"));
-        let usage = value.get("usage").map(usage_from).unwrap_or_default();
+        let raw_usage = value.get("usage").filter(|value| !value.is_null());
+        if crate::trace::enabled()
+            && let Some(usage) = raw_usage
+        {
+            trace_usage(self.kind, &self.name, &self.model, usage, false);
+        }
+        let usage = raw_usage.map(usage_from).unwrap_or_default();
 
         Ok(ChatResponse {
             content,
@@ -280,11 +352,14 @@ impl Provider for OpenAiProvider {
         let mut bytes = response.bytes_stream();
         let kind = self.kind;
         let endpoint_name = self.name.clone();
+        let model = self.model.clone();
 
         let stream: ProviderStream = Box::pin(async_stream::try_stream! {
             let mut buffer = String::new();
             let mut builders: Vec<ToolCallBuilder> = Vec::new();
             let mut finished = false;
+            let mut finish_reason: Option<String> = None;
+            let mut seen_choices = 0usize;
 
             loop {
                 let chunk = match bytes.next().await {
@@ -311,18 +386,49 @@ impl Provider for OpenAiProvider {
 
                     let value: Value = serde_json::from_str(data)?;
                     if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
+                        let message = describe_error(error);
+                        if crate::trace::enabled() {
+                            crate::trace::error(
+                                "provider.stream_error",
+                                json!({
+                                    "provider": kind,
+                                    "endpoint": endpoint_name,
+                                    "error": message,
+                                }),
+                            );
+                        }
                         Err(HiloError::Provider(format!(
-                            "{kind} endpoint '{endpoint_name}' reported an error: {}",
-                            describe_error(error)
+                            "{kind} endpoint '{endpoint_name}' reported an error: {message}"
                         )))?;
                     }
                     if let Some(usage) = value.get("usage").filter(|value| !value.is_null()) {
+                        if crate::trace::enabled() {
+                            trace_usage(kind, &endpoint_name, &model, usage, true);
+                        }
                         yield StreamEvent::Usage(usage_from(usage));
                     }
 
                     let Some(choice) = value.get("choices").and_then(|c| c.get(0)) else {
                         continue;
                     };
+                    seen_choices += 1;
+                    if let Some(reason) = choice
+                        .get("finish_reason")
+                        .and_then(Value::as_str)
+                        .filter(|reason| !reason.is_empty())
+                    {
+                        if crate::trace::enabled() && finish_reason.as_deref() != Some(reason) {
+                            crate::trace::event(
+                                "provider.finish_reason",
+                                json!({
+                                    "provider": kind,
+                                    "endpoint": endpoint_name,
+                                    "finish_reason": reason,
+                                }),
+                            );
+                        }
+                        finish_reason = Some(reason.to_string());
+                    }
                     if let Some(delta) = choice.get("delta") {
                         let reasoning = reasoning_from(delta);
                         if !reasoning.is_empty() {
@@ -361,10 +467,24 @@ impl Provider for OpenAiProvider {
                 }
             }
 
+            if crate::trace::enabled() {
+                crate::trace::event(
+                    "provider.stream_end",
+                    json!({
+                        "provider": kind,
+                        "endpoint": endpoint_name,
+                        "model": model,
+                        "saw_done": finished,
+                        "finish_reason": finish_reason,
+                        "choices": seen_choices,
+                        "trailing_bytes": buffer.len(),
+                    }),
+                );
+            }
             for call in build_tool_calls(builders) {
                 yield StreamEvent::ToolCall(call);
             }
-            yield StreamEvent::Done;
+            yield StreamEvent::Done { finish_reason };
         });
 
         Ok(stream)
@@ -516,6 +636,27 @@ fn usage_from(value: &Value) -> TokenUsage {
     }
 }
 
+/// Trace raw usage counters without storing the provider payload. Reasoning
+/// token counts are important when a reasoning model exhausts its budget.
+fn trace_usage(provider: &str, endpoint: &str, model: &str, usage: &Value, stream: bool) {
+    let u64_at = |pointer: &str| usage.pointer(pointer).and_then(Value::as_u64);
+    crate::trace::event(
+        "provider.usage",
+        json!({
+            "provider": provider,
+            "endpoint": endpoint,
+            "model": model,
+            "stream": stream,
+            "input_tokens": u64_at("/prompt_tokens").or_else(|| u64_at("/input_tokens")),
+            "output_tokens": u64_at("/completion_tokens").or_else(|| u64_at("/output_tokens")),
+            "reasoning_tokens": u64_at("/completion_tokens_details/reasoning_tokens")
+                .or_else(|| u64_at("/output_tokens_details/reasoning_tokens")),
+            "cached_tokens": u64_at("/prompt_tokens_details/cached_tokens")
+                .or_else(|| u64_at("/input_tokens_details/cached_tokens")),
+        }),
+    );
+}
+
 fn message_to_openai(message: &Message) -> Value {
     match message.role {
         Role::Tool => json!({
@@ -627,6 +768,45 @@ mod tests {
         assert_eq!(
             value["tool_calls"][0]["function"]["arguments"],
             "{\"path\":\".\"}"
+        );
+    }
+
+    #[test]
+    fn body_uses_per_request_max_tokens_override() {
+        let endpoint = EndpointConfig {
+            name: "test".to_string(),
+            provider: crate::config::ProviderKind::OpenAi,
+            base_url: "http://localhost:1234".to_string(),
+            model: "test-model".to_string(),
+            api_key_env: None,
+            timeout_secs: 5,
+            max_tokens: 4096,
+            thinking: false,
+            context_window: None,
+            input_cost_per_million: None,
+            output_cost_per_million: None,
+        };
+        let provider = OpenAiProvider::new(&endpoint).unwrap();
+
+        let default_req = ChatRequest {
+            messages: vec![Message::user("hi")],
+            ..ChatRequest::default()
+        };
+        assert_eq!(
+            provider.body(&default_req, false)["max_tokens"],
+            json!(4096),
+            "without an override the endpoint default is used"
+        );
+
+        let override_req = ChatRequest {
+            messages: vec![Message::user("hi")],
+            max_tokens: Some(8192),
+            ..ChatRequest::default()
+        };
+        assert_eq!(
+            provider.body(&override_req, false)["max_tokens"],
+            json!(8192),
+            "a per-request budget wins over the endpoint default"
         );
     }
 }

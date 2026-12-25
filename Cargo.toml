@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/core", "crates/program", "crates/tui", "crates/mcp"]
+members = [".", "crates/core", "crates/program", "crates/tui", "crates/mcp", "crates/web-v2"]
 resolver = "3"
 
 [package]
@@ -39,3 +39,4 @@ hilo-tui = { path = "crates/tui" }
 
 [dev-dependencies]
 tempfile = "3"
+hilo-web-v2 = { path = "crates/web-v2" }

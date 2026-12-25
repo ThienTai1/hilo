@@ -94,23 +94,38 @@ impl ToolContext {
         Ok(canonical)
     }
 
-    /// Resolve a path that may not exist yet, checking the parent directory.
+    /// Resolve a path that may not exist yet, checking the nearest existing
+    /// ancestor directory after following symlinks.
     pub fn resolve_for_write(&self, raw: &str) -> std::result::Result<PathBuf, String> {
         let path = self.resolve(raw)?;
         if path.exists() {
             return self.resolve_existing(raw);
         }
-        let parent = path.parent().unwrap_or(&self.working_dir);
-        let parent = parent
+        let Some(name) = path.file_name() else {
+            return Err(format!("invalid path '{raw}'"));
+        };
+        let mut ancestor = path.parent().unwrap_or(&self.working_dir).to_path_buf();
+        while !ancestor.exists() {
+            let Some(parent) = ancestor.parent() else {
+                return Err(format!("cannot resolve parent of '{}'", path.display()));
+            };
+            ancestor = parent.to_path_buf();
+        }
+        let canonical_ancestor = ancestor
             .canonicalize()
             .map_err(|e| format!("cannot resolve parent of '{}': {e}", path.display()))?;
-        if !parent.starts_with(&self.working_dir) {
+        if !canonical_ancestor.starts_with(&self.working_dir) {
             return Err(format!("path '{raw}' escapes the repository root"));
         }
-        match path.file_name() {
-            Some(name) => Ok(parent.join(name)),
-            None => Err(format!("invalid path '{raw}'")),
+        let suffix = path
+            .strip_prefix(&ancestor)
+            .map_err(|_| format!("cannot resolve parent of '{}'", path.display()))?;
+        // `suffix` includes the not-yet-existing parent directories plus the
+        // final file name; replace the existing prefix with its canonical form.
+        if suffix.as_os_str().is_empty() || suffix.file_name() != Some(name) {
+            return Err(format!("cannot resolve parent of '{}'", path.display()));
         }
+        Ok(canonical_ancestor.join(suffix))
     }
 
     pub fn truncate(&self, text: &str) -> String {
@@ -257,6 +272,32 @@ mod tests {
         };
         assert!(ctx.resolve("src/main.rs").is_ok());
         assert!(ctx.resolve("../etc/passwd").is_err());
+    }
+
+    #[test]
+    fn resolve_for_write_allows_new_nested_dirs_and_checks_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let ctx = ToolContext {
+            working_dir: root.clone(),
+            timeout: Duration::from_secs(1),
+            max_output_bytes: 100,
+            read_limit_lines: 10,
+            shell_sandbox: crate::config::ShellSandboxMode::Off,
+            subagent_runner: None,
+            checkpoint: None,
+        };
+        assert_eq!(
+            ctx.resolve_for_write("a/b/c.txt").unwrap(),
+            root.join("a/b/c.txt")
+        );
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
+            assert!(ctx.resolve_for_write("link/escape.txt").is_err());
+        }
     }
 
     #[test]

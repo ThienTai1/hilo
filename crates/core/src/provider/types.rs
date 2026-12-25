@@ -114,9 +114,13 @@ pub struct ChatRequest {
     pub messages: Vec<Message>,
     pub tools: Vec<ToolDefinition>,
     pub temperature: Option<f32>,
+    /// Per-request output-token cap. `None` uses the endpoint's configured
+    /// `max_tokens`. Compaction sets a larger budget so reasoning models have
+    /// room to think and still emit a summary instead of an empty answer.
+    pub max_tokens: Option<u32>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct TokenUsage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -156,7 +160,12 @@ pub enum StreamEvent {
     Text(String),
     ToolCall(ToolCall),
     Usage(TokenUsage),
-    Done,
+    /// The provider stream ended. `finish_reason` carries the provider's raw
+    /// stop reason (for example `"stop"`, `"length"`, or `"tool_calls"`) when
+    /// the protocol reports one.
+    Done {
+        finish_reason: Option<String>,
+    },
 }
 
 /// The provider-independent request/streaming contract.

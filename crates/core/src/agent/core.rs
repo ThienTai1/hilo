@@ -4,6 +4,7 @@ use std::{
 };
 
 use futures_util::StreamExt;
+use serde_json::json;
 
 use crate::config::{Config, ToolMode};
 use crate::context::ContextBuilder;
@@ -11,9 +12,12 @@ use crate::error::{HiloError, Result};
 use crate::interaction::QuestionRequest;
 use crate::permission::{ApprovalDecision, ApprovalRequest, Decision, PermissionLayer};
 use crate::program;
-use crate::provider::{ChatRequest, Provider, StreamEvent, TokenUsage, ToolCall, ToolDefinition};
+use crate::provider::{
+    ChatRequest, ChatResponse, Message, Provider, StreamEvent, TokenUsage, ToolCall, ToolDefinition,
+};
 use crate::session::{EntryKind, Session, SessionStore};
 use crate::tools::{ToolContext, ToolOutcome, ToolRegistry, default_registry};
+use crate::trace;
 
 use super::{AgentUi, Cancellation, ToolScope};
 
@@ -62,11 +66,29 @@ fn usage_total(usage: &TokenUsage) -> Option<u64> {
     })
 }
 
+fn trace_tool_outcome(name: &str, outcome: &ToolOutcome, started: Instant) {
+    if !trace::enabled() {
+        return;
+    }
+    let fields = json!({
+        "tool": name,
+        "is_error": outcome.is_error,
+        "elapsed_ms": started.elapsed().as_millis() as u64,
+        "output": trace::preview(&outcome.content),
+    });
+    if outcome.is_error {
+        trace::warn("tool.end", fields);
+    } else {
+        trace::event("tool.end", fields);
+    }
+}
+
 struct StreamedResponse {
     text: String,
     reasoning: String,
     tool_calls: Vec<ToolCall>,
     usage: TokenUsage,
+    finish_reason: Option<String>,
 }
 
 /// The model/tool loop. It owns no terminal behaviour: all presentation and
@@ -255,6 +277,17 @@ impl Agent {
         if cancellation.is_cancelled() {
             return Err(HiloError::Cancelled);
         }
+        let started = Instant::now();
+        if trace::enabled() {
+            trace::event(
+                "compaction.start",
+                json!({
+                    "session": session.meta.id,
+                    "entries": session.entries.len(),
+                    "instructions": instructions.map(trace::preview),
+                }),
+            );
+        }
         let last_note = session
             .entries
             .iter()
@@ -273,29 +306,51 @@ impl Agent {
 
         let summarizer = ContextBuilder::with_system_prompt(compaction_prompt(instructions));
         let messages = summarizer.build(session, None, &[]);
-        let timeout = Duration::from_secs(self.runtime.max_turn_secs);
-        let response = tokio::select! {
-            _ = cancellation.cancelled() => return Err(HiloError::Cancelled),
-            result = tokio::time::timeout(
-                timeout,
-                self.provider.chat(ChatRequest {
-                    messages,
-                    tools: Vec::new(),
-                    temperature: None,
-                }),
-            ) => match result {
-                Ok(response) => response?,
-                Err(_) => return Err(HiloError::Timeout(self.runtime.max_turn_secs)),
-            },
-        };
-        if cancellation.is_cancelled() {
-            return Err(HiloError::Cancelled);
-        }
-        let summary = response.content.trim().to_string();
+
+        // First pass uses the endpoint's default output budget. Reasoning
+        // models can spend that whole budget on thinking and return an empty
+        // summary, so on an empty result we retry once with a larger,
+        // configurable budget before giving up.
+        let mut response = self.compaction_chat(&messages, None, cancellation).await?;
+        let mut summary = response.content.trim().to_string();
         if summary.is_empty() {
-            return Err(HiloError::Provider(
-                "compaction returned an empty summary".to_string(),
-            ));
+            if trace::enabled() {
+                trace::warn(
+                    "compaction.empty",
+                    json!({
+                        "session": session.meta.id,
+                        "attempt": 1,
+                        "finish_reason": response.finish_reason,
+                        "reasoning": trace::preview(&response.reasoning),
+                        "usage": response.usage,
+                    }),
+                );
+            }
+            let retry_budget = self.runtime.compaction_max_tokens;
+            if retry_budget > 0
+                && let Ok(retry) = self
+                    .compaction_chat(&messages, Some(retry_budget), cancellation)
+                    .await
+            {
+                response = retry;
+                summary = response.content.trim().to_string();
+            }
+            if summary.is_empty() {
+                if trace::enabled() {
+                    trace::warn(
+                        "compaction.empty",
+                        json!({
+                            "session": session.meta.id,
+                            "attempt": 2,
+                            "finish_reason": response.finish_reason,
+                            "reasoning": trace::preview(&response.reasoning),
+                            "usage": response.usage,
+                            "retry_budget": self.runtime.compaction_max_tokens,
+                        }),
+                    );
+                }
+                return Err(HiloError::Provider(empty_summary_message(&response)));
+            }
         }
         store.append(
             session,
@@ -305,11 +360,76 @@ impl Agent {
         )?;
         session.meta.last_context_tokens = None;
         store.save_meta(&mut session.meta)?;
+        if trace::enabled() {
+            trace::event(
+                "compaction.end",
+                json!({
+                    "session": session.meta.id,
+                    "entries_summarized": entries_summarized,
+                    "summary": trace::preview(&summary),
+                    "finish_reason": response.finish_reason,
+                    "usage": response.usage,
+                    "elapsed_ms": started.elapsed().as_millis() as u64,
+                }),
+            );
+        }
         Ok(CompactionOutcome {
             summary,
             entries_summarized,
             usage: response.usage,
         })
+    }
+
+    /// Send the compaction summarization request with an optional per-request
+    /// output-token cap. `max_tokens` of `None` uses the endpoint default.
+    async fn compaction_chat(
+        &self,
+        messages: &[Message],
+        max_tokens: Option<u32>,
+        cancellation: &Cancellation,
+    ) -> Result<ChatResponse> {
+        let started = Instant::now();
+        if trace::enabled() {
+            trace::event(
+                "compaction.request",
+                json!({
+                    "messages": messages.len(),
+                    "max_tokens": max_tokens,
+                }),
+            );
+        }
+        let timeout = Duration::from_secs(self.runtime.max_turn_secs);
+        let response = tokio::select! {
+            _ = cancellation.cancelled() => return Err(HiloError::Cancelled),
+            result = tokio::time::timeout(
+                timeout,
+                self.provider.chat(ChatRequest {
+                    messages: messages.to_vec(),
+                    tools: Vec::new(),
+                    temperature: None,
+                    max_tokens,
+                }),
+            ) => match result {
+                Ok(response) => response?,
+                Err(_) => return Err(HiloError::Timeout(self.runtime.max_turn_secs)),
+            },
+        };
+        if cancellation.is_cancelled() {
+            return Err(HiloError::Cancelled);
+        }
+        if trace::enabled() {
+            trace::event(
+                "compaction.response",
+                json!({
+                    "elapsed_ms": started.elapsed().as_millis() as u64,
+                    "finish_reason": response.finish_reason,
+                    "text": trace::preview(&response.content),
+                    "reasoning": trace::preview(&response.reasoning),
+                    "usage": response.usage,
+                }),
+            );
+        }
+        Ok(response)
     }
 
     /// Run one user turn to completion: prompt, tool loop, final answer.
@@ -342,6 +462,71 @@ impl Agent {
         ui: &mut U,
         cancellation: &Cancellation,
     ) -> Result<TurnOutcome> {
+        let started = Instant::now();
+        let session_id = session.meta.id.clone();
+        if trace::enabled() {
+            trace::event(
+                "turn.start",
+                json!({
+                    "session": session_id,
+                    "endpoint": self.provider.name(),
+                    "provider": self.provider.kind(),
+                    "model": self.provider.model(),
+                    "prompt": trace::preview(input),
+                    "max_tool_iterations": self.runtime.max_tool_iterations,
+                    "compaction_max_tokens": self.runtime.compaction_max_tokens,
+                }),
+            );
+        }
+        let result = self
+            .run_turn_inner(
+                store,
+                session,
+                input,
+                project_instructions,
+                ui,
+                cancellation,
+            )
+            .await;
+        if trace::enabled() {
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            match &result {
+                Ok(outcome) => trace::event(
+                    "turn.end",
+                    json!({
+                        "session": session_id,
+                        "outcome": "ok",
+                        "text_chars": outcome.text.chars().count(),
+                        "empty": outcome.text.trim().is_empty(),
+                        "tool_calls": outcome.tool_calls,
+                        "input_tokens": outcome.total_usage.input_tokens,
+                        "output_tokens": outcome.total_usage.output_tokens,
+                        "elapsed_ms": elapsed_ms,
+                    }),
+                ),
+                Err(error) => trace::error(
+                    "turn.error",
+                    json!({
+                        "session": session_id,
+                        "outcome": "error",
+                        "error": error.to_string(),
+                        "elapsed_ms": elapsed_ms,
+                    }),
+                ),
+            }
+        }
+        result
+    }
+
+    async fn run_turn_inner<U: AgentUi>(
+        &self,
+        store: &SessionStore,
+        session: &mut Session,
+        input: &str,
+        project_instructions: Option<&str>,
+        ui: &mut U,
+        cancellation: &Cancellation,
+    ) -> Result<TurnOutcome> {
         if input.trim().is_empty() {
             return Err(HiloError::Config("empty user message".to_string()));
         }
@@ -362,6 +547,7 @@ impl Agent {
         let mut total_usage = TokenUsage::default();
         let mut context_tokens = None;
         let mut last_context_tokens = session.meta.last_context_tokens;
+        let mut request_index = 0usize;
 
         for _ in 0..self.runtime.max_tool_iterations {
             if cancellation.is_cancelled() {
@@ -390,9 +576,13 @@ impl Agent {
                 messages,
                 tools: definitions.clone(),
                 temperature: None,
+                max_tokens: None,
             };
 
-            let response = self.stream_response(request, ui, cancellation).await?;
+            request_index += 1;
+            let response = self
+                .stream_response(request, ui, cancellation, &session.meta.id, request_index)
+                .await?;
             ui.on_usage(&response.usage);
             total_usage.accumulate(&response.usage);
             if let Some(input) = response.usage.input_tokens {
@@ -401,6 +591,21 @@ impl Agent {
             let response_usage = response.usage.clone();
             let response_tokens = usage_total(&response_usage);
             session.meta.last_context_tokens = response_tokens;
+
+            if trace::enabled() && response.text.trim().is_empty() && response.tool_calls.is_empty()
+            {
+                trace::warn(
+                    "assistant.empty",
+                    json!({
+                        "session": session.meta.id,
+                        "request": request_index,
+                        "finish_reason": response.finish_reason,
+                        "reasoning": trace::preview(&response.reasoning),
+                        "input_tokens": response.usage.input_tokens,
+                        "output_tokens": response.usage.output_tokens,
+                    }),
+                );
+            }
 
             if !response.reasoning.trim().is_empty() {
                 store.append(
@@ -503,16 +708,36 @@ impl Agent {
         request: ChatRequest,
         ui: &mut U,
         cancellation: &Cancellation,
+        session_id: &str,
+        request_index: usize,
     ) -> Result<StreamedResponse> {
         if cancellation.is_cancelled() {
             return Err(HiloError::Cancelled);
         }
 
-        let mut stream = self.provider.stream_chat(request).await?;
+        let started = Instant::now();
+        let mut stream = match self.provider.stream_chat(request).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                if trace::enabled() {
+                    trace::error(
+                        "assistant.request_error",
+                        json!({
+                            "session": session_id,
+                            "request": request_index,
+                            "elapsed_ms": started.elapsed().as_millis() as u64,
+                            "error": error.to_string(),
+                        }),
+                    );
+                }
+                return Err(error);
+            }
+        };
         let mut text = String::new();
         let mut reasoning = String::new();
         let mut tool_calls = Vec::new();
         let mut usage = TokenUsage::default();
+        let mut finish_reason = None;
         let mut cancel_rx = cancellation.subscribe();
 
         loop {
@@ -542,16 +767,36 @@ impl Agent {
                 }
                 StreamEvent::ToolCall(call) => tool_calls.push(call),
                 StreamEvent::Usage(token_usage) => usage = token_usage,
-                StreamEvent::Done => {}
+                StreamEvent::Done {
+                    finish_reason: reason,
+                } => finish_reason = reason,
             }
         }
 
-        Ok(StreamedResponse {
+        let response = StreamedResponse {
             text,
             reasoning,
             tool_calls,
             usage,
-        })
+            finish_reason,
+        };
+        if trace::enabled() {
+            trace::event(
+                "assistant.response",
+                json!({
+                    "session": session_id,
+                    "request": request_index,
+                    "elapsed_ms": started.elapsed().as_millis() as u64,
+                    "finish_reason": response.finish_reason,
+                    "text": trace::preview(&response.text),
+                    "reasoning": trace::preview(&response.reasoning),
+                    "tool_calls": response.tool_calls.len(),
+                    "input_tokens": response.usage.input_tokens,
+                    "output_tokens": response.usage.output_tokens,
+                }),
+            );
+        }
+        Ok(response)
     }
 
     /// Resolve, approve, and execute a single tool call.
@@ -579,6 +824,7 @@ impl Agent {
                 call.name,
                 self.tools.names().join(", ")
             ));
+            trace_tool_outcome(&call.name, &outcome, Instant::now());
             ui.on_tool_result(call, &outcome, scope.clone());
             return Ok(outcome);
         }
@@ -589,6 +835,18 @@ impl Agent {
             Some(tool) => tool.risk(&call.arguments),
             None => program::risk(),
         };
+        let tool_started = Instant::now();
+        if trace::enabled() {
+            trace::event(
+                "tool.start",
+                json!({
+                    "tool": call.name,
+                    "risk": risk,
+                    "depth": scope.depth,
+                    "arguments": trace::preview(&call.arguments.to_string()),
+                }),
+            );
+        }
         ui.on_tool_pending(call, scope.clone());
 
         match self.permissions.decide_for(&call.name, risk) {
@@ -641,6 +899,7 @@ impl Agent {
                             "permission denied by user for tool '{}'",
                             call.name
                         ));
+                        trace_tool_outcome(&call.name, &outcome, tool_started);
                         ui.on_tool_result(call, &outcome, scope.clone());
                         return Ok(outcome);
                     }
@@ -649,6 +908,7 @@ impl Agent {
             Decision::Deny => {
                 let outcome =
                     ToolOutcome::error(format!("permission policy denied tool '{}'", call.name));
+                trace_tool_outcome(&call.name, &outcome, tool_started);
                 ui.on_tool_result(call, &outcome, scope.clone());
                 return Ok(outcome);
             }
@@ -704,6 +964,7 @@ impl Agent {
             }
         };
 
+        trace_tool_outcome(&call.name, &outcome, tool_started);
         ui.on_tool_result(call, &outcome, scope.clone());
         Ok(outcome)
     }
@@ -896,6 +1157,35 @@ fn compaction_prompt(instructions: Option<&str>) -> String {
     prompt
 }
 
+/// Build a diagnostic message for an empty compaction summary, noting the
+/// finish reason and whether the model produced reasoning but no answer, so a
+/// reasoning model that exhausted its output budget is distinguishable from a
+/// model that simply returned nothing.
+fn empty_summary_message(response: &ChatResponse) -> String {
+    let mut message = String::from("compaction returned an empty summary");
+    let mut details = Vec::new();
+    if let Some(reason) = response.finish_reason.as_deref() {
+        details.push(format!("finish_reason: {reason}"));
+    }
+    let reasoning_len = response.reasoning.trim().len();
+    if reasoning_len > 0 {
+        details.push(format!("{reasoning_len} chars of reasoning, no answer"));
+    }
+    if response.finish_reason.as_deref() == Some("length") {
+        details.push(
+            "output budget exhausted before the summary; raise \
+             [runtime].compaction_max_tokens"
+                .to_string(),
+        );
+    }
+    if !details.is_empty() {
+        message.push_str(" (");
+        message.push_str(&details.join("; "));
+        message.push(')');
+    }
+    message
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -912,5 +1202,24 @@ mod tests {
         ] {
             assert!(prompt.contains(expected), "missing {expected}");
         }
+    }
+
+    #[test]
+    fn empty_summary_message_is_diagnostic() {
+        // A length-truncated response with reasoning points at the budget.
+        let truncated = ChatResponse {
+            content: String::new(),
+            reasoning: "thinking hard".to_string(),
+            finish_reason: Some("length".to_string()),
+            ..ChatResponse::default()
+        };
+        let message = empty_summary_message(&truncated);
+        assert!(message.contains("empty summary"));
+        assert!(message.contains("finish_reason: length"));
+        assert!(message.contains("compaction_max_tokens"));
+
+        // A truly empty response gives no misleading budget hint.
+        let message = empty_summary_message(&ChatResponse::default());
+        assert_eq!(message, "compaction returned an empty summary");
     }
 }

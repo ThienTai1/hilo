@@ -17,6 +17,7 @@ pub mod sandbox;
 pub mod session;
 pub mod subagent;
 pub mod tools;
+pub mod trace;
 pub mod update;
 
 pub use error::{HiloError, Result};

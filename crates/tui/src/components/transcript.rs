@@ -10,6 +10,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
+use std::sync::{Arc, LazyLock};
 
 /// Visual row range occupied by one transcript entry in content coordinates
 /// (before viewport scrolling).
@@ -59,26 +60,163 @@ impl TranscriptLayout {
     }
 }
 
+#[cfg(test)]
 struct Composed {
     lines: Vec<Line<'static>>,
     owners: Vec<Option<usize>>,
-    backgrounds: Vec<Option<Color>>,
 }
 
-fn compose(state: &TuiState, width: u16) -> Composed {
+/// Cached rendering for one transcript entry. Tool cards that are still
+/// running are rendered fresh each frame because they show a spinner and
+/// elapsed time; every other entry is only re-rendered when its content or
+/// presentation flags change or the transcript width changes.
+struct CachedEntry {
+    key: EntryVisualKey,
+    lines: Arc<[Line<'static>]>,
+    heights: Arc<[usize]>,
+    height: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EntryVisualKey {
+    revision: u64,
+    expanded: bool,
+    tool_running: bool,
+    tool_error: bool,
+    tool_pending_approval: bool,
+    tool_cancelled: bool,
+    tool_depth: usize,
+    has_ui_detail: bool,
+}
+
+/// Per-state transcript render cache. Lives behind a `RefCell` on [`TuiState`]
+/// so render helpers can keep their `&TuiState` signature.
+#[derive(Default)]
+pub(crate) struct TranscriptCache {
+    width: u16,
+    entries: Vec<CachedEntry>,
+}
+
+impl TranscriptCache {
+    pub(crate) fn invalidate(&mut self) {
+        self.entries.clear();
+    }
+}
+
+struct Block {
+    owner: Option<usize>,
+    background: Option<Color>,
+    lines: Arc<[Line<'static>]>,
+    heights: Arc<[usize]>,
+    height: usize,
+}
+
+fn entry_visual_key(entry: &TranscriptEntry) -> EntryVisualKey {
+    EntryVisualKey {
+        revision: entry.revision,
+        expanded: entry.expanded,
+        tool_running: entry.tool_running,
+        tool_error: entry.tool_error,
+        tool_pending_approval: entry.tool_pending_approval,
+        tool_cancelled: entry.tool_cancelled,
+        tool_depth: entry.tool_depth,
+        has_ui_detail: entry.ui_detail.is_some(),
+    }
+}
+
+fn rendered_lines(
+    lines: Vec<Line<'static>>,
+    width: u16,
+) -> (Arc<[Line<'static>]>, Arc<[usize]>, usize) {
+    let heights: Vec<usize> = lines
+        .iter()
+        .map(|line| scrollable::line_height(line, width))
+        .collect();
+    let height = heights.iter().sum();
+    (Arc::from(lines), Arc::from(heights), height)
+}
+
+fn blank_block() -> Block {
+    static LINES: LazyLock<Arc<[Line<'static>]>> = LazyLock::new(|| Arc::from([Line::from("")]));
+    static HEIGHTS: LazyLock<Arc<[usize]>> = LazyLock::new(|| Arc::from([1usize]));
+    Block {
+        owner: None,
+        background: None,
+        lines: Arc::clone(&LINES),
+        heights: Arc::clone(&HEIGHTS),
+        height: 1,
+    }
+}
+
+fn text_block(
+    speaker: Speaker,
+    text: &str,
+    expanded: bool,
+    width: u16,
+    owner: Option<usize>,
+    background: Option<Color>,
+) -> Block {
     let mut lines = Vec::new();
-    let mut owners: Vec<Option<usize>> = Vec::new();
-    let mut backgrounds: Vec<Option<Color>> = Vec::new();
+    append_text(&mut lines, speaker, text, expanded, width as usize);
+    let (lines, heights, height) = rendered_lines(lines, width);
+    Block {
+        owner,
+        background,
+        lines,
+        heights,
+        height,
+    }
+}
+
+fn build_blocks(state: &TuiState, width: u16) -> Vec<Block> {
+    let mut cache = state.transcript_cache.borrow_mut();
+    if cache.width != width {
+        cache.entries.clear();
+        cache.width = width;
+    }
+    cache.entries.truncate(state.entries.len());
+    let mut blocks = Vec::new();
     for (index, entry) in state.entries.iter().enumerate() {
         if index > 0 {
-            lines.push(Line::from(""));
-            owners.push(None);
-            backgrounds.push(None);
+            blocks.push(blank_block());
         }
-        let start = lines.len();
-        append_entry(&mut lines, entry, state.tick, width as usize);
-        let produced = lines.len() - start;
-        owners.extend(std::iter::repeat_n(Some(index), produced));
+        let key = entry_visual_key(entry);
+        // Running tool cards animate every tick, so recompute only them.
+        let cached = if entry.tool_running {
+            None
+        } else {
+            cache
+                .entries
+                .get(index)
+                .filter(|cached| cached.key == key)
+                .map(|cached| {
+                    (
+                        Arc::clone(&cached.lines),
+                        Arc::clone(&cached.heights),
+                        cached.height,
+                    )
+                })
+        };
+        let (lines, heights, height) = match cached {
+            Some(cached) => cached,
+            None => {
+                let mut rendered = Vec::new();
+                append_entry(&mut rendered, entry, state.tick, width as usize);
+                let (lines, heights, height) = rendered_lines(rendered, width);
+                let updated = CachedEntry {
+                    key,
+                    lines: Arc::clone(&lines),
+                    heights: Arc::clone(&heights),
+                    height,
+                };
+                if index == cache.entries.len() {
+                    cache.entries.push(updated);
+                } else {
+                    cache.entries[index] = updated;
+                }
+                (lines, heights, height)
+            }
+        };
         let background = if state.is_entry_selected(index) {
             Some(theme::selection_background())
         } else {
@@ -88,35 +226,36 @@ fn compose(state: &TuiState, width: u16) -> Composed {
                 _ => None,
             }
         };
-        backgrounds.extend(std::iter::repeat_n(background, produced));
+        blocks.push(Block {
+            owner: Some(index),
+            background,
+            lines,
+            heights,
+            height,
+        });
     }
     if state.show_reasoning && !state.reasoning.is_empty() {
-        let start = lines.len();
-        append_entry(
-            &mut lines,
-            &TranscriptEntry::new(Speaker::Reasoning, state.reasoning.clone()),
-            state.tick,
-            width as usize,
-        );
-        owners.extend(std::iter::repeat_n(None, lines.len() - start));
-        backgrounds.extend(std::iter::repeat_n(
+        blocks.push(text_block(
+            Speaker::Reasoning,
+            &state.reasoning,
+            false,
+            width,
+            None,
             Some(theme::reasoning_background()),
-            lines.len() - start,
         ));
     }
     if !state.streaming.is_empty() {
-        let start = lines.len();
-        append_entry(
-            &mut lines,
-            &TranscriptEntry::new(Speaker::Assistant, state.streaming.clone()),
-            state.tick,
-            width as usize,
-        );
-        owners.extend(std::iter::repeat_n(None, lines.len() - start));
-        backgrounds.extend(std::iter::repeat_n(None, lines.len() - start));
+        blocks.push(text_block(
+            Speaker::Assistant,
+            &state.streaming,
+            false,
+            width,
+            None,
+            None,
+        ));
     }
-    if lines.is_empty() {
-        let placeholder = [
+    if blocks.is_empty() {
+        let mut lines = vec![
             Line::from(""),
             Line::from(Span::styled(
                 " Ask about this project, make a change, or run a check.",
@@ -128,16 +267,11 @@ fn compose(state: &TuiState, width: u16) -> Composed {
                 Style::default().fg(theme::warning()),
             )),
         ];
-        lines.extend(placeholder);
-        owners.extend(std::iter::repeat_n(None, 4));
-        backgrounds.extend(std::iter::repeat_n(None, 4));
         if state.context_files.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  No project instruction files loaded",
                 Style::default().fg(theme::muted()),
             )));
-            owners.push(None);
-            backgrounds.push(None);
         } else {
             lines.extend(state.context_files.iter().map(|file| {
                 Line::from(Span::styled(
@@ -145,36 +279,32 @@ fn compose(state: &TuiState, width: u16) -> Composed {
                     Style::default().fg(theme::muted()),
                 ))
             }));
-            owners.extend(std::iter::repeat_n(None, state.context_files.len()));
-            backgrounds.extend(std::iter::repeat_n(None, state.context_files.len()));
         }
+        let (lines, heights, height) = rendered_lines(lines, width);
+        blocks.push(Block {
+            owner: None,
+            background: None,
+            lines,
+            heights,
+            height,
+        });
     }
-    Composed {
-        lines,
-        owners,
-        backgrounds,
-    }
+    blocks
 }
 
-fn layout_composed(
-    composed: &Composed,
+fn layout_blocks(
+    blocks: &[Block],
     area: Rect,
     from_bottom: usize,
 ) -> (TranscriptLayout, scrollable::Viewport) {
-    let width = area.width.saturating_sub(1);
     let mut regions = Vec::new();
     let mut background_regions = Vec::new();
     let mut current: Option<EntryRegion> = None;
     let mut current_background: Option<BackgroundRegion> = None;
     let mut total = 0usize;
-    for ((line, owner), background) in composed
-        .lines
-        .iter()
-        .zip(composed.owners.iter().copied())
-        .zip(composed.backgrounds.iter().copied())
-    {
-        let height = scrollable::line_height(line, width);
-        match owner {
+    for block in blocks {
+        let height = block.height;
+        match block.owner {
             Some(entry_index) => match &mut current {
                 Some(region) if region.entry_index == entry_index => region.end += height,
                 _ => {
@@ -194,7 +324,7 @@ fn layout_composed(
                 }
             }
         }
-        match background {
+        match block.background {
             Some(color) => match &mut current_background {
                 Some(region) if region.color == color => region.end += height,
                 _ => {
@@ -234,17 +364,85 @@ fn layout_composed(
     (layout, viewport)
 }
 
+/// Collect only the logical lines intersecting the visible row range. Wrapped
+/// lines are handled with `scroll_y` rows into the first collected line, so
+/// scrolling a huge transcript never asks Ratatui to wrap all history.
+fn visible_lines(
+    blocks: &[Block],
+    view_start: usize,
+    view_end: usize,
+    state: &TuiState,
+) -> (Vec<Line<'static>>, usize) {
+    let query = state.search_query.trim();
+    let current = state.search_matches.get(state.search_match_index).copied();
+    let highlight = !query.is_empty();
+    let mut lines = Vec::new();
+    let mut scroll_y = 0usize;
+    let mut first = true;
+    let mut block_start = 0usize;
+    for block in blocks {
+        let block_end = block_start.saturating_add(block.height);
+        if block_end <= view_start {
+            block_start = block_end;
+            continue;
+        }
+        if block_start >= view_end {
+            break;
+        }
+        let mut line_start = block_start;
+        for (line, &line_height) in block.lines.iter().zip(block.heights.iter()) {
+            let line_end = line_start.saturating_add(line_height);
+            if line_end > view_start && line_start < view_end {
+                if first {
+                    scroll_y = view_start.saturating_sub(line_start);
+                    first = false;
+                }
+                let mut line = line.clone();
+                if highlight
+                    && let Some(index) = block.owner
+                    && state.search_matches.binary_search(&index).is_ok()
+                {
+                    line.spans = highlight_spans(
+                        std::mem::take(&mut line.spans),
+                        query,
+                        current == Some(index),
+                    );
+                }
+                lines.push(line);
+            }
+            line_start = line_end;
+            if line_start >= view_end {
+                break;
+            }
+        }
+        block_start = block_end;
+    }
+    (lines, scroll_y)
+}
+
 #[cfg(test)]
 pub(crate) fn layout(state: &TuiState, area: Rect) -> TranscriptLayout {
-    let mut composed = compose(state, area.width.saturating_sub(1));
-    highlight_search(&mut composed, state);
-    layout_composed(&composed, area, state.scroll_from_bottom).0
+    let blocks = build_blocks(state, area.width.saturating_sub(1));
+    layout_blocks(&blocks, area, state.scroll_from_bottom).0
+}
+
+#[cfg(test)]
+fn compose(state: &TuiState, width: u16) -> Composed {
+    let blocks = build_blocks(state, width);
+    let mut lines = Vec::new();
+    let mut owners = Vec::new();
+    for block in blocks {
+        let count = block.lines.len();
+        lines.extend(block.lines.iter().cloned());
+        owners.extend(std::iter::repeat_n(block.owner, count));
+    }
+    Composed { lines, owners }
 }
 
 pub(crate) fn transcript(f: &mut Frame, area: Rect, state: &mut TuiState) -> TranscriptLayout {
-    let mut composed = compose(state, area.width.saturating_sub(1));
-    highlight_search(&mut composed, state);
-    let (mut layout, mut viewport) = layout_composed(&composed, area, state.scroll_from_bottom);
+    let width = area.width.saturating_sub(1);
+    let blocks = build_blocks(state, width);
+    let (mut layout, mut viewport) = layout_blocks(&blocks, area, state.scroll_from_bottom);
     if let Some(index) = state.scroll_to_entry.take()
         && let Some(region) = layout
             .regions
@@ -257,16 +455,20 @@ pub(crate) fn transcript(f: &mut Frame, area: Rect, state: &mut TuiState) -> Tra
         let from_bottom = max_scroll.saturating_sub(desired);
         if from_bottom != state.scroll_from_bottom {
             state.scroll_from_bottom = from_bottom;
-            (layout, viewport) = layout_composed(&composed, area, state.scroll_from_bottom);
+            (layout, viewport) = layout_blocks(&blocks, area, state.scroll_from_bottom);
         }
     }
-    scrollable::render(f, area, composed.lines, viewport);
+    let view_start = viewport.offset;
+    let view_end = view_start.saturating_add(area.height as usize);
+    let (lines, scroll_y) = visible_lines(&blocks, view_start, view_end, state);
+    scrollable::render(f, area, lines, scroll_y, viewport);
     paint_backgrounds(f, area, &layout);
     layout
 }
 
-/// Paint case-insensitive search hits over every matching transcript entry.
-/// The active match uses the accent color; other hits use warning.
+/// Paint case-insensitive search hits over a flattened composition. Used by
+/// transcript tests; the live path highlights only visible lines.
+#[cfg(test)]
 fn highlight_search(composed: &mut Composed, state: &TuiState) {
     let query = state.search_query.trim();
     if query.is_empty() {
@@ -280,8 +482,11 @@ fn highlight_search(composed: &mut Composed, state: &TuiState) {
         if state.search_matches.binary_search(&index).is_err() {
             continue;
         }
-        let spans = std::mem::take(&mut line.spans);
-        line.spans = highlight_spans(spans, query, current == Some(index));
+        line.spans = highlight_spans(
+            std::mem::take(&mut line.spans),
+            query,
+            current == Some(index),
+        );
     }
 }
 
@@ -388,8 +593,18 @@ fn append_entry(
         tool_card::append(lines, entry, tick, width);
         return;
     }
-    if entry.speaker == Speaker::Divider {
-        let label = format!(" {} ", entry.text.trim());
+    append_text(lines, entry.speaker, &entry.text, entry.expanded, width);
+}
+
+fn append_text(
+    lines: &mut Vec<Line<'static>>,
+    speaker: Speaker,
+    text: &str,
+    expanded: bool,
+    width: usize,
+) {
+    if speaker == Speaker::Divider {
+        let label = format!(" {} ", text.trim());
         let label_width = label.chars().count();
         let target = width.max(label_width + 2);
         let remaining = target - label_width;
@@ -407,7 +622,7 @@ fn append_entry(
         ]));
         return;
     }
-    let (label, color) = match entry.speaker {
+    let (label, color) = match speaker {
         Speaker::User => ("", theme::accent()),
         Speaker::Assistant => ("", theme::assistant()),
         Speaker::Reasoning => ("", theme::muted()),
@@ -415,9 +630,9 @@ fn append_entry(
         Speaker::Error => ("error", theme::error()),
         Speaker::Divider | Speaker::Tool => unreachable!(),
     };
-    if entry.speaker == Speaker::Reasoning {
-        let (summary, detail) = entry.text.split_once('\n').unwrap_or((&entry.text, ""));
-        let marker = if entry.expanded { "▾" } else { "▸" };
+    if speaker == Speaker::Reasoning {
+        let (summary, detail) = text.split_once('\n').unwrap_or((text, ""));
+        let marker = if expanded { "▾" } else { "▸" };
         lines.push(Line::from(Span::styled(
             format!(" {marker} {summary}"),
             Style::default()
@@ -425,7 +640,7 @@ fn append_entry(
                 .bg(theme::reasoning_background())
                 .add_modifier(Modifier::BOLD),
         )));
-        if entry.expanded && !detail.is_empty() {
+        if expanded && !detail.is_empty() {
             lines.extend(detail.lines().map(|line| {
                 Line::from(Span::styled(
                     format!("    {line}"),
@@ -437,17 +652,20 @@ fn append_entry(
         }
         return;
     }
-    for (index, text) in entry.text.lines().enumerate() {
+    for (index, line_text) in text.lines().enumerate() {
         let prefix = if index == 0 {
             format!("  {label:<5} ")
         } else {
             "         ".into()
         };
-        if entry.speaker == Speaker::Assistant {
-            lines.extend(markdown::render(text, Style::default().fg(theme::body())));
-        } else if entry.speaker == Speaker::User {
+        if speaker == Speaker::Assistant {
+            lines.extend(markdown::render(
+                line_text,
+                Style::default().fg(theme::body()),
+            ));
+        } else if speaker == Speaker::User {
             lines.push(Line::from(Span::styled(
-                format!(" {text} "),
+                format!(" {line_text} "),
                 Style::default()
                     .fg(theme::strong())
                     .bg(theme::user_background()),
@@ -458,7 +676,7 @@ fn append_entry(
                     prefix,
                     Style::default().fg(color).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(text.to_owned(), Style::default().fg(theme::strong())),
+                Span::styled(line_text.to_owned(), Style::default().fg(theme::strong())),
             ]));
         }
     }
@@ -690,6 +908,35 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn transcript_cache_reuses_unchanged_entries_and_refreshes_mutated_ones() {
+        let mut state = state();
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::User, "question"));
+        state.entries.push(TranscriptEntry::new(
+            Speaker::Tool,
+            "bash\n{\"command\":\"echo hi\"}",
+        ));
+        let area = Rect::new(0, 0, 60, 10);
+
+        let _ = layout(&state, area);
+        let user_lines = Arc::clone(&state.transcript_cache.borrow().entries[0].lines);
+        let tool_lines = Arc::clone(&state.transcript_cache.borrow().entries[1].lines);
+
+        let _ = layout(&state, area);
+        let cache = state.transcript_cache.borrow();
+        assert!(Arc::ptr_eq(&user_lines, &cache.entries[0].lines));
+        assert!(Arc::ptr_eq(&tool_lines, &cache.entries[1].lines));
+        drop(cache);
+
+        state.entries[1].tool_error = true;
+        let _ = layout(&state, area);
+        let cache = state.transcript_cache.borrow();
+        assert!(Arc::ptr_eq(&user_lines, &cache.entries[0].lines));
+        assert!(!Arc::ptr_eq(&tool_lines, &cache.entries[1].lines));
+    }
+
     #[test]
     fn search_highlights_text_and_marks_the_active_match() {
         let mut state = state();

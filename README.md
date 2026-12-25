@@ -378,6 +378,8 @@ hilo --code-mode                      # advertise the execute tool instead
 | `-t, --tui` | Launch the full-screen Ratatui interface |
 | `--code-mode` | Advertise one `execute` tool that runs scripts |
 | `--list-sessions` | List sessions for this project, then exit |
+| `--trace` | Write an opt-in JSONL diagnostic trace for this run |
+| `--trace-file <FILE>` | Use a specific trace file (implies tracing) |
 | `-v, --verbose` | Enable debug logging |
 
 Non-interactive runs cannot answer approval or `ask_user` prompts, so operations
@@ -672,6 +674,20 @@ Hilo exposes nine built-in tools in direct mode:
 | `web_search` | Search the public web with TinyFish TinySearch | Read-only |
 | `web_fetch` | Fetch an HTTP(S) URL, converting HTML to Markdown by default | Read-only |
 
+Opt in to `[web_v2] enabled = true` (or `HILO_WEB_V2_ENABLED=true`) to add two
+CDP-backed tools that require a local Chrome/Chromium install:
+
+- `web_search_v2` — keyless headless-Chrome web search (DuckDuckGo, Google, or
+  Bing), read-only.
+- `computer_use` — persistent browser computer use: `navigate`, `snapshot`
+  (visible text and interactive elements with click coordinates), `screenshot`
+  (saved under `.hilo/screenshots/` by default or to a repository `path`;
+  `inline: true` returns a capped PNG data URL), `click`, `move`, `type`, `key`,
+  `scroll`, `wait`, `back`, `forward`, `reload`, `resize`, and `close`.
+  Clicks, typing, keys, movement, and scrolling are `External` and ask for
+  approval; screenshots are repository writes unless `inline: true`. Automatic
+  screenshots are gitignored and pruned to the newest 50 files.
+
 `ask_user` accepts up to five questions per call, each with 2–6 options and an
 optional custom/free-text answer. In the TUI it opens a modal; in the line CLI
 it prints numbered choices and reads selections from stdin. Question prompts are
@@ -889,6 +905,18 @@ RUST_LOG=hilo=debug hilo --print "hello"
 
 API keys, authorization headers, and full source files are not logged by
 default.
+
+For a persistent, opt-in run trace (turn/provider/tool timings, finish reasons,
+token usage including reasoning-token counts, compaction attempts, and empty
+responses), enable `--trace` or `[trace] enabled = true`. Entries are appended
+as JSON Lines with redacted, character-capped previews (`preview_chars`,
+default 160, `0` for metadata only). Inspect them with:
+
+```bash
+hilo --trace --print "hello"
+hilo trace --last 50
+hilo trace --follow
+```
 
 ---
 

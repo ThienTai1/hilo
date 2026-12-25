@@ -208,3 +208,24 @@ max_tokens = 4096
 # model = "gpt-5"
 # timeout_secs = 60
 # max_tokens = 4096
+
+# Opt-in diagnostic trace written as JSON Lines: turn/provider/tool timings,
+# token usage (including reasoning tokens), finish reasons, compaction
+# attempts, and empty assistant responses. Disabled by default because short
+# redacted previews may include conversation or tool output excerpts.
+# Also configurable with HILO_TRACE=1, HILO_TRACE_FILE, and
+# HILO_TRACE_PREVIEW_CHARS.
+# [trace]
+# enabled = false
+# path = "~/Library/Application Support/hilo/traces/trace.jsonl"
+# preview_chars = 160   # 0 records lengths/metadata only
+
+# Opt-in CDP browser tools: `web_search_v2` and `computer_use`. Requires a
+# local Chrome/Chromium install; disabled by default because they launch one.
+# [web_v2]
+# enabled = true
+# chrome_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+# search_engine = "duckduckgo"   # "duckduckgo", "google", or "bing"
+# headless = true                # recommended for agents
+# no_sandbox = false             # containers/CI only
+# timeout_secs = 30

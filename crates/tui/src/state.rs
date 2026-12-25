@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
@@ -53,6 +54,9 @@ pub struct TranscriptEntry {
     /// Code Mode host calls carry the parent call id and nested depth.
     pub tool_parent_id: Option<String>,
     pub tool_depth: usize,
+    /// Bumped whenever text or presentation fields change so the transcript
+    /// render cache can reuse unchanged blocks across frames.
+    pub(crate) revision: u64,
 }
 impl TranscriptEntry {
     pub(crate) fn new(s: Speaker, t: impl Into<String>) -> Self {
@@ -71,7 +75,12 @@ impl TranscriptEntry {
             tool_elapsed: None,
             tool_parent_id: None,
             tool_depth: 0,
+            revision: 0,
         }
+    }
+
+    pub(crate) fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
     }
 }
 /// One forkable point in the persisted session, shown in the message picker.
@@ -1068,6 +1077,8 @@ pub(crate) fn risk_label(risk: Risk) -> &'static str {
 
 pub struct TuiState {
     pub entries: Vec<TranscriptEntry>,
+    /// Cached rendered transcript blocks, invalidated by entry revisions.
+    pub(crate) transcript_cache: RefCell<crate::tui::components::transcript::TranscriptCache>,
     pub streaming: String,
     pub reasoning: String,
     pub input: String,
@@ -1957,6 +1968,9 @@ impl TuiState {
     pub fn from_session(s: &Session) -> Self {
         let mut x = Self {
             entries: vec![],
+            transcript_cache: RefCell::new(
+                crate::tui::components::transcript::TranscriptCache::default(),
+            ),
             streaming: String::new(),
             reasoning: String::new(),
             input: String::new(),
@@ -2927,6 +2941,7 @@ impl TuiState {
                 }
                 "clear" => {
                     self.entries.clear();
+                    self.transcript_cache.borrow_mut().invalidate();
                     return Action::None;
                 }
                 "reasoning" | "think" => {
@@ -3429,6 +3444,7 @@ impl TuiState {
                 {
                     entry.tool_cancelled = true;
                     entry.tool_error = false;
+                    entry.touch();
                 }
             }
             UiEvent::Approval { info, respond } => {
@@ -3520,6 +3536,7 @@ impl TuiState {
             entry.tool_started_at = Some(Instant::now());
             entry.tool_parent_id = scope.parent_id;
             entry.tool_depth = scope.depth;
+            entry.touch();
             return;
         }
         let mut e = TranscriptEntry::new(Speaker::Tool, format!("{n}  {a}"));
@@ -3548,6 +3565,7 @@ impl TuiState {
             entry.tool_pending_approval = true;
             entry.tool_parent_id = scope.parent_id;
             entry.tool_depth = scope.depth;
+            entry.touch();
             return;
         }
         let mut entry = TranscriptEntry::new(Speaker::Tool, format!("{n}  {a}"));
@@ -3624,6 +3642,7 @@ impl TuiState {
                 e.text.push('\n');
                 e.text.push_str(p);
             }
+            e.touch();
         } else {
             let mut e = TranscriptEntry::new(Speaker::Tool, format!("{n}\n{p}"));
             e.tool_cancelled = cancelled;
@@ -4494,8 +4513,9 @@ impl TuiState {
                     KeyCode::Up => self.focused_entry = rows[current.saturating_sub(1)],
                     KeyCode::Down => self.focused_entry = rows[(current + 1).min(rows.len() - 1)],
                     KeyCode::Enter | KeyCode::Char(' ') => {
-                        self.entries[self.focused_entry].expanded =
-                            !self.entries[self.focused_entry].expanded
+                        let entry = &mut self.entries[self.focused_entry];
+                        entry.expanded = !entry.expanded;
+                        entry.touch();
                     }
                     KeyCode::Char('d') | KeyCode::Char('D') => {
                         if self.entries[self.focused_entry].ui_detail.is_some() {

@@ -195,6 +195,7 @@ impl Provider for OllamaProvider {
 
         let stream: ProviderStream = Box::pin(async_stream::try_stream! {
             let mut buffer = String::new();
+            let mut finish_reason: Option<String> = None;
 
             loop {
                 match bytes.next().await {
@@ -224,14 +225,20 @@ impl Provider for OllamaProvider {
                             }
 
                             if value.get("done").and_then(Value::as_bool).unwrap_or(false) {
+                                finish_reason = value
+                                    .get("done_reason")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string);
                                 yield StreamEvent::Usage(usage_from(&value));
-                                yield StreamEvent::Done;
+                                yield StreamEvent::Done {
+                                    finish_reason: finish_reason.clone(),
+                                };
                                 return;
                             }
                         }
                     }
                     None => {
-                        yield StreamEvent::Done;
+                        yield StreamEvent::Done { finish_reason };
                         return;
                     }
                 }

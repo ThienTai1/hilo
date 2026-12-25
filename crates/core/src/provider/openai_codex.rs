@@ -96,8 +96,9 @@ impl OpenAiCodexProvider {
             "tool_choice": "auto",
             "parallel_tool_calls": true,
         });
-        if self.max_tokens > 0 {
-            body["max_output_tokens"] = json!(self.max_tokens.max(1024));
+        let max_tokens = request.max_tokens.unwrap_or(self.max_tokens);
+        if max_tokens > 0 {
+            body["max_output_tokens"] = json!(max_tokens.max(1024));
         }
         if let Some(temperature) = request.temperature {
             body["temperature"] = json!(temperature);
@@ -276,13 +277,28 @@ impl OpenAiCodexProvider {
                         }
                         "response.completed" | "response.done" | "response.incomplete" => {
                             saw_terminal = true;
-                            if let Some(usage) = value
-                                .get("response")
-                                .and_then(|response| response.get("usage"))
+                            if let Some(response) = value.get("response")
+                                && let Some(usage) = response.get("usage")
                             {
                                 yield StreamEvent::Usage(usage_from(usage));
                             }
-                            yield StreamEvent::Done;
+                            let finish_reason = if event_type == "response.incomplete" {
+                                value
+                                    .get("response")
+                                    .and_then(|response| response.get("incomplete_details"))
+                                    .and_then(|details| details.get("reason"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                                    .or_else(|| Some("incomplete".to_string()))
+                            } else {
+                                value
+                                    .get("response")
+                                    .and_then(|response| response.get("status"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                                    .or_else(|| Some(event_type.to_string()))
+                            };
+                            yield StreamEvent::Done { finish_reason };
                             break 'outer;
                         }
                         "response.failed" => {
@@ -347,13 +363,18 @@ impl Provider for OpenAiCodexProvider {
         let mut reasoning = String::new();
         let mut tool_calls = Vec::new();
         let mut usage = TokenUsage::default();
+        let mut finish_reason = None;
         while let Some(event) = stream.next().await {
             match event? {
                 StreamEvent::Text(text) => content.push_str(&text),
                 StreamEvent::Reasoning(text) => reasoning.push_str(&text),
                 StreamEvent::ToolCall(call) => tool_calls.push(call),
                 StreamEvent::Usage(value) => usage = value,
-                StreamEvent::Done => {}
+                StreamEvent::Done {
+                    finish_reason: reason,
+                } => {
+                    finish_reason = reason;
+                }
             }
         }
         Ok(ChatResponse {
@@ -361,7 +382,7 @@ impl Provider for OpenAiCodexProvider {
             reasoning,
             tool_calls,
             usage,
-            finish_reason: Some("stop".to_string()),
+            finish_reason,
         })
     }
 

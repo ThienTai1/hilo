@@ -66,6 +66,14 @@ auto_approve_destructive = false
 # tool = "bash"
 # risk = "shell"
 
+[web_v2]
+enabled = false               # opt in to web_search_v2 and computer_use
+# chrome_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+search_engine = "duckduckgo"  # "duckduckgo", "google", or "bing"
+headless = true
+no_sandbox = false            # containers/CI only
+timeout_secs = 30
+
 [storage]
 # sessions_dir = "/absolute/path/to/sessions"
 
@@ -265,6 +273,56 @@ clock access. Budgets:
 
 See [ADR 0008](../adr/0008-code-mode.md) for the design and trade-offs.
 
+### Web v2 browser tools
+
+`[web_v2] enabled = true` registers two opt-in tools backed by a local
+Chrome/Chromium over the Chrome DevTools Protocol:
+
+- `web_search_v2` (read-only) launches a browser for one search and returns
+  results like `web_search`, with no search API key.
+- `computer_use` drives a persistent browser page for computer use. Actions are
+  `navigate`, `snapshot`, `screenshot`, `click`, `move`, `type`, `key`,
+  `scroll`, `wait`, `back`, `forward`, `reload`, `resize`, and `close`.
+  `snapshot` returns visible page text plus interactive elements with viewport
+  click coordinates. Screenshots save PNGs under `.hilo/screenshots/` by
+  default (gitignored, pruned to the newest 50) or to an explicit
+  repository-relative `path`; `inline: true` instead returns a capped PNG data
+  URL. Active interactions (`click`, `move`, `type`, `key`, `scroll`) are
+  classified as external and ask for approval; navigation and observation are
+  read-only, and file-writing screenshots are repository writes.
+
+Chrome is discovered automatically or can be pinned with `chrome_path` (or
+`CHROME_PATH`). `no_sandbox` is for containers/CI only. URLs are restricted to
+public `http`/`https` hosts using the same private/loopback guard as `web_fetch`.
+The computer-use session starts on the first `navigate` and is reused for later
+`computer_use` calls within the turn; call `close` when finished.
+
+### Trace log
+
+Tracing is opt-in and appends one JSON object per line. Enable it in
+`[trace]`, per run with `--trace` / `--trace-file`, or via environment
+variables (`HILO_TRACE=1`, `HILO_TRACE_FILE`, `HILO_TRACE_PREVIEW_CHARS`):
+
+```toml
+[trace]
+enabled = true
+path = "~/Library/Application Support/hilo/traces/trace.jsonl" # default <data_dir>/traces/trace.jsonl
+preview_chars = 160   # 0 records lengths and metadata only
+```
+
+Events cover turn timing, HTTP request metadata and status, stream finish
+reasons, raw token usage including `reasoning_tokens`, empty streamed replies,
+compaction attempts, and tool calls/results. API keys and authorization headers
+are never written; common credential shapes in text are redacted, and previews
+are capped by `preview_chars`. Inspect the log with:
+
+```bash
+hilo trace --last 50          # formatted single-line records
+hilo trace --last 50 --json   # raw JSONL
+hilo trace --follow           # keep printing new records
+hilo trace --path             # print the configured trace file path
+```
+
 ## Authentication
 
 Provider credentials are stored outside `config.toml` in a Pi-compatible
@@ -299,6 +357,8 @@ Hilo reads `.env` when present and applies these environment overrides:
 - `OLLAMA_BASE_URL` (local or remote device URL), `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECS`
 - `OLLAMA_THINK` (`true`/`1`/`yes`/`on`) to enable reasoning
 - `HILO_DEFAULT_ENDPOINT`
+- `HILO_WEB_V2_ENABLED`, `HILO_WEB_V2_CHROME_PATH`, `HILO_WEB_V2_ENGINE`,
+  `HILO_WEB_V2_HEADLESS`, `HILO_WEB_V2_TIMEOUT_SECS` for the opt-in CDP tools
 - `HILO_AUTH_FILE` for the credential store path
 - `HILO_GOOGLE_CLIENT_ID`, `HILO_GOOGLE_CLIENT_SECRET` for Google AI Ultra login
 - Provider credential env vars listed under Authentication

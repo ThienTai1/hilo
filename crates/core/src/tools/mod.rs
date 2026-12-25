@@ -9,6 +9,7 @@ pub mod subagent;
 pub mod types;
 pub mod util;
 pub mod web;
+pub mod web_v2;
 pub mod write;
 
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 pub use registry::ToolRegistry;
 pub use types::{Risk, Tool, ToolContext, ToolOutcome};
 pub use web::{WebFetchTool, WebSearchTool};
+pub use web_v2::{ComputerUseTool, WebSearchV2Tool};
 
 /// Build a bounded unified diff for presentation in the TUI.
 pub(crate) fn file_diff(path: &str, before: Option<&str>, after: &str) -> String {

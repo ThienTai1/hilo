@@ -33,6 +33,50 @@ each request.
 | `web_fetch` | `url`, `format`, `timeout_secs` | GET an HTTP(S) URL; HTML to `markdown` (default), `text`, or raw `html` |
 | `ask_user` | `questions` (1–5 each with 2–6 `options`, optional `multi_select` / `allow_custom`) | Prompt the user for choices and an optional custom/follow-up answer; returns structured JSON |
 
+### Opt-in web v2 tools
+
+With `[web_v2] enabled = true` in config (or `HILO_WEB_V2_ENABLED=true`), Hilo
+also registers two Chrome DevTools Protocol tools that are not part of the
+default registry:
+
+| Tool | Arguments | Behaviour |
+|------|-----------|-----------|
+| `web_search_v2` | `query`, optional `max_results` | Keyless headless-Chrome search using DuckDuckGo (default), Google, or Bing; returns titles, URLs, and snippets (max 10) |
+| `computer_use` | `action` plus action-specific fields | Persistent browser computer use over CDP; see actions below |
+
+`computer_use` actions:
+
+- `navigate` (`url`) starts or reuses the browser session and opens a public
+  HTTP(S) URL.
+- `snapshot` (optional `max_chars`, default 8000, max 30000) returns visible page
+  text and up to 120 visible interactive elements with one-based indices,
+  accessible labels, viewport click coordinates `(x, y)`, sizes, focus state,
+  and links.
+- `screenshot` captures a PNG and saves it under `.hilo/screenshots/`
+  (auto-named, gitignored, newest 50 kept). Provide repository-relative `path`
+  to save elsewhere (parent directories are created), or set `inline: true` to
+  skip writing a file and return a capped base64 PNG data URL instead. `path`
+  and `inline: true` cannot be combined.
+- `click` (`x`, `y`, optional `button` `left`/`middle`/`right`, optional
+  `clicks` 1–3), `move` (`x`, `y`), and `scroll` (optional `x`/`y` anchor,
+  `delta_x`, `delta_y`) drive the mouse; omitted scroll coordinates target the
+  viewport centre.
+- `type` (`text`) inserts text at the current focus, and `key` (`key`, optional
+  `modifiers` array of `ctrl`/`alt`/`shift`/`meta`) presses one key such as
+  `Enter`, `Tab`, `Escape`, `ArrowDown`, or `a`.
+- `wait` (optional `millis`, default 1000, max 15000), `back`, `forward`,
+  `reload`, `resize` (`width`, `height` 200–4096), and `close` manage the page
+  and session.
+
+`web_search_v2`, navigation, snapshots, inline-only screenshots, and session
+management are `ReadOnly`. Active interactions (`click`, `move`, `type`, `key`,
+`scroll`) are `External` and ask for approval; file-writing screenshots
+(default or with `path`) are `RepositoryWrite`. Inline screenshots are capped at
+64 KiB raw / the tool output budget. The browser session lasts for the current
+turn, so call `close` when finished. Both tools reject non-public URLs and
+require a local Chrome/Chromium executable (`web_v2.chrome_path` or
+auto-discovery).
+
 `ask_user` is read-only and handled by the agent through `AgentUi::ask_user`
 instead of doing I/O inside the tool. The TUI renders a modal with arrows/Enter,
 Space toggling and `Other` custom input; the CLI prints numbered choices. The

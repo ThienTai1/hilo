@@ -246,6 +246,12 @@ pub struct RuntimeConfig {
     /// Cap on the text a script can return to the model.
     #[serde(default = "default_program_max_output_bytes")]
     pub program_max_output_bytes: usize,
+    /// Output-token budget for a compaction summary. Reasoning models can
+    /// spend the endpoint's default `max_tokens` entirely on thinking, which
+    /// leaves the summary empty; compaction retries once with this larger
+    /// budget when that happens. Set to 0 to disable the retry override.
+    #[serde(default = "default_compaction_max_tokens")]
+    pub compaction_max_tokens: u32,
     /// Opt-in OS sandbox for `bash`. Defaults to off (commands run with your
     /// normal user permissions).
     #[serde(default)]
@@ -961,6 +967,74 @@ pub struct Config {
     pub settings: SettingsConfig,
     #[serde(default)]
     pub mcp: McpConfig,
+    #[serde(default)]
+    pub web_v2: WebV2Config,
+    #[serde(default)]
+    pub trace: TraceConfig,
+}
+
+/// Opt-in diagnostic trace written as JSON Lines. Disabled by default because
+/// trace files can contain short excerpts of conversation and tool output.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraceConfig {
+    /// Write trace events for turns, model calls, compaction, and tools.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Trace file path. Defaults to `<data_dir>/traces/trace.jsonl`.
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+    /// Maximum characters included in text/reasoning previews. Set to 0 to
+    /// record only lengths and metadata.
+    #[serde(default = "default_trace_preview_chars")]
+    pub preview_chars: usize,
+}
+
+impl Default for TraceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            path: None,
+            preview_chars: default_trace_preview_chars(),
+        }
+    }
+}
+
+/// Opt-in configuration for the Chrome DevTools Protocol web search
+/// (`web_search_v2`). Disabled by default because it launches a real browser;
+/// enable it to give the agent keyless, JavaScript-rendered web search.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebV2Config {
+    /// Register the `web_search_v2` tool when true.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Explicit Chrome/Chromium executable; discovered automatically when None.
+    #[serde(default)]
+    pub chrome_path: Option<String>,
+    /// Search engine to drive: "duckduckgo" (default), "google", or "bing".
+    #[serde(default = "default_web_v2_engine")]
+    pub search_engine: String,
+    /// Run Chrome headless (recommended for agents).
+    #[serde(default = "default_true")]
+    pub headless: bool,
+    /// Pass `--no-sandbox` to Chrome; only for containers/CI.
+    #[serde(default)]
+    pub no_sandbox: bool,
+    /// Per-command and per-page timeout in seconds.
+    #[serde(default = "default_web_v2_timeout")]
+    pub timeout_secs: u64,
+}
+
+impl Default for WebV2Config {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            chrome_path: None,
+            search_engine: default_web_v2_engine(),
+            headless: true,
+            no_sandbox: false,
+            timeout_secs: default_web_v2_timeout(),
+        }
+    }
 }
 
 /// Configured MCP servers. Servers stay connected only when the user opens
@@ -1068,10 +1142,61 @@ impl Config {
             self.default_endpoint = env::var("HILO_DEFAULT_ENDPOINT").ok();
         }
 
+        if let Ok(enabled) = env::var("HILO_WEB_V2_ENABLED") {
+            self.web_v2.enabled = matches!(
+                enabled.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
+        if let Ok(path) = env::var("HILO_WEB_V2_CHROME_PATH")
+            && !path.trim().is_empty()
+        {
+            self.web_v2.chrome_path = Some(path);
+        }
+        if let Ok(engine) = env::var("HILO_WEB_V2_ENGINE")
+            && !engine.trim().is_empty()
+        {
+            self.web_v2.search_engine = engine;
+        }
+        if let Ok(headless) = env::var("HILO_WEB_V2_HEADLESS") {
+            self.web_v2.headless = matches!(
+                headless.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
+        if let Some(timeout) = env::var("HILO_WEB_V2_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            self.web_v2.timeout_secs = timeout;
+        }
+        if let Some(budget) = env::var("HILO_COMPACTION_MAX_TOKENS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            self.runtime.compaction_max_tokens = budget;
+        }
         if let Ok(mode) = env::var("HILO_SHELL_SANDBOX")
             && let Some(mode) = ShellSandboxMode::parse(&mode)
         {
             self.runtime.shell_sandbox = mode;
+        }
+        if let Ok(enabled) = env::var("HILO_TRACE") {
+            self.trace.enabled = matches!(
+                enabled.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
+        if let Ok(path) = env::var("HILO_TRACE_FILE")
+            && !path.trim().is_empty()
+        {
+            self.trace.path = Some(PathBuf::from(path));
+        }
+        if let Some(chars) = env::var("HILO_TRACE_PREVIEW_CHARS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+        {
+            self.trace.preview_chars = chars;
         }
     }
 
@@ -1259,6 +1384,16 @@ impl Config {
             .sessions_dir
             .clone()
             .unwrap_or_else(|| self.data_dir().join("sessions"))
+    }
+
+    /// Trace file path: explicit configuration or `<data_dir>/traces/trace.jsonl`.
+    pub fn trace_path(&self) -> PathBuf {
+        crate::trace::resolve_path(
+            self.trace
+                .path
+                .clone()
+                .unwrap_or_else(|| self.data_dir().join("traces").join("trace.jsonl")),
+        )
     }
 }
 
@@ -1491,12 +1626,30 @@ fn default_true() -> bool {
     true
 }
 
+fn default_web_v2_engine() -> String {
+    "duckduckgo".to_string()
+}
+
+fn default_web_v2_timeout() -> u64 {
+    30
+}
+
 fn default_timeout_secs() -> u64 {
     60
 }
 
+fn default_trace_preview_chars() -> usize {
+    160
+}
+
 fn default_max_tokens() -> u32 {
     4096
+}
+
+/// Larger than [`default_max_tokens`] so a compaction retry has room for a
+/// reasoning model's thinking plus the summary itself.
+fn default_compaction_max_tokens() -> u32 {
+    8192
 }
 
 fn default_max_tool_iterations() -> usize {
@@ -1548,6 +1701,7 @@ impl Default for RuntimeConfig {
             program_timeout_secs: default_program_timeout_secs(),
             program_max_tool_calls: default_program_max_tool_calls(),
             program_max_output_bytes: default_program_max_output_bytes(),
+            compaction_max_tokens: default_compaction_max_tokens(),
             shell_sandbox: ShellSandboxMode::Off,
         }
     }

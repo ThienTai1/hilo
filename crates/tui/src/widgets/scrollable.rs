@@ -20,15 +20,22 @@ pub(crate) fn line_height(line: &Line<'static>, width: u16) -> usize {
         .line_count(width)
 }
 
-/// Render transcript lines with a viewport and a scrollbar.
-pub(crate) fn render(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, metrics: Viewport) {
+/// Render the already-sliced visible transcript lines with a scrollbar.
+/// `scroll_y` skips wrapped rows into the first provided logical line.
+pub(crate) fn render(
+    f: &mut Frame,
+    area: Rect,
+    lines: Vec<Line<'static>>,
+    scroll_y: usize,
+    metrics: Viewport,
+) {
     let content = Rect {
         width: area.width.saturating_sub(1),
         ..area
     };
     let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
     f.render_widget(
-        paragraph.scroll((metrics.offset.min(u16::MAX as usize) as u16, 0)),
+        paragraph.scroll((scroll_y.min(u16::MAX as usize) as u16, 0)),
         content,
     );
 

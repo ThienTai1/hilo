@@ -83,7 +83,9 @@ impl Provider for MockProvider {
             events.push(StreamEvent::ToolCall(call));
         }
         events.push(StreamEvent::Usage(response.usage.clone()));
-        events.push(StreamEvent::Done);
+        events.push(StreamEvent::Done {
+            finish_reason: None,
+        });
         Ok(Box::pin(stream::iter(
             events.into_iter().map(Ok::<_, HiloError>),
         )))
@@ -116,7 +118,7 @@ impl Provider for SlowProvider {
         let stream = async_stream::stream! {
             yield Ok(StreamEvent::Text("partial".to_string()));
             tokio::time::sleep(Duration::from_secs(60)).await;
-            yield Ok(StreamEvent::Done);
+            yield Ok(StreamEvent::Done { finish_reason: None });
         };
         Ok(Box::pin(stream))
     }
@@ -894,7 +896,9 @@ impl Provider for RecordingProvider {
         for call in response.tool_calls.clone() {
             events.push(StreamEvent::ToolCall(call));
         }
-        events.push(StreamEvent::Done);
+        events.push(StreamEvent::Done {
+            finish_reason: None,
+        });
         Ok(Box::pin(stream::iter(
             events.into_iter().map(Ok::<_, HiloError>),
         )))
@@ -1207,6 +1211,47 @@ async fn compact_rejects_an_empty_summary_without_appending() {
 }
 
 #[tokio::test]
+async fn compact_retries_with_a_larger_budget_when_the_first_summary_is_empty() {
+    let (dir, store, mut session) = setup();
+    store
+        .append(
+            &mut session,
+            hilo::session::EntryKind::User {
+                content: "question".into(),
+            },
+        )
+        .unwrap();
+    // A reasoning model can spend the default output budget on thinking and
+    // return an empty, length-truncated summary. The retry with a larger
+    // budget must succeed and carry that budget on the request.
+    let provider = Arc::new(MockProvider::new(vec![
+        ChatResponse {
+            content: String::new(),
+            finish_reason: Some("length".to_string()),
+            ..ChatResponse::default()
+        },
+        final_response("the real summary"),
+    ]));
+    let agent = build_agent(provider.clone(), dir.path(), RuntimeConfig::default());
+
+    let outcome = agent.compact(&store, &mut session, None).await.unwrap();
+    assert_eq!(outcome.summary, "the real summary");
+    assert_eq!(session.entries.len(), 2, "the summary note is appended");
+
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "one truncated attempt plus one retry");
+    assert_eq!(
+        requests[0].max_tokens, None,
+        "first attempt uses the default"
+    );
+    assert_eq!(
+        requests[1].max_tokens,
+        Some(RuntimeConfig::default().compaction_max_tokens),
+        "retry uses the larger compaction budget"
+    );
+}
+
+#[tokio::test]
 async fn auto_compaction_triggers_at_ninety_percent_between_tool_rounds() {
     let (dir, store, mut session) = setup();
     let provider = Arc::new(MockProvider::new(vec![
@@ -1317,6 +1362,12 @@ async fn auto_compaction_failure_keeps_the_turn_running() {
     let (dir, store, mut session) = setup();
     let provider = Arc::new(MockProvider::new(vec![
         with_usage(final_response("done"), 95_000, 1_000),
+        // The first compaction attempt and the larger-budget retry both come
+        // back empty, so compaction fails and the turn must still finish.
+        ChatResponse {
+            content: String::new(),
+            ..ChatResponse::default()
+        },
         ChatResponse {
             content: String::new(),
             ..ChatResponse::default()

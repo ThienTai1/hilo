@@ -197,8 +197,9 @@ fn spawn_turn(
 
 /// Refresh background subagent snapshots and surface newly finished tasks in
 /// the transcript.
-fn sync_subagent_tasks(app: &App, state: &mut TuiState) {
+fn sync_subagent_tasks(app: &App, state: &mut TuiState) -> bool {
     let finished = state.sync_tasks(app.subagent_tasks());
+    let mut changed = false;
     for task in finished {
         let body = match (&task.output, &task.error) {
             (_, Some(error)) => format!("error: {error}"),
@@ -214,7 +215,9 @@ fn sync_subagent_tasks(app: &App, state: &mut TuiState) {
             .entries
             .push(state::TranscriptEntry::new(state::Speaker::System, message));
         state.status = format!("subagent {} {}", task.id, task.status.label());
+        changed = true;
     }
+    changed
 }
 
 async fn run_loop(
@@ -240,17 +243,33 @@ async fn run_loop(
     let mut cancellation: Option<Cancellation> = None;
     let mut transcript_layout = None;
 
+    let mut redraw = true;
     loop {
-        terminal.draw(|frame| {
-            transcript_layout = Some(render::draw(frame, &mut state));
-        })?;
+        if redraw {
+            terminal.draw(|frame| {
+                transcript_layout = Some(render::draw(frame, &mut state));
+            })?;
+            redraw = false;
+        }
 
         tokio::select! {
             _ = ticker.tick() => {
-                state.tick = state.tick.wrapping_add(1);
-                sync_subagent_tasks(&app, &mut state);
+                // Background tasks can finish at any time; poll them cheaply,
+                // but only redraw when something actually animates or changes.
+                let tasks_changed = sync_subagent_tasks(&app, &mut state);
+                let animating = state.running
+                    || state.auth_busy
+                    || state.update_busy
+                    || !state.tasks.is_empty();
+                if animating {
+                    state.tick = state.tick.wrapping_add(1);
+                }
+                if animating || tasks_changed {
+                    redraw = true;
+                }
             }
             Some(event) = ui_rx.recv() => {
+                redraw = true;
                 match event {
                     UiEvent::Finished { session, result } => {
                         current_session = *session;
@@ -321,6 +340,7 @@ async fn run_loop(
                 }
             }
             Some(event) = event_rx.recv() => {
+                redraw = true;
                 if let CrosstermEvent::Paste(text) = &event {
                     state.paste_text(text);
                 }
@@ -384,6 +404,7 @@ async fn run_loop(
                                             && matches!(entry.speaker, state::Speaker::Reasoning | state::Speaker::Tool)
                                         {
                                             entry.expanded = !entry.expanded;
+                                            entry.touch();
                                         }
                                     } else {
                                         state.selected_entries = Some((anchor.min(index), anchor.max(index)));

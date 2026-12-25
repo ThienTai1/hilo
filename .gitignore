@@ -5,6 +5,9 @@
 .env
 .env.local
 
+# Computer-use screenshots
+/.hilo/screenshots/
+
 # OS noise
 .DS_Store
 
