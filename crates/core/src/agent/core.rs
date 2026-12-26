@@ -12,6 +12,7 @@ use crate::error::{HiloError, Result};
 use crate::interaction::QuestionRequest;
 use crate::permission::{ApprovalDecision, ApprovalRequest, Decision, PermissionLayer};
 use crate::program;
+use crate::provider::retry;
 use crate::provider::{
     ChatRequest, ChatResponse, Message, Provider, StreamEvent, TokenUsage, ToolCall, ToolDefinition,
 };
@@ -326,14 +327,31 @@ impl Agent {
                     }),
                 );
             }
-            let retry_budget = self.runtime.compaction_max_tokens;
-            if retry_budget > 0
-                && let Ok(retry) = self
+            let retry_budget = self.compaction_retry_budget();
+            if let Some(retry_budget) = retry_budget {
+                match self
                     .compaction_chat(&messages, Some(retry_budget), cancellation)
                     .await
-            {
-                response = retry;
-                summary = response.content.trim().to_string();
+                {
+                    Ok(retry) => {
+                        response = retry;
+                        summary = response.content.trim().to_string();
+                    }
+                    Err(error @ HiloError::Cancelled) => return Err(error),
+                    Err(error) => {
+                        if trace::enabled() {
+                            trace::warn(
+                                "compaction.retry_error",
+                                json!({
+                                    "session": session.meta.id,
+                                    "retry_budget": retry_budget,
+                                    "error": error.to_string(),
+                                }),
+                            );
+                        }
+                        return Err(error);
+                    }
+                }
             }
             if summary.is_empty() {
                 if trace::enabled() {
@@ -345,7 +363,7 @@ impl Agent {
                             "finish_reason": response.finish_reason,
                             "reasoning": trace::preview(&response.reasoning),
                             "usage": response.usage,
-                            "retry_budget": self.runtime.compaction_max_tokens,
+                            "retry_budget": retry_budget,
                         }),
                     );
                 }
@@ -380,6 +398,43 @@ impl Agent {
         })
     }
 
+    /// Retry budget for a compaction summary that came back empty. It is the
+    /// larger of the runtime setting and the endpoint's default output cap, so
+    /// compaction never retries with a smaller budget than the first attempt.
+    fn compaction_retry_budget(&self) -> Option<u32> {
+        if self.runtime.compaction_max_tokens == 0 {
+            return None;
+        }
+        let endpoint_default = self.provider.default_max_tokens().unwrap_or(0);
+        Some(self.runtime.compaction_max_tokens.max(endpoint_default))
+    }
+
+    /// Delay before retry number `retry` (1-based), exponential from the
+    /// configured base delay.
+    fn retry_delay(&self, retry: usize) -> Duration {
+        let exponent = retry.saturating_sub(1).min(20) as u32;
+        let multiplier = 1u64.checked_shl(exponent).unwrap_or(u64::MAX);
+        Duration::from_millis(
+            self.runtime
+                .provider_retry_delay_ms
+                .saturating_mul(multiplier),
+        )
+    }
+
+    async fn wait_before_retry(&self, retry: usize, cancellation: &Cancellation) -> Result<()> {
+        if cancellation.is_cancelled() {
+            return Err(HiloError::Cancelled);
+        }
+        let delay = self.retry_delay(retry);
+        if delay.is_zero() {
+            return Ok(());
+        }
+        tokio::select! {
+            _ = cancellation.cancelled() => Err(HiloError::Cancelled),
+            _ = tokio::time::sleep(delay) => Ok(()),
+        }
+    }
+
     /// Send the compaction summarization request with an optional per-request
     /// output-token cap. `max_tokens` of `None` uses the endpoint default.
     async fn compaction_chat(
@@ -388,48 +443,96 @@ impl Agent {
         max_tokens: Option<u32>,
         cancellation: &Cancellation,
     ) -> Result<ChatResponse> {
-        let started = Instant::now();
-        if trace::enabled() {
-            trace::event(
-                "compaction.request",
-                json!({
-                    "messages": messages.len(),
-                    "max_tokens": max_tokens,
-                }),
-            );
+        let mut retry_count = 0usize;
+        loop {
+            if cancellation.is_cancelled() {
+                return Err(HiloError::Cancelled);
+            }
+            let started = Instant::now();
+            if trace::enabled() {
+                trace::event(
+                    "compaction.request",
+                    json!({
+                        "messages": messages.len(),
+                        "max_tokens": max_tokens,
+                        "attempt": retry_count + 1,
+                    }),
+                );
+            }
+            let timeout = Duration::from_secs(self.runtime.max_turn_secs);
+            let result = tokio::select! {
+                _ = cancellation.cancelled() => return Err(HiloError::Cancelled),
+                result = tokio::time::timeout(
+                    timeout,
+                    self.provider.chat(ChatRequest {
+                        messages: messages.to_vec(),
+                        tools: Vec::new(),
+                        temperature: None,
+                        max_tokens,
+                    }),
+                ) => match result {
+                    Ok(response) => response,
+                    Err(_) => Err(HiloError::Timeout(self.runtime.max_turn_secs)),
+                },
+            };
+            if cancellation.is_cancelled() {
+                return Err(HiloError::Cancelled);
+            }
+            let result = result.and_then(|response| {
+                validate_finish_reason(response.finish_reason.as_deref())?;
+                Ok(response)
+            });
+            match result {
+                Ok(response) => {
+                    if trace::enabled() {
+                        trace::event(
+                            "compaction.response",
+                            json!({
+                                "elapsed_ms": started.elapsed().as_millis() as u64,
+                                "attempt": retry_count + 1,
+                                "finish_reason": response.finish_reason,
+                                "text": trace::preview(&response.content),
+                                "reasoning": trace::preview(&response.reasoning),
+                                "usage": response.usage,
+                            }),
+                        );
+                    }
+                    return Ok(response);
+                }
+                Err(error) => {
+                    let retryable =
+                        !matches!(error, HiloError::Cancelled) && retry::is_retryable(&error);
+                    if !retryable || retry_count >= retry::MAX_PROVIDER_RETRIES {
+                        if retry_count > 0 && trace::enabled() {
+                            trace::warn(
+                                "provider.retry.exhausted",
+                                json!({
+                                    "operation": "compaction",
+                                    "attempts": retry_count + 1,
+                                    "error": error.to_string(),
+                                }),
+                            );
+                        }
+                        return Err(error);
+                    }
+                    retry_count += 1;
+                    let delay_ms = self.retry_delay(retry_count).as_millis() as u64;
+                    if trace::enabled() {
+                        trace::warn(
+                            "provider.retry",
+                            json!({
+                                "operation": "compaction",
+                                "retry": retry_count,
+                                "max_retries": retry::MAX_PROVIDER_RETRIES,
+                                "delay_ms": delay_ms,
+                                "error": error.to_string(),
+                            }),
+                        );
+                    }
+                    self.wait_before_retry(retry_count, cancellation).await?;
+                }
+            }
         }
-        let timeout = Duration::from_secs(self.runtime.max_turn_secs);
-        let response = tokio::select! {
-            _ = cancellation.cancelled() => return Err(HiloError::Cancelled),
-            result = tokio::time::timeout(
-                timeout,
-                self.provider.chat(ChatRequest {
-                    messages: messages.to_vec(),
-                    tools: Vec::new(),
-                    temperature: None,
-                    max_tokens,
-                }),
-            ) => match result {
-                Ok(response) => response?,
-                Err(_) => return Err(HiloError::Timeout(self.runtime.max_turn_secs)),
-            },
-        };
-        if cancellation.is_cancelled() {
-            return Err(HiloError::Cancelled);
-        }
-        if trace::enabled() {
-            trace::event(
-                "compaction.response",
-                json!({
-                    "elapsed_ms": started.elapsed().as_millis() as u64,
-                    "finish_reason": response.finish_reason,
-                    "text": trace::preview(&response.content),
-                    "reasoning": trace::preview(&response.reasoning),
-                    "usage": response.usage,
-                }),
-            );
-        }
-        Ok(response)
     }
 
     /// Run one user turn to completion: prompt, tool loop, final answer.
@@ -583,6 +686,7 @@ impl Agent {
             let response = self
                 .stream_response(request, ui, cancellation, &session.meta.id, request_index)
                 .await?;
+            ui.on_response_accepted();
             ui.on_usage(&response.usage);
             total_usage.accumulate(&response.usage);
             if let Some(input) = response.usage.input_tokens {
@@ -703,6 +807,8 @@ impl Agent {
     }
 
     /// Stream one model response, forwarding text and reasoning to the UI.
+    /// Transient provider failures, invalid finish reasons, and empty streams
+    /// are retried a bounded number of times with exponential backoff.
     async fn stream_response<U: AgentUi>(
         &self,
         request: ChatRequest,
@@ -711,12 +817,115 @@ impl Agent {
         session_id: &str,
         request_index: usize,
     ) -> Result<StreamedResponse> {
-        if cancellation.is_cancelled() {
-            return Err(HiloError::Cancelled);
-        }
+        let mut retry_count = 0usize;
+        loop {
+            if cancellation.is_cancelled() {
+                return Err(HiloError::Cancelled);
+            }
+            let attempt_result = self
+                .stream_response_attempt(
+                    &request,
+                    ui,
+                    cancellation,
+                    session_id,
+                    request_index,
+                    retry_count + 1,
+                )
+                .await;
+            let error = match attempt_result {
+                Ok(response) => match validate_streamed_response(&response) {
+                    Ok(()) => return Ok(response),
+                    Err(error) => {
+                        if trace::enabled() {
+                            if response.text.trim().is_empty() && response.tool_calls.is_empty() {
+                                trace::warn(
+                                    "assistant.empty",
+                                    json!({
+                                        "session": session_id,
+                                        "request": request_index,
+                                        "attempt": retry_count + 1,
+                                        "finish_reason": response.finish_reason,
+                                        "reasoning": trace::preview(&response.reasoning),
+                                        "input_tokens": response.usage.input_tokens,
+                                        "output_tokens": response.usage.output_tokens,
+                                    }),
+                                );
+                            }
+                            trace::error(
+                                "assistant.response.invalid",
+                                json!({
+                                    "session": session_id,
+                                    "request": request_index,
+                                    "attempt": retry_count + 1,
+                                    "finish_reason": response.finish_reason,
+                                    "text_chars": response.text.chars().count(),
+                                    "reasoning_chars": response.reasoning.chars().count(),
+                                    "tool_calls": response.tool_calls.len(),
+                                    "error": error.to_string(),
+                                }),
+                            );
+                        }
+                        error
+                    }
+                },
+                Err(error) => error,
+            };
 
+            let retryable = !matches!(error, HiloError::Cancelled)
+                && !cancellation.is_cancelled()
+                && retry::is_retryable(&error);
+            // The attempt is not accepted, so any streamed partial output must
+            // disappear before a retry begins or the error reaches the user.
+            // A user cancellation keeps the partial output they already saw.
+            if !matches!(error, HiloError::Cancelled) && !cancellation.is_cancelled() {
+                ui.on_response_discarded();
+            }
+            if !retryable || retry_count >= retry::MAX_PROVIDER_RETRIES {
+                if retry_count > 0 && trace::enabled() {
+                    trace::warn(
+                        "provider.retry.exhausted",
+                        json!({
+                            "session": session_id,
+                            "request": request_index,
+                            "operation": "stream",
+                            "attempts": retry_count + 1,
+                            "error": error.to_string(),
+                        }),
+                    );
+                }
+                return Err(error);
+            }
+            retry_count += 1;
+            let delay_ms = self.retry_delay(retry_count).as_millis() as u64;
+            if trace::enabled() {
+                trace::warn(
+                    "provider.retry",
+                    json!({
+                        "session": session_id,
+                        "request": request_index,
+                        "operation": "stream",
+                        "retry": retry_count,
+                        "max_retries": retry::MAX_PROVIDER_RETRIES,
+                        "delay_ms": delay_ms,
+                        "error": error.to_string(),
+                    }),
+                );
+            }
+            self.wait_before_retry(retry_count, cancellation).await?;
+        }
+    }
+
+    async fn stream_response_attempt<U: AgentUi>(
+        &self,
+        request: &ChatRequest,
+        ui: &mut U,
+        cancellation: &Cancellation,
+        session_id: &str,
+        request_index: usize,
+        attempt: usize,
+    ) -> Result<StreamedResponse> {
         let started = Instant::now();
-        let mut stream = match self.provider.stream_chat(request).await {
+        let mut stream = match self.provider.stream_chat(request.clone()).await {
             Ok(stream) => stream,
             Err(error) => {
                 if trace::enabled() {
@@ -725,6 +934,7 @@ impl Agent {
                         json!({
                             "session": session_id,
                             "request": request_index,
+                            "attempt": attempt,
                             "elapsed_ms": started.elapsed().as_millis() as u64,
                             "error": error.to_string(),
                         }),
@@ -786,6 +996,7 @@ impl Agent {
                 json!({
                     "session": session_id,
                     "request": request_index,
+                    "attempt": attempt,
                     "elapsed_ms": started.elapsed().as_millis() as u64,
                     "finish_reason": response.finish_reason,
                     "text": trace::preview(&response.text),
@@ -1128,6 +1339,41 @@ impl Agent {
 
         Ok(outcome)
     }
+}
+
+fn validate_finish_reason(reason: Option<&str>) -> Result<()> {
+    retry::validate_finish_reason(reason)
+}
+
+fn validate_streamed_response(response: &StreamedResponse) -> Result<()> {
+    let Some(reason) = response
+        .finish_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+    else {
+        return Err(HiloError::Provider(
+            "provider stream ended without a finish reason".to_string(),
+        ));
+    };
+    validate_finish_reason(Some(reason))?;
+    if response.text.trim().is_empty() && response.tool_calls.is_empty() {
+        let mut message = String::from("provider returned an empty response");
+        let mut details = vec![format!("finish_reason: {reason}")];
+        let reasoning_chars = response.reasoning.trim().chars().count();
+        if reasoning_chars > 0 {
+            details.push(format!(
+                "{reasoning_chars} chars of reasoning, no visible answer"
+            ));
+        }
+        if !details.is_empty() {
+            message.push_str(" (");
+            message.push_str(&details.join("; "));
+            message.push(')');
+        }
+        return Err(HiloError::Provider(message));
+    }
+    Ok(())
 }
 
 fn compaction_prompt(instructions: Option<&str>) -> String {

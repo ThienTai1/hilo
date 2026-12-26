@@ -16,10 +16,17 @@ Hilo talks to models through a provider-independent contract
   models to the Anthropic Messages adapter and other models to the
   OpenAI-compatible adapter
 
-All support streaming text, streamed tool calls, usage reporting, timeouts, and
+All support streaming text, streamed tool calls, usage reporting, and
 error propagation. All normalise model reasoning into `StreamEvent::Reasoning`
-when the endpoint supplies it. Every adapter can list models for the TUI
-`/model` picker.
+when the endpoint supplies it (persisted for display only and never replayed as
+assistant content). Every adapter can list models for the TUI `/model` picker.
+
+Shared reliability behaviour: `timeout_secs` bounds connect/response headers
+and per-chunk stream idleness (not the whole streaming duration); transient
+network/timeout/throttling/5xx failures, empty or incomplete streams, and
+retryable finish reasons retry up to three times with exponential backoff;
+auth, quota/billing, invalid-request, and content-filter/refusal failures fail
+fast. See [Timeouts, retries, and compaction](./configuration.md#timeouts-retries-and-compaction).
 
 ## Authentication
 
@@ -223,11 +230,16 @@ Other compatible servers (for example local gateways) can be used by pointing
 optional and defaults to `https://api.openai.com/v1`. Model listing uses
 `GET /models`.
 
-Reasoning-capable compatible servers (for example DeepSeek) stream
-`reasoning_content` deltas; Hilo reads those automatically and unfolds them in
-the reasoning channel. Set `thinking = true` to add step-by-step prompt guidance
-as well. Servers that only expose reasoning behind a non-standard request field
-are not assumed; unknown request fields are not sent.
+Reasoning-capable compatible servers (for example DeepSeek, Qwen, or oMLX)
+stream `reasoning_content` or `reasoning` deltas; Hilo reads those
+automatically and unfolds them in the reasoning channel. For non-official
+OpenAI-compatible servers, `thinking = true` or `thinking = false` sends
+`enable_thinking` and `chat_template_kwargs.enable_thinking` with that boolean,
+so Qwen/oMLX-style servers can explicitly disable hidden reasoning. Official
+OpenAI URLs never receive these non-standard fields, and other unknown request
+fields are not sent. For slow local reasoning models, raise `timeout_secs` (for
+example `300`) and `max_tokens` (for example `32768`) so the answer is not cut
+off or squeezed out by reasoning tokens.
 
 ## OpenRouter
 
@@ -384,7 +396,9 @@ hilo --endpoint ollama --print "list the top-level modules"
 | HTTP 401 | Missing/wrong credential; run `hilo auth status` and check env precedence |
 | HTTP 404 | `base_url` missing `/v1` for an OpenAI-compatible server |
 | No tool calls | Model does not support tool calling |
-| Empty stream | Server does not support streaming; check logs with `--verbose` |
+| Empty stream | Server does not support streaming or returned no finish reason; Hilo retries transient failures (check `--trace`) |
+| Stream idle or timed out | Raise the endpoint's `timeout_secs`; streaming uses it as connect/header and per-chunk idle timeout |
+| Empty summary or length stop on reasoning model | Raise endpoint `max_tokens` and `[runtime].compaction_max_tokens` |
 | No reasoning output | Model/server has no reasoning channel, or `thinking` is off |
 | Google login says client credentials required | Set `HILO_GOOGLE_CLIENT_ID` and `HILO_GOOGLE_CLIENT_SECRET` |
 | Google refresh asks to sign in again | Refresh token revoked/expired; run `/login google` |

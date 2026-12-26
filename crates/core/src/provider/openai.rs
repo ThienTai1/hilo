@@ -1,13 +1,13 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 use crate::auth::{AuthManager, ResolvedAuth};
 use crate::config::EndpointConfig;
 use crate::error::{HiloError, Result};
 
+use super::http;
 use super::types::{
     ChatRequest, ChatResponse, Message, Provider, ProviderStream, Role, StreamEvent, TokenUsage,
     ToolCall, new_call_id,
@@ -45,6 +45,9 @@ pub(crate) struct CompatOptions {
     /// Default base URL for the provider; when the endpoint uses this (or an
     /// empty) base URL, a credential-derived base URL takes precedence.
     pub default_base_url: Option<&'static str>,
+    /// Send Qwen/OpenAI-compatible thinking toggles (`enable_thinking` and
+    /// `chat_template_kwargs.enable_thinking`) to non-official endpoints.
+    pub thinking_control: bool,
 }
 
 impl Default for CompatOptions {
@@ -56,6 +59,7 @@ impl Default for CompatOptions {
             require_api_key: false,
             dynamic_headers: DynamicHeaders::None,
             default_base_url: None,
+            thinking_control: false,
         }
     }
 }
@@ -66,6 +70,9 @@ pub struct OpenAiProvider {
     model: String,
     base_url: String,
     max_tokens: u32,
+    timeout: Duration,
+    thinking: bool,
+    thinking_control: bool,
     client: reqwest::Client,
     kind: &'static str,
     headers: Vec<(&'static str, String)>,
@@ -92,14 +99,18 @@ impl OpenAiProvider {
         options: CompatOptions,
         auth: AuthManager,
     ) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(endpoint.timeout())
-            .build()?;
+        let timeout = endpoint.timeout();
+        let client = http::client(timeout)?;
+        let base_url = endpoint.base_url.trim_end_matches('/').to_string();
+        let official_openai = base_url.to_ascii_lowercase().contains("api.openai.com");
         Ok(Self {
             name: endpoint.name.clone(),
             model: endpoint.model.clone(),
-            base_url: endpoint.base_url.trim_end_matches('/').to_string(),
+            base_url,
             max_tokens: endpoint.max_tokens,
+            timeout,
+            thinking: endpoint.thinking,
+            thinking_control: options.thinking_control && !official_openai,
             client,
             kind: options.kind,
             headers: options.headers,
@@ -177,6 +188,15 @@ impl OpenAiProvider {
             body["temperature"] = json!(temperature);
         }
         // Optional fields are opt-in: some OpenAI-compatible servers reject
+        // unknown request fields. Qwen-style servers accept these toggles;
+        // official OpenAI endpoints are excluded when building the provider.
+        if self.thinking_control {
+            body["enable_thinking"] = json!(self.thinking);
+            body["chat_template_kwargs"] = json!({
+                "enable_thinking": self.thinking,
+            });
+        }
+        // Optional fields are opt-in: some OpenAI-compatible servers reject
         // unknown request fields.
         if stream && self.stream_usage {
             body["stream_options"] = json!({ "include_usage": true });
@@ -193,6 +213,9 @@ impl OpenAiProvider {
         let base_url = self.resolved_base_url(auth.as_ref());
         let url = format!("{base_url}/chat/completions");
         let mut builder = self.client.post(&url).json(&self.body(request, stream));
+        if !stream {
+            builder = builder.timeout(self.timeout);
+        }
         if let Some(auth) = &auth {
             builder = builder.bearer_auth(&auth.token);
         }
@@ -221,7 +244,12 @@ impl OpenAiProvider {
                 }),
             );
         }
-        let response = match builder.send().await {
+        let send_result = if stream {
+            http::send_stream_request(builder, self.timeout).await
+        } else {
+            builder.send().await.map_err(HiloError::from)
+        };
+        let response = match send_result {
             Ok(response) => response,
             Err(error) => {
                 if crate::trace::enabled() {
@@ -237,7 +265,7 @@ impl OpenAiProvider {
                         }),
                     );
                 }
-                return Err(error.into());
+                return Err(error);
             }
         };
         let response_elapsed_ms = started.elapsed().as_millis() as u64;
@@ -256,7 +284,7 @@ impl OpenAiProvider {
                     }),
                 );
             }
-            let body = response.text().await.unwrap_or_default();
+            let body = http::read_error_body(response, self.timeout).await;
             return Err(HiloError::Provider(format!(
                 "{} endpoint '{}' returned HTTP {status}: {}",
                 self.kind,
@@ -307,6 +335,10 @@ impl Provider for OpenAiProvider {
         self.kind
     }
 
+    fn default_max_tokens(&self) -> Option<u32> {
+        Some(self.max_tokens)
+    }
+
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse> {
         let response = self.send(&request, false).await?;
         let value: Value = response.json().await?;
@@ -353,6 +385,7 @@ impl Provider for OpenAiProvider {
         let kind = self.kind;
         let endpoint_name = self.name.clone();
         let model = self.model.clone();
+        let timeout = self.timeout;
 
         let stream: ProviderStream = Box::pin(async_stream::try_stream! {
             let mut buffer = String::new();
@@ -362,9 +395,8 @@ impl Provider for OpenAiProvider {
             let mut seen_choices = 0usize;
 
             loop {
-                let chunk = match bytes.next().await {
-                    Some(chunk) => chunk?,
-                    None => break,
+                let Some(chunk) = http::next_chunk(&mut bytes, timeout).await? else {
+                    break;
                 };
                 buffer.push_str(&String::from_utf8_lossy(&chunk));
 
@@ -498,6 +530,7 @@ impl Provider for OpenAiProvider {
         let base_url = self.resolved_base_url(auth.as_ref());
         let url = format!("{base_url}/models");
         let mut builder = self.client.get(&url).header("Accept", "application/json");
+        builder = builder.timeout(self.timeout);
         if let Some(auth) = &auth {
             builder = builder.bearer_auth(&auth.token);
         }
@@ -512,7 +545,7 @@ impl Provider for OpenAiProvider {
         let response = builder.send().await?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = http::read_error_body(response, self.timeout).await;
             return Err(HiloError::Provider(format!(
                 "{} endpoint '{}' returned HTTP {status} while listing models: {}",
                 self.kind,

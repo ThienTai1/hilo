@@ -246,12 +246,17 @@ pub struct RuntimeConfig {
     /// Cap on the text a script can return to the model.
     #[serde(default = "default_program_max_output_bytes")]
     pub program_max_output_bytes: usize,
-    /// Output-token budget for a compaction summary. Reasoning models can
-    /// spend the endpoint's default `max_tokens` entirely on thinking, which
-    /// leaves the summary empty; compaction retries once with this larger
-    /// budget when that happens. Set to 0 to disable the retry override.
+    /// Output-token budget for a compaction summary. On an empty-summary
+    /// result compaction retries once with the larger of this value and the
+    /// endpoint's configured `max_tokens`, so the retry never shrinks the
+    /// provider default. Set to 0 to disable the retry override.
     #[serde(default = "default_compaction_max_tokens")]
     pub compaction_max_tokens: u32,
+    /// Base delay before retrying a transient provider failure. Doubles on
+    /// each retry (2s, 4s, 8s by default; at most 3 retries). Set to 0 in
+    /// tests to disable the backoff sleep.
+    #[serde(default = "default_provider_retry_delay_ms")]
+    pub provider_retry_delay_ms: u64,
     /// Opt-in OS sandbox for `bash`. Defaults to off (commands run with your
     /// normal user permissions).
     #[serde(default)]
@@ -1176,6 +1181,12 @@ impl Config {
         {
             self.runtime.compaction_max_tokens = budget;
         }
+        if let Some(delay) = env::var("HILO_PROVIDER_RETRY_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            self.runtime.provider_retry_delay_ms = delay;
+        }
         if let Ok(mode) = env::var("HILO_SHELL_SANDBOX")
             && let Some(mode) = ShellSandboxMode::parse(&mode)
         {
@@ -1652,6 +1663,10 @@ fn default_compaction_max_tokens() -> u32 {
     8192
 }
 
+fn default_provider_retry_delay_ms() -> u64 {
+    2000
+}
+
 fn default_max_tool_iterations() -> usize {
     20
 }
@@ -1702,6 +1717,7 @@ impl Default for RuntimeConfig {
             program_max_tool_calls: default_program_max_tool_calls(),
             program_max_output_bytes: default_program_max_output_bytes(),
             compaction_max_tokens: default_compaction_max_tokens(),
+            provider_retry_delay_ms: default_provider_retry_delay_ms(),
             shell_sandbox: ShellSandboxMode::Off,
         }
     }

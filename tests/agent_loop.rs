@@ -84,11 +84,170 @@ impl Provider for MockProvider {
         }
         events.push(StreamEvent::Usage(response.usage.clone()));
         events.push(StreamEvent::Done {
-            finish_reason: None,
+            finish_reason: Some("stop".to_string()),
         });
         Ok(Box::pin(stream::iter(
             events.into_iter().map(Ok::<_, HiloError>),
         )))
+    }
+}
+
+/// First attempt streams partial text and reasoning, then fails with a
+/// retryable finish reason; the second attempt succeeds.
+struct RetryingPartialProvider {
+    attempts: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl Provider for RetryingPartialProvider {
+    fn name(&self) -> &str {
+        "mock"
+    }
+
+    fn model(&self) -> &str {
+        "mock-model"
+    }
+
+    fn kind(&self) -> &'static str {
+        "mock"
+    }
+
+    async fn chat(&self, _request: ChatRequest) -> hilo::Result<ChatResponse> {
+        Ok(ChatResponse::default())
+    }
+
+    async fn stream_chat(&self, _request: ChatRequest) -> hilo::Result<ProviderStream> {
+        let attempt = self
+            .attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let events: Vec<hilo::Result<StreamEvent>> = if attempt == 0 {
+            vec![
+                Ok(StreamEvent::Reasoning("stale reasoning".to_string())),
+                Ok(StreamEvent::Text("stale partial".to_string())),
+                Ok(StreamEvent::Done {
+                    finish_reason: Some("error".to_string()),
+                }),
+            ]
+        } else {
+            vec![
+                Ok(StreamEvent::Reasoning("fresh reasoning".to_string())),
+                Ok(StreamEvent::Text("fresh answer".to_string())),
+                Ok(StreamEvent::Done {
+                    finish_reason: Some("stop".to_string()),
+                }),
+            ]
+        };
+        Ok(Box::pin(stream::iter(events)))
+    }
+}
+
+/// Always ends the stream with a content-filter stop reason.
+struct ContentFilterProvider {
+    attempts: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl Provider for ContentFilterProvider {
+    fn name(&self) -> &str {
+        "mock"
+    }
+
+    fn model(&self) -> &str {
+        "mock-model"
+    }
+
+    fn kind(&self) -> &'static str {
+        "mock"
+    }
+
+    async fn chat(&self, _request: ChatRequest) -> hilo::Result<ChatResponse> {
+        Ok(ChatResponse::default())
+    }
+
+    async fn stream_chat(&self, _request: ChatRequest) -> hilo::Result<ProviderStream> {
+        self.attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let events: Vec<hilo::Result<StreamEvent>> = vec![
+            Ok(StreamEvent::Text("filtered partial".to_string())),
+            Ok(StreamEvent::Done {
+                finish_reason: Some("content_filter".to_string()),
+            }),
+        ];
+        Ok(Box::pin(stream::iter(events)))
+    }
+}
+
+/// Ends immediately without any event or finish reason.
+struct EmptyStreamProvider {
+    attempts: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl Provider for EmptyStreamProvider {
+    fn name(&self) -> &str {
+        "mock"
+    }
+
+    fn model(&self) -> &str {
+        "mock-model"
+    }
+
+    fn kind(&self) -> &'static str {
+        "mock"
+    }
+
+    async fn chat(&self, _request: ChatRequest) -> hilo::Result<ChatResponse> {
+        Ok(ChatResponse::default())
+    }
+
+    async fn stream_chat(&self, _request: ChatRequest) -> hilo::Result<ProviderStream> {
+        self.attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::pin(stream::empty()))
+    }
+}
+
+/// Reports a large endpoint default output cap while returning an empty,
+/// length-truncated compaction summary first and a real summary on retry.
+struct LargeDefaultCompactionProvider {
+    requests: Mutex<Vec<ChatRequest>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl Provider for LargeDefaultCompactionProvider {
+    fn name(&self) -> &str {
+        "mock"
+    }
+
+    fn model(&self) -> &str {
+        "mock-model"
+    }
+
+    fn kind(&self) -> &'static str {
+        "mock"
+    }
+
+    fn default_max_tokens(&self) -> Option<u32> {
+        Some(32_768)
+    }
+
+    async fn chat(&self, request: ChatRequest) -> hilo::Result<ChatResponse> {
+        self.requests.lock().unwrap().push(request);
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if call == 0 {
+            Ok(ChatResponse {
+                content: String::new(),
+                finish_reason: Some("length".to_string()),
+                ..ChatResponse::default()
+            })
+        } else {
+            Ok(final_response("budgeted summary"))
+        }
+    }
+
+    async fn stream_chat(&self, _request: ChatRequest) -> hilo::Result<ProviderStream> {
+        Ok(Box::pin(stream::empty()))
     }
 }
 
@@ -118,7 +277,9 @@ impl Provider for SlowProvider {
         let stream = async_stream::stream! {
             yield Ok(StreamEvent::Text("partial".to_string()));
             tokio::time::sleep(Duration::from_secs(60)).await;
-            yield Ok(StreamEvent::Done { finish_reason: None });
+            yield Ok(StreamEvent::Done {
+                finish_reason: Some("stop".to_string()),
+            });
         };
         Ok(Box::pin(stream))
     }
@@ -127,6 +288,7 @@ impl Provider for SlowProvider {
 struct TestUi {
     text: String,
     reasoning: String,
+    discarded: usize,
     approvals: Vec<String>,
     previews: Vec<Option<String>>,
     closed: Vec<String>,
@@ -147,6 +309,7 @@ impl Default for TestUi {
         Self {
             text: String::new(),
             reasoning: String::new(),
+            discarded: 0,
             approvals: Vec::new(),
             previews: Vec::new(),
             closed: Vec::new(),
@@ -172,6 +335,12 @@ impl AgentUi for TestUi {
 
     fn on_text(&mut self, text: &str) {
         self.text.push_str(text);
+    }
+
+    fn on_response_discarded(&mut self) {
+        self.text.clear();
+        self.reasoning.clear();
+        self.discarded += 1;
     }
 
     fn on_tool_start(&mut self, call: &ToolCall, scope: ToolScope) {
@@ -897,7 +1066,7 @@ impl Provider for RecordingProvider {
             events.push(StreamEvent::ToolCall(call));
         }
         events.push(StreamEvent::Done {
-            finish_reason: None,
+            finish_reason: Some("stop".to_string()),
         });
         Ok(Box::pin(stream::iter(
             events.into_iter().map(Ok::<_, HiloError>),
@@ -1468,4 +1637,137 @@ async fn cancelling_a_running_tool_returns_a_result_and_continues_the_turn() {
         .find(|message| message.role == hilo::provider::Role::Tool)
         .expect("the cancelled tool result is sent back to the model");
     assert!(tool_message.content.contains("tool call cancelled by user"));
+}
+
+#[tokio::test]
+async fn retried_attempt_discards_partial_output_before_streaming_the_next() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(RetryingPartialProvider {
+        attempts: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let runtime = RuntimeConfig {
+        provider_retry_delay_ms: 0,
+        ..RuntimeConfig::default()
+    };
+    let agent = build_agent(provider.clone(), dir.path(), runtime);
+    let mut ui = TestUi::default();
+
+    let outcome = agent
+        .run_turn(&store, &mut session, "hi", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.text, "fresh answer");
+    assert_eq!(ui.text, "fresh answer", "stale partial text was discarded");
+    assert_eq!(
+        ui.reasoning, "fresh reasoning",
+        "stale reasoning was discarded"
+    );
+    assert_eq!(ui.discarded, 1);
+    assert_eq!(
+        provider.attempts.load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+    assert_eq!(
+        session.entries.len(),
+        3,
+        "only the accepted attempt is persisted"
+    );
+}
+
+#[tokio::test]
+async fn content_filter_finish_reason_fails_fast_without_retrying() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(ContentFilterProvider {
+        attempts: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let runtime = RuntimeConfig {
+        provider_retry_delay_ms: 0,
+        ..RuntimeConfig::default()
+    };
+    let agent = build_agent(provider.clone(), dir.path(), runtime);
+    let mut ui = TestUi::default();
+
+    let error = agent
+        .run_turn(&store, &mut session, "hi", None, &mut ui)
+        .await
+        .unwrap_err();
+
+    assert!(
+        error.to_string().contains("content filtered or refused"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(
+        provider.attempts.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "content_filter is not retried"
+    );
+    assert_eq!(ui.text, "", "filtered partial output is discarded");
+    assert_eq!(ui.discarded, 1);
+}
+
+#[tokio::test]
+async fn empty_stream_without_finish_reason_is_retried_then_rejected() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(EmptyStreamProvider {
+        attempts: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let runtime = RuntimeConfig {
+        provider_retry_delay_ms: 0,
+        ..RuntimeConfig::default()
+    };
+    let agent = build_agent(provider.clone(), dir.path(), runtime);
+    let mut ui = TestUi::default();
+
+    let error = agent
+        .run_turn(&store, &mut session, "hi", None, &mut ui)
+        .await
+        .unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("stream ended without a finish reason"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(
+        provider.attempts.load(std::sync::atomic::Ordering::SeqCst),
+        4,
+        "one initial attempt plus three retries"
+    );
+    assert_eq!(ui.discarded, 4);
+}
+
+#[tokio::test]
+async fn compaction_retry_budget_never_shrinks_below_the_endpoint_default() {
+    let (dir, store, mut session) = setup();
+    store
+        .append(
+            &mut session,
+            hilo::session::EntryKind::User {
+                content: "question".into(),
+            },
+        )
+        .unwrap();
+    let provider = Arc::new(LargeDefaultCompactionProvider {
+        requests: Mutex::new(Vec::new()),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let runtime = RuntimeConfig {
+        compaction_max_tokens: 8_192,
+        provider_retry_delay_ms: 0,
+        ..RuntimeConfig::default()
+    };
+    let agent = build_agent(provider.clone(), dir.path(), runtime);
+
+    let outcome = agent.compact(&store, &mut session, None).await.unwrap();
+    assert_eq!(outcome.summary, "budgeted summary");
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].max_tokens, None);
+    assert_eq!(
+        requests[1].max_tokens,
+        Some(32_768),
+        "retry uses the endpoint default because it exceeds compaction_max_tokens"
+    );
 }

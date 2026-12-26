@@ -46,6 +46,8 @@ pub enum UiEvent {
     AutoCompactionFailed(String),
     Reasoning(String),
     Text(String),
+    /// Discard text/reasoning streamed by a failed provider attempt.
+    AttemptDiscarded,
     Usage(TokenUsage),
     ToolPending {
         id: String,
@@ -124,6 +126,10 @@ impl AgentUi for ChannelUi {
 
     fn on_text(&mut self, text: &str) {
         self.send(UiEvent::Text(text.to_string()));
+    }
+
+    fn on_response_discarded(&mut self) {
+        self.send(UiEvent::AttemptDiscarded);
     }
 
     fn on_usage(&mut self, usage: &TokenUsage) {

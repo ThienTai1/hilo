@@ -1,15 +1,16 @@
 //! Adapter for Google's Gemini Generative Language API (`v1beta`).
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 use crate::auth::{AuthManager, ResolvedAuth};
 use crate::config::EndpointConfig;
 use crate::error::{HiloError, Result};
 
+use super::http;
 use super::openai::describe_error_body;
 use super::types::{
     ChatRequest, ChatResponse, Provider, ProviderStream, Role, StreamEvent, TokenUsage, ToolCall,
@@ -21,6 +22,7 @@ pub struct GoogleProvider {
     model: String,
     base_url: String,
     max_tokens: u32,
+    timeout: Duration,
     thinking: bool,
     client: reqwest::Client,
     auth: AuthManager,
@@ -33,14 +35,14 @@ impl GoogleProvider {
     }
 
     pub(crate) fn with_auth(endpoint: &EndpointConfig, auth: AuthManager) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(endpoint.timeout())
-            .build()?;
+        let timeout = endpoint.timeout();
+        let client = http::client(timeout)?;
         Ok(Self {
             name: endpoint.name.clone(),
             model: endpoint.model.clone(),
             base_url: endpoint.base_url.trim_end_matches('/').to_string(),
             max_tokens: endpoint.max_tokens,
+            timeout,
             thinking: endpoint.thinking,
             client,
             auth,
@@ -148,16 +150,20 @@ impl GoogleProvider {
                 self.model_resource()
             )
         };
-        let builder = self
+        let mut builder = self
             .client
             .post(url)
             .header("content-type", "application/json")
             .json(&self.body(request));
-        let builder = self.apply_auth(builder, &auth);
-        let response = builder.send().await?;
+        builder = self.apply_auth(builder, &auth);
+        let response = if stream {
+            http::send_stream_request(builder, self.timeout).await?
+        } else {
+            builder.timeout(self.timeout).send().await?
+        };
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = http::read_error_body(response, self.timeout).await;
             return Err(HiloError::Provider(format!(
                 "google endpoint '{}' returned HTTP {status}: {}",
                 self.name,
@@ -180,6 +186,10 @@ impl Provider for GoogleProvider {
 
     fn kind(&self) -> &'static str {
         "google"
+    }
+
+    fn default_max_tokens(&self) -> Option<u32> {
+        Some(self.max_tokens)
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse> {
@@ -248,6 +258,7 @@ impl Provider for GoogleProvider {
         let response = self.send(&request, true).await?;
         let mut bytes = response.bytes_stream();
         let endpoint_name = self.name.clone();
+        let timeout = self.timeout;
 
         let stream: ProviderStream = Box::pin(async_stream::try_stream! {
             let mut buffer = String::new();
@@ -257,9 +268,8 @@ impl Provider for GoogleProvider {
             let mut received_chunks = 0usize;
 
             loop {
-                let chunk = match bytes.next().await {
-                    Some(chunk) => chunk?,
-                    None => break,
+                let Some(chunk) = http::next_chunk(&mut bytes, timeout).await? else {
+                    break;
                 };
                 buffer.push_str(&String::from_utf8_lossy(&chunk));
 
@@ -353,10 +363,14 @@ impl Provider for GoogleProvider {
             .client
             .get(format!("{}/models", self.api_base()))
             .header("Accept", "application/json");
-        let response = self.apply_auth(builder, &auth).send().await?;
+        let response = self
+            .apply_auth(builder, &auth)
+            .timeout(self.timeout)
+            .send()
+            .await?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = http::read_error_body(response, self.timeout).await;
             return Err(HiloError::Provider(format!(
                 "google endpoint '{}' returned HTTP {status} while listing models: {}",
                 self.name,
@@ -582,6 +596,7 @@ mod tests {
     use super::*;
     use crate::auth::AuthStore;
     use crate::provider::types::Message;
+    use futures_util::StreamExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn endpoint(base_url: String) -> EndpointConfig {

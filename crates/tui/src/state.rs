@@ -3408,6 +3408,7 @@ impl TuiState {
             UiEvent::AutoCompactionFailed(message) => self.fail_auto_compaction(&message),
             UiEvent::Reasoning(t) => self.push_reasoning(&t),
             UiEvent::Text(t) => self.push_stream(&t),
+            UiEvent::AttemptDiscarded => self.discard_partial_response(),
             UiEvent::Usage(usage) => {
                 if let Some(input) = usage.input_tokens {
                     self.context_tokens = Some(input);
@@ -3503,6 +3504,20 @@ impl TuiState {
         self.flush_reasoning();
         self.streaming.push_str(t);
         self.follow_output();
+    }
+    /// Remove text and reasoning streamed by a failed provider attempt. Only
+    /// trailing reasoning entries can belong to the in-flight attempt; earlier
+    /// completed turns and tool cards stay in the transcript.
+    pub fn discard_partial_response(&mut self) {
+        self.streaming.clear();
+        self.reasoning.clear();
+        while self
+            .entries
+            .last()
+            .is_some_and(|entry| entry.speaker == Speaker::Reasoning)
+        {
+            self.entries.pop();
+        }
     }
     pub fn flush_reasoning(&mut self) {
         let t = std::mem::take(&mut self.reasoning);
@@ -5324,6 +5339,39 @@ mod model_picker_tests {
         assert!(
             matches!(press(&mut state, KeyCode::Enter), Action::SwitchModel(name) if name == "cloud")
         );
+    }
+
+    #[test]
+    fn attempt_discarded_removes_only_inflight_partial_output() {
+        let mut state = state();
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::User, "hi"));
+        state
+            .entries
+            .push(TranscriptEntry::new(Speaker::Assistant, "earlier reply"));
+
+        state.apply_event(UiEvent::Reasoning("stale reasoning".into()));
+        state.apply_event(UiEvent::Text("stale partial".into()));
+        assert_eq!(state.streaming, "stale partial");
+        assert_eq!(state.entries.len(), 3, "reasoning was flushed as an entry");
+
+        state.apply_event(UiEvent::AttemptDiscarded);
+        assert_eq!(state.streaming, "");
+        assert_eq!(state.reasoning, "");
+        assert_eq!(
+            state.entries.len(),
+            2,
+            "trailing in-flight reasoning is removed but earlier complete entries remain"
+        );
+        assert_eq!(state.entries[1].text, "earlier reply");
+
+        state.apply_event(UiEvent::Reasoning("fresh reasoning".into()));
+        state.apply_event(UiEvent::Text("fresh answer".into()));
+        assert_eq!(state.streaming, "fresh answer");
+        assert_eq!(state.entries.len(), 3);
+        assert_eq!(state.entries[2].speaker, Speaker::Reasoning);
+        assert_eq!(state.entries[2].text, "fresh reasoning");
     }
 
     #[test]

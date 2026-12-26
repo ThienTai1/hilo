@@ -6,6 +6,7 @@
 //! is implemented by collecting the stream.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -15,6 +16,7 @@ use crate::auth::{AuthManager, ResolvedAuth};
 use crate::config::EndpointConfig;
 use crate::error::{HiloError, Result};
 
+use super::http;
 use super::openai::describe_error_body;
 use super::types::{
     ChatRequest, ChatResponse, Message, Provider, ProviderStream, Role, StreamEvent, TokenUsage,
@@ -26,6 +28,7 @@ pub struct OpenAiCodexProvider {
     model: String,
     base_url: String,
     max_tokens: u32,
+    timeout: Duration,
     thinking: bool,
     client: reqwest::Client,
     auth: AuthManager,
@@ -38,14 +41,14 @@ impl OpenAiCodexProvider {
     }
 
     pub(crate) fn with_auth(endpoint: &EndpointConfig, auth: AuthManager) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(endpoint.timeout())
-            .build()?;
+        let timeout = endpoint.timeout();
+        let client = http::client(timeout)?;
         Ok(Self {
             name: endpoint.name.clone(),
             model: endpoint.model.clone(),
             base_url: endpoint.base_url.trim_end_matches('/').to_string(),
             max_tokens: endpoint.max_tokens,
+            timeout,
             thinking: endpoint.thinking,
             client,
             auth,
@@ -128,7 +131,7 @@ impl OpenAiCodexProvider {
     async fn send(&self, request: &ChatRequest) -> Result<reqwest::Response> {
         let auth = self.resolve_auth().await?;
         let account_id = auth.account_id.as_deref().unwrap_or_default();
-        let response = self
+        let builder = self
             .client
             .post(self.url())
             .header("Authorization", format!("Bearer {}", auth.token))
@@ -139,12 +142,11 @@ impl OpenAiCodexProvider {
             .header("x-client-request-id", &self.session_id)
             .header("accept", "text/event-stream")
             .header("content-type", "application/json")
-            .json(&self.body(request))
-            .send()
-            .await?;
+            .json(&self.body(request));
+        let response = http::send_stream_request(builder, self.timeout).await?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = http::read_error_body(response, self.timeout).await;
             return Err(HiloError::Provider(format!(
                 "openai-codex endpoint '{}' returned HTTP {status}: {}",
                 self.name,
@@ -157,6 +159,7 @@ impl OpenAiCodexProvider {
     fn make_stream(&self, response: reqwest::Response) -> ProviderStream {
         let mut bytes = response.bytes_stream();
         let endpoint_name = self.name.clone();
+        let timeout = self.timeout;
 
         Box::pin(async_stream::try_stream! {
             let mut buffer = String::new();
@@ -164,9 +167,8 @@ impl OpenAiCodexProvider {
             let mut saw_terminal = false;
 
             'outer: loop {
-                let chunk = match bytes.next().await {
-                    Some(chunk) => chunk?,
-                    None => break,
+                let Some(chunk) = http::next_chunk(&mut bytes, timeout).await? else {
+                    break;
                 };
                 buffer.push_str(&String::from_utf8_lossy(&chunk));
 
@@ -354,6 +356,10 @@ impl Provider for OpenAiCodexProvider {
 
     fn kind(&self) -> &'static str {
         "openai-codex"
+    }
+
+    fn default_max_tokens(&self) -> Option<u32> {
+        Some(self.max_tokens)
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse> {

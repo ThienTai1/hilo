@@ -1,11 +1,13 @@
 pub mod anthropic;
 pub mod github_copilot;
 pub mod google;
+pub(crate) mod http;
 pub mod ollama;
 pub mod openai;
 pub mod openai_codex;
 pub mod openrouter;
 pub mod registry;
+pub(crate) mod retry;
 pub mod types;
 
 use std::sync::Arc;
@@ -36,6 +38,7 @@ pub fn build_provider_with_auth(
             endpoint,
             openai::CompatOptions {
                 stream_usage: true,
+                thinking_control: true,
                 ..openai::CompatOptions::default()
             },
             auth,

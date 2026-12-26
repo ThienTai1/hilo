@@ -48,6 +48,7 @@ impl OpenRouterProvider {
                 require_api_key: true,
                 dynamic_headers: DynamicHeaders::None,
                 default_base_url: None,
+                thinking_control: false,
             },
             auth,
         )?;
@@ -67,6 +68,10 @@ impl Provider for OpenRouterProvider {
 
     fn kind(&self) -> &'static str {
         self.inner.kind()
+    }
+
+    fn default_max_tokens(&self) -> Option<u32> {
+        self.inner.default_max_tokens()
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse> {

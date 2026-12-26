@@ -180,6 +180,12 @@ pub trait Provider: Send + Sync {
     /// Provider protocol, e.g. `"ollama"`, `"openai"`, or `"openrouter"`.
     fn kind(&self) -> &'static str;
 
+    /// Endpoint's configured default output-token cap, when known. Callers use
+    /// this to keep retry budgets from shrinking below the endpoint default.
+    fn default_max_tokens(&self) -> Option<u32> {
+        None
+    }
+
     /// Send a request and wait for a complete response.
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse>;
 

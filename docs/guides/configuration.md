@@ -52,6 +52,8 @@ tool_mode = "direct"          # or "code"
 program_timeout_secs = 120
 program_max_tool_calls = 64
 program_max_output_bytes = 20000
+compaction_max_tokens = 8192  # empty-summary retry budget; 0 disables retry
+provider_retry_delay_ms = 2000 # base backoff; 3 retries max
 
 [permissions]
 allow_repo_reads = true
@@ -157,9 +159,10 @@ at `http://127.0.0.1:8000/v1` by default.
    base_url = "http://127.0.0.1:8000/v1"
    model = "Qwen4-35B-A3B-UD-Q4_K_M"
    api_key_env = "OMLX_API_KEY"
-   timeout_secs = 120
-   max_tokens = 8192
+   timeout_secs = 300
+   max_tokens = 32768
    context_window = 1048576
+   # thinking = false
    ```
 
 3. Select it with `hilo --endpoint omlx` or `/model omlx`. For a server on
@@ -229,8 +232,8 @@ inherits the dark preset.
 | `base_url` | API root; optional because each provider has a default (`http://localhost:11434`, `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.anthropic.com`, `https://chatgpt.com/backend-api`, `https://generativelanguage.googleapis.com`, Copilot proxy endpoint). For remote Ollama use a reachable `http(s)://host:port` or a bare Ollama address (normalized to `http://host:11434`, preserving an explicit port); for custom OpenAI-compatible servers include `/v1`. Invalid schemes, missing hosts, credentials in URLs, and duplicate endpoint names are rejected |
 | `model` | Model identifier |
 | `api_key_env` | Optional env var holding the credential; checked before provider default env vars and `auth.json`. For Ollama it is sent as a bearer token for an authenticating reverse proxy |
-| `timeout_secs` | Request timeout |
-| `max_tokens` | Output cap for provider requests |
+| `timeout_secs` | Connect timeout and wait for response headers on streaming requests, per-chunk idle timeout while streaming, and total request timeout for non-streaming requests and model listing (default 60) |
+| `max_tokens` | Output cap for provider requests, including reasoning tokens; also the endpoint's default budget used as the lower bound for compaction retries (default 4096) |
 | `thinking` | Request/display model reasoning (see below); defaults to `false` |
 | `context_window` | Optional model context-window size override; the TUI header shows `(percentage)used/window`, e.g. `(0.0%)0/131k`, and automatic compaction runs at 90%. Ollama models are detected automatically from `model_info` |
 
@@ -238,7 +241,11 @@ inherits the dark preset.
 
 `thinking = true` turns on three things:
 
-1. Ollama requests include `think: true`.
+1. Ollama requests include `think: true`. OpenAI-compatible endpoints send
+   `enable_thinking` and `chat_template_kwargs.enable_thinking` with the
+   configured boolean, including `false` when `thinking = false` (the default);
+   official OpenAI URLs never receive these non-standard fields, so Qwen/oMLX
+   servers can explicitly disable hidden reasoning while OpenAI stays clean.
 2. Streamed reasoning (`message.thinking` for Ollama, `reasoning_content` for
    OpenAI-compatible servers, `reasoning` for OpenRouter) is surfaced
    separately from the answer.
@@ -248,6 +255,35 @@ inherits the dark preset.
 Reasoning is persisted as a display-only `reasoning` entry. It is shown dimmed
 in the CLI and as `think:` in the TUI, but it is never sent back to the model as
 assistant content.
+
+### Timeouts, retries, and compaction
+
+- `timeout_secs` is not a total streaming deadline. It bounds connecting and
+  waiting for response headers, then applies as a per-chunk idle timeout while
+  streaming; silent or dropped streams fail without cutting off a slow model
+  that keeps producing chunks. Non-streaming requests (including compaction and
+  model listing) use it as a total request timeout.
+- Provider calls retry transient failures up to **3** times with exponential
+  backoff from `provider_retry_delay_ms` (default 2s, then 4s, then 8s). Network
+  and connection failures, timeouts, retryable HTTP statuses (408/409/425/429
+  throttling/5xx), malformed or empty streamed replies, and transient finish
+  reasons such as `error` or `network_error` retry. Authentication failures,
+  invalid requests, quota/billing/usage limits, and content-filter or refusal
+  stops fail fast without retrying.
+- A streamed reply must terminate with a recognized `finish_reason` such as
+  `stop`, `length`, or `tool_calls`. A missing or blank reason is treated as an
+  incomplete stream and retried; content filters (`content_filter`, `refusal`,
+  `safety`, and similar policy stops) fail immediately; unknown reasons fail
+  without retry. Non-streaming compaction replies may omit a finish reason.
+- Streamed output is displayed live. When an attempt fails validation or errors
+  and will be retried, the TUI discards that attempt's partial text/reasoning
+  before the next attempt; single-shot CLI mode buffers until the attempt is
+  accepted, and a user-cancelled turn keeps the partial output already shown.
+- Compaction first calls the endpoint with its default `max_tokens`. If the
+  summary comes back empty (for example a reasoning model spent the whole
+  budget thinking), it retries once with `max(compaction_max_tokens, endpoint
+  max_tokens)` so the retry budget never shrinks below the endpoint default.
+  Set `compaction_max_tokens = 0` to disable the empty-summary retry.
 
 ### Tool mode
 
@@ -359,6 +395,11 @@ Hilo reads `.env` when present and applies these environment overrides:
 - `HILO_DEFAULT_ENDPOINT`
 - `HILO_WEB_V2_ENABLED`, `HILO_WEB_V2_CHROME_PATH`, `HILO_WEB_V2_ENGINE`,
   `HILO_WEB_V2_HEADLESS`, `HILO_WEB_V2_TIMEOUT_SECS` for the opt-in CDP tools
+- `HILO_COMPACTION_MAX_TOKENS` and `HILO_PROVIDER_RETRY_DELAY_MS` for the
+  compaction retry budget and provider retry backoff
+- `HILO_SHELL_SANDBOX` for the opt-in bash sandbox mode
+- `HILO_TRACE`, `HILO_TRACE_FILE`, `HILO_TRACE_PREVIEW_CHARS` for the opt-in
+  diagnostic trace
 - `HILO_AUTH_FILE` for the credential store path
 - `HILO_GOOGLE_CLIENT_ID`, `HILO_GOOGLE_CLIENT_SECRET` for Google AI Ultra login
 - Provider credential env vars listed under Authentication

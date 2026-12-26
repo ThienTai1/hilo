@@ -5,15 +5,16 @@
 //! prompt that Anthropic requires for OAuth tokens).
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 use crate::auth::{AuthManager, ResolvedAuth};
 use crate::config::EndpointConfig;
 use crate::error::{HiloError, Result};
 
+use super::http;
 use super::openai::describe_error_body;
 use super::types::{
     ChatRequest, ChatResponse, Message, Provider, ProviderStream, Role, StreamEvent, TokenUsage,
@@ -48,6 +49,7 @@ pub struct AnthropicProvider {
     model: String,
     base_url: String,
     max_tokens: u32,
+    timeout: Duration,
     thinking: bool,
     client: reqwest::Client,
     auth: AuthManager,
@@ -85,14 +87,14 @@ impl AnthropicProvider {
         extra_headers: Vec<(&'static str, String)>,
         default_base_url: Option<&'static str>,
     ) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(endpoint.timeout())
-            .build()?;
+        let timeout = endpoint.timeout();
+        let client = http::client(timeout)?;
         Ok(Self {
             name: endpoint.name.clone(),
             model: endpoint.model.clone(),
             base_url: endpoint.base_url.trim_end_matches('/').to_string(),
             max_tokens: endpoint.max_tokens,
+            timeout,
             thinking: endpoint.thinking,
             client,
             auth,
@@ -257,11 +259,18 @@ impl AnthropicProvider {
             .post(self.messages_url(&base_url))
             .header("content-type", "application/json")
             .json(&body);
-        let builder = self.apply_auth(builder, &auth, !request.tools.is_empty(), request);
-        let response = builder.send().await?;
+        let mut builder = self.apply_auth(builder, &auth, !request.tools.is_empty(), request);
+        if !stream {
+            builder = builder.timeout(self.timeout);
+        }
+        let response = if stream {
+            http::send_stream_request(builder, self.timeout).await?
+        } else {
+            builder.send().await?
+        };
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = http::read_error_body(response, self.timeout).await;
             return Err(HiloError::Provider(format!(
                 "anthropic endpoint '{}' returned HTTP {status}: {}",
                 self.name,
@@ -284,6 +293,10 @@ impl Provider for AnthropicProvider {
 
     fn kind(&self) -> &'static str {
         "anthropic"
+    }
+
+    fn default_max_tokens(&self) -> Option<u32> {
+        Some(self.max_tokens)
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse> {
@@ -362,6 +375,7 @@ impl Provider for AnthropicProvider {
         let (response, claude_oauth) = self.send(&request, true).await?;
         let mut bytes = response.bytes_stream();
         let endpoint_name = self.name.clone();
+        let timeout = self.timeout;
         let tool_names: Vec<String> = request.tools.iter().map(|tool| tool.name.clone()).collect();
 
         let stream: ProviderStream = Box::pin(async_stream::try_stream! {
@@ -373,9 +387,8 @@ impl Provider for AnthropicProvider {
             let mut finished = false;
 
             loop {
-                let chunk = match bytes.next().await {
-                    Some(chunk) => chunk?,
-                    None => break,
+                let Some(chunk) = http::next_chunk(&mut bytes, timeout).await? else {
+                    break;
                 };
                 buffer.push_str(&String::from_utf8_lossy(&chunk));
 
@@ -529,11 +542,12 @@ impl Provider for AnthropicProvider {
             .header("Accept", "application/json");
         let response = self
             .apply_auth(builder, &auth, false, &ChatRequest::default())
+            .timeout(self.timeout)
             .send()
             .await?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = http::read_error_body(response, self.timeout).await;
             return Err(HiloError::Provider(format!(
                 "anthropic endpoint '{}' returned HTTP {status} while listing models: {}",
                 self.name,
@@ -694,6 +708,7 @@ fn convert_messages(messages: &[Message], claude_oauth: bool) -> (Option<String>
 mod tests {
     use super::*;
     use crate::auth::AuthStore;
+    use futures_util::StreamExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn endpoint(base_url: String, api_key_env: Option<&str>) -> EndpointConfig {

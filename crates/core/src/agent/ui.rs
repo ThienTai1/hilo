@@ -38,6 +38,15 @@ pub trait AgentUi: Send {
     /// A streamed fragment of assistant text.
     fn on_text(&mut self, text: &str);
 
+    /// The streamed response was validated and accepted. Clients that buffer
+    /// deltas to avoid showing failed attempts can flush them now.
+    fn on_response_accepted(&mut self) {}
+
+    /// The current response attempt failed and will be retried or reported as
+    /// an error. Clients that already displayed streamed text or reasoning
+    /// from this attempt should discard that partial output.
+    fn on_response_discarded(&mut self) {}
+
     /// Token usage reported for one model request. Clients can use this to
     /// show context-window usage and live token counts.
     fn on_usage(&mut self, _usage: &TokenUsage) {}
@@ -87,23 +96,55 @@ pub trait AgentUi: Send {
     }
 }
 
-/// A UI for non-interactive runs: streams text, auto-denies approvals.
+/// A UI for non-interactive runs: buffers streamed output until the response
+/// is accepted, auto-denies approvals.
 #[derive(Default)]
 pub struct NonInteractiveUi {
     pub denied: usize,
+    pending_reasoning: String,
+    pending_text: String,
+}
+
+impl NonInteractiveUi {
+    fn flush_pending(&mut self) {
+        if !self.pending_reasoning.is_empty() {
+            eprint!("\x1b[2m{}\x1b[0m", self.pending_reasoning);
+            self.pending_reasoning.clear();
+        }
+        if !self.pending_text.is_empty() {
+            print!("{}", self.pending_text);
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            self.pending_text.clear();
+        }
+    }
+}
+
+impl Drop for NonInteractiveUi {
+    fn drop(&mut self) {
+        // A cancelled turn keeps whatever partial output was streamed.
+        self.flush_pending();
+    }
 }
 
 #[async_trait]
 impl AgentUi for NonInteractiveUi {
     fn on_reasoning(&mut self, text: &str) {
         // Keep stdout clean for the answer; reasoning goes to stderr, dimmed.
-        eprint!("\x1b[2m{text}\x1b[0m");
+        self.pending_reasoning.push_str(text);
     }
 
     fn on_text(&mut self, text: &str) {
-        print!("{text}");
-        use std::io::Write;
-        let _ = std::io::stdout().flush();
+        self.pending_text.push_str(text);
+    }
+
+    fn on_response_accepted(&mut self) {
+        self.flush_pending();
+    }
+
+    fn on_response_discarded(&mut self) {
+        self.pending_reasoning.clear();
+        self.pending_text.clear();
     }
 
     fn on_tool_start(&mut self, call: &ToolCall, _scope: ToolScope) {

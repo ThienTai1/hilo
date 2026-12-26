@@ -196,10 +196,10 @@ pub async fn run(cli: Cli) -> Result<()> {
         return run_session_command(&app, command.clone()).await;
     }
 
-    if let Some(trace_path) = app.init_trace(cli.trace, cli.trace_file.clone())? {
-        if cli.trace || cli.trace_file.is_some() {
-            eprintln!("trace: {}", trace_path.display());
-        }
+    if let Some(trace_path) = app.init_trace(cli.trace, cli.trace_file.clone())?
+        && (cli.trace || cli.trace_file.is_some())
+    {
+        eprintln!("trace: {}", trace_path.display());
     }
 
     if cli.code_mode {

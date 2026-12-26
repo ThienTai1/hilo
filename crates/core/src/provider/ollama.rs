@@ -1,12 +1,13 @@
 use std::env;
+use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 use crate::config::EndpointConfig;
 use crate::error::{HiloError, Result};
 
+use super::http;
 use super::types::{
     ChatRequest, ChatResponse, Message, Provider, ProviderStream, Role, StreamEvent, TokenUsage,
     ToolCall, new_call_id,
@@ -22,6 +23,8 @@ pub struct OllamaProvider {
     name: String,
     model: String,
     base_url: String,
+    max_tokens: u32,
+    timeout: Duration,
     thinking: bool,
     client: reqwest::Client,
     api_key: Option<String>,
@@ -29,13 +32,14 @@ pub struct OllamaProvider {
 
 impl OllamaProvider {
     pub async fn installed_models(endpoint: &EndpointConfig) -> Result<Vec<String>> {
-        let client = reqwest::Client::builder()
-            .timeout(endpoint.timeout())
-            .build()?;
-        let mut request = client.get(format!(
-            "{}/api/tags",
-            endpoint.base_url.trim_end_matches('/')
-        ));
+        let timeout = endpoint.timeout();
+        let client = http::client(timeout)?;
+        let mut request = client
+            .get(format!(
+                "{}/api/tags",
+                endpoint.base_url.trim_end_matches('/')
+            ))
+            .timeout(timeout);
         if let Some(key) = resolve_api_key(&endpoint.name, endpoint.api_key_env.as_deref())? {
             request = request.bearer_auth(key);
         }
@@ -59,13 +63,14 @@ impl OllamaProvider {
     }
 
     pub fn new(endpoint: &EndpointConfig) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(endpoint.timeout())
-            .build()?;
+        let timeout = endpoint.timeout();
+        let client = http::client(timeout)?;
         Ok(Self {
             name: endpoint.name.clone(),
             model: endpoint.model.clone(),
             base_url: endpoint.base_url.trim_end_matches('/').to_string(),
+            max_tokens: endpoint.max_tokens,
+            timeout,
             thinking: endpoint.thinking,
             client,
             api_key: resolve_api_key(&endpoint.name, endpoint.api_key_env.as_deref())?,
@@ -102,15 +107,21 @@ impl OllamaProvider {
 
     async fn send(&self, request: &ChatRequest, stream: bool) -> Result<reqwest::Response> {
         let url = format!("{}/api/chat", self.base_url);
-        let response = self
+        let mut builder = self
             .request(reqwest::Method::POST, url)
-            .json(&self.body(request, stream))
-            .send()
-            .await?;
+            .json(&self.body(request, stream));
+        if !stream {
+            builder = builder.timeout(self.timeout);
+        }
+        let response = if stream {
+            http::send_stream_request(builder, self.timeout).await?
+        } else {
+            builder.send().await?
+        };
 
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = http::read_error_body(response, self.timeout).await;
             return Err(HiloError::Provider(format!(
                 "ollama endpoint '{}' returned HTTP {status}: {body}",
                 self.name
@@ -132,6 +143,10 @@ impl Provider for OllamaProvider {
 
     fn kind(&self) -> &'static str {
         "ollama"
+    }
+
+    fn default_max_tokens(&self) -> Option<u32> {
+        Some(self.max_tokens)
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse> {
@@ -157,6 +172,7 @@ impl Provider for OllamaProvider {
         let response = self
             .request(reqwest::Method::POST, format!("{}/api/show", self.base_url))
             .json(&json!({ "model": self.model }))
+            .timeout(self.timeout)
             .send()
             .await?;
         if !response.status().is_success() {
@@ -169,6 +185,7 @@ impl Provider for OllamaProvider {
     async fn list_models(&self) -> Result<Vec<String>> {
         let response = self
             .request(reqwest::Method::GET, format!("{}/api/tags", self.base_url))
+            .timeout(self.timeout)
             .send()
             .await?;
         if !response.status().is_success() {
@@ -192,15 +209,15 @@ impl Provider for OllamaProvider {
     async fn stream_chat(&self, request: ChatRequest) -> Result<ProviderStream> {
         let response = self.send(&request, true).await?;
         let mut bytes = response.bytes_stream();
+        let timeout = self.timeout;
 
         let stream: ProviderStream = Box::pin(async_stream::try_stream! {
             let mut buffer = String::new();
             let mut finish_reason: Option<String> = None;
 
             loop {
-                match bytes.next().await {
+                match http::next_chunk(&mut bytes, timeout).await? {
                     Some(chunk) => {
-                        let chunk = chunk?;
                         buffer.push_str(&String::from_utf8_lossy(&chunk));
 
                         while let Some(newline) = buffer.find('\n') {
