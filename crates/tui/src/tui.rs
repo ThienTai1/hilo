@@ -1,4 +1,4 @@
-#[path = "app.rs"]
+#[path = "app/mod.rs"]
 pub mod app;
 #[path = "channel.rs"]
 pub mod channel;
