@@ -344,6 +344,30 @@ fn rendering_consumes_search_scroll_target_and_brings_entry_into_view() {
 }
 
 #[test]
+fn assistant_markdown_tables_render_in_transcript() {
+    let mut state = state();
+    state.entries.push(TranscriptEntry::new(
+        Speaker::Assistant,
+        "| Name | Count |\n| --- | ---: |\n| a | 42 |",
+    ));
+    let composed = compose(&state, 80);
+    let texts: Vec<String> = composed
+        .lines
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+        .collect();
+    assert!(texts.iter().any(|text| text.starts_with('┌')), "{texts:?}");
+    assert!(texts.iter().any(|text| text.contains("Name")));
+    assert!(texts.iter().any(|text| text.contains("42")));
+    assert!(texts.iter().any(|text| text.starts_with('└')), "{texts:?}");
+}
+
+#[test]
 fn match_ranges_are_case_insensitive_and_non_overlapping() {
     assert_eq!(match_ranges("Needle needle NEEDLE", "needle").len(), 3);
     assert_eq!(match_ranges("aaaa", "aa"), vec![(0, 2), (2, 4)]);

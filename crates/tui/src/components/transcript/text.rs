@@ -79,18 +79,23 @@ pub(super) fn append_text(
         }
         return;
     }
+    if speaker == Speaker::Assistant {
+        let lines_in_text: Vec<&str> = text.lines().collect();
+        if !lines_in_text.is_empty() {
+            lines.extend(markdown::render(
+                &lines_in_text.join("\n"),
+                Style::default().fg(theme::body()),
+            ));
+        }
+        return;
+    }
     for (index, line_text) in text.lines().enumerate() {
         let prefix = if index == 0 {
             format!("  {label:<5} ")
         } else {
             "         ".into()
         };
-        if speaker == Speaker::Assistant {
-            lines.extend(markdown::render(
-                line_text,
-                Style::default().fg(theme::body()),
-            ));
-        } else if speaker == Speaker::User {
+        if speaker == Speaker::User {
             lines.push(Line::from(Span::styled(
                 format!(" {line_text} "),
                 Style::default()
