@@ -44,9 +44,9 @@ auto_scroll = true             # follow new output in the transcript
 
 [runtime]
 # Maximum model/tool rounds per user turn.
-max_tool_iterations = 20
+max_tool_iterations = 0   # 0 = unlimited; set a positive cap to stop long tool loops
 # Wall-clock budget for one turn.
-max_turn_secs = 300
+max_turn_secs = 0         # 0 = unlimited; optional wall-clock cap in seconds
 # Per-tool execution timeout.
 tool_timeout_secs = 60
 # Maximum bytes returned by a single tool.

@@ -34,12 +34,14 @@ pub(super) fn default_provider_retry_delay_ms() -> u64 {
     2000
 }
 
+/// 0 means no configured cap; the agent loop runs until the model stops.
 pub(super) fn default_max_tool_iterations() -> usize {
-    20
+    0
 }
 
+/// 0 means no configured wall-clock cap on a turn.
 pub(super) fn default_max_turn_secs() -> u64 {
-    300
+    0
 }
 
 pub(super) fn default_tool_timeout_secs() -> u64 {

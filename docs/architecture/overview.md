@@ -135,8 +135,9 @@ In short, for each user turn:
    prompts, and tool execution; cancelled tool calls are appended as error
    results.
 
-Limits are explicit: `max_tool_iterations`, `max_turn_secs`, per-tool timeouts,
-approval timeouts, and output byte caps.
+Optional loop caps can be enabled with `max_tool_iterations` and `max_turn_secs`
+(both unlimited by default); per-tool timeouts, approval timeouts, and output
+byte caps remain explicit.
 
 ### Code Mode
 

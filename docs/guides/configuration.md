@@ -42,8 +42,8 @@ body = "black"
 user_background = "#d6e8ff"
 
 [runtime]
-max_tool_iterations = 20
-max_turn_secs = 300
+max_tool_iterations = 0      # 0 = unlimited; e.g. 20 to cap
+max_turn_secs = 0            # 0 = unlimited; e.g. 300 to cap
 tool_timeout_secs = 60
 max_tool_output_bytes = 100000
 read_limit_lines = 400

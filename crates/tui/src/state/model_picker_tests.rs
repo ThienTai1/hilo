@@ -535,10 +535,10 @@ fn numeric_setting_edit_validates_before_committing() {
         .settings
         .rows()
         .iter()
-        .position(|row| row.label == "max tool iterations per turn")
+        .position(|row| row.label == "max tool iterations per turn (0 = unlimited)")
         .unwrap();
     press(&mut state, KeyCode::Enter);
-    assert_eq!(state.settings.editing.as_deref(), Some("20"));
+    assert_eq!(state.settings.editing.as_deref(), Some("0"));
     state.settings.editing = Some("nope".into());
     press(&mut state, KeyCode::Enter);
     assert!(state.settings.editing.is_some());

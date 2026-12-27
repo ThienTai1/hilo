@@ -123,11 +123,20 @@ impl Agent {
         let mut last_context_tokens = session.meta.last_context_tokens;
         let mut request_index = 0usize;
 
-        for _ in 0..self.runtime.max_tool_iterations {
+        let mut iterations = 0usize;
+        loop {
+            if self.runtime.max_tool_iterations > 0
+                && iterations >= self.runtime.max_tool_iterations
+            {
+                return Err(HiloError::IterationLimit(self.runtime.max_tool_iterations));
+            }
+            iterations += 1;
             if cancellation.is_cancelled() {
                 return Err(HiloError::Cancelled);
             }
-            if started.elapsed() > Duration::from_secs(self.runtime.max_turn_secs) {
+            if self.runtime.max_turn_secs > 0
+                && started.elapsed() > Duration::from_secs(self.runtime.max_turn_secs)
+            {
                 return Err(HiloError::Timeout(self.runtime.max_turn_secs));
             }
 
@@ -249,8 +258,6 @@ impl Agent {
                 }
             }
         }
-
-        Err(HiloError::IterationLimit(self.runtime.max_tool_iterations))
     }
 
     /// Persist cancelled tool results so the append-only history stays a valid

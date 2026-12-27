@@ -152,14 +152,14 @@ fn paste_routes_to_active_single_line_text_fields() {
         .settings
         .rows()
         .iter()
-        .position(|row| row.label == "max tool iterations per turn")
+        .position(|row| row.label == "max tool iterations per turn (0 = unlimited)")
         .unwrap();
     for _ in 0..numeric_row {
         press(&mut settings_state, KeyCode::Down);
     }
     press(&mut settings_state, KeyCode::Enter);
     settings_state.paste_text("x42\r\n7");
-    assert_eq!(settings_state.settings.editing.as_deref(), Some("20427"));
+    assert_eq!(settings_state.settings.editing.as_deref(), Some("0427"));
 }
 
 #[test]

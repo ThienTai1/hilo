@@ -149,9 +149,31 @@ fn rejects_invalid_runtime_values_without_writing() {
 
     let before = fs::read_to_string(&config_path).unwrap();
     let mut settings = app.settings("local");
-    settings.max_tool_iterations = 0;
+    settings.tool_timeout_secs = 0;
     assert!(app.save_settings("local", &settings).is_err());
     assert_eq!(fs::read_to_string(&config_path).unwrap(), before);
+}
+
+#[test]
+fn saves_zero_turn_caps_as_unlimited() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().canonicalize().unwrap();
+    let config_path = write_config(dir.path());
+    let app = App::bootstrap(
+        Some(project),
+        Some(config_path.clone()),
+        Some("local".into()),
+    )
+    .unwrap();
+
+    let mut settings = app.settings("local");
+    settings.max_tool_iterations = 0;
+    settings.max_turn_secs = 0;
+    app.save_settings("local", &settings).unwrap();
+
+    let reloaded = Config::from_file(&config_path).unwrap();
+    assert_eq!(reloaded.runtime.max_tool_iterations, 0);
+    assert_eq!(reloaded.runtime.max_turn_secs, 0);
 }
 
 #[test]

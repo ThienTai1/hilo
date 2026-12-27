@@ -1,4 +1,6 @@
-use super::defaults::{default_max_tool_iterations, default_program_timeout_secs};
+use super::defaults::{
+    default_max_tool_iterations, default_max_turn_secs, default_program_timeout_secs,
+};
 use super::*;
 
 #[test]
@@ -104,6 +106,9 @@ api_key_env = "OPENAI_API_KEY"
         config.runtime.max_tool_iterations,
         default_max_tool_iterations()
     );
+    assert_eq!(config.runtime.max_tool_iterations, 0);
+    assert_eq!(config.runtime.max_turn_secs, default_max_turn_secs());
+    assert_eq!(config.runtime.max_turn_secs, 0);
     assert!(config.endpoint("local").unwrap().thinking);
     assert!(!config.endpoint("cloud").unwrap().thinking);
 }

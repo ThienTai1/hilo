@@ -991,6 +991,31 @@ async fn cancellation_during_approval_closes_the_prompt_and_cancels_the_tool() {
 }
 
 #[tokio::test]
+async fn default_runtime_has_no_iteration_cap() {
+    let (dir, store, mut session) = setup();
+    let mut responses: Vec<ChatResponse> = (0..25)
+        .map(|index| {
+            response_with_tool(ToolCall {
+                id: format!("call_{index}"),
+                name: "read".to_string(),
+                arguments: json!({ "path": "missing.txt" }),
+            })
+        })
+        .collect();
+    responses.push(final_response("done"));
+    let provider = Arc::new(MockProvider::new(responses));
+    let agent = build_agent(provider, dir.path(), RuntimeConfig::default());
+    let mut ui = TestUi::default();
+
+    let outcome = agent
+        .run_turn(&store, &mut session, "keep working", None, &mut ui)
+        .await
+        .unwrap();
+    assert_eq!(outcome.text, "done");
+    assert_eq!(outcome.tool_calls, 25);
+}
+
+#[tokio::test]
 async fn stops_at_iteration_limit() {
     let (dir, store, mut session) = setup();
     let provider = Arc::new(MockProvider::new(vec![response_with_tool(ToolCall {

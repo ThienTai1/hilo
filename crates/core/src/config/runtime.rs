@@ -41,11 +41,14 @@ impl ToolMode {
     }
 }
 
-/// Limits that keep a single agent run from running away.
+/// Optional limits and tool execution settings. A value of 0 for
+/// `max_tool_iterations` or `max_turn_secs` leaves that bound disabled.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeConfig {
+    /// Maximum model requests in one turn; 0 means unlimited.
     #[serde(default = "default_max_tool_iterations")]
     pub max_tool_iterations: usize,
+    /// Wall-clock budget checked between model rounds; 0 means unlimited.
     #[serde(default = "default_max_turn_secs")]
     pub max_turn_secs: u64,
     #[serde(default = "default_tool_timeout_secs")]

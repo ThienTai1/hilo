@@ -189,9 +189,10 @@ After all tool results are recorded, the loop starts the next model round.
 The loop ends when any of these happens:
 
 - the model answers without tool calls → `Ok(TurnOutcome)`,
-- the configured iteration budget is exhausted → `HiloError::IterationLimit`,
-- the turn wall-clock budget has elapsed at the start of a round →
-  `HiloError::Timeout`,
+- an explicitly configured iteration budget is exhausted →
+  `HiloError::IterationLimit` (disabled by default),
+- an explicitly configured turn wall-clock budget has elapsed at the start of a
+  round → `HiloError::Timeout` (disabled by default),
 - the user cancels → `HiloError::Cancelled`,
 - a provider/configuration/session error is fatal → `Err(...)`.
 
@@ -349,12 +350,14 @@ cannot call `execute` recursively.
 ## 7. Limits and defaults
 
 All values come from `RuntimeConfig` (`crates/core/src/config.rs`) and can be
-changed in `config.toml` or through TUI settings:
+changed in `config.toml` or through TUI settings. By default the turn loop has
+no iteration or wall-clock cap (`0`), matching Pi and OpenCode; set positive
+values to opt into a hard stop:
 
 | Setting | Default | Where it applies |
 |---------|---------|------------------|
-| `max_tool_iterations` | 20 | Maximum model requests in one turn |
-| `max_turn_secs` | 300 | Turn wall-clock budget checked at each model round; also bounds compaction request |
+| `max_tool_iterations` | 0 (unlimited) | Optional maximum model requests in one turn |
+| `max_turn_secs` | 0 (unlimited) | Optional turn wall-clock budget checked at each model round and used as compaction request timeout |
 | `tool_timeout_secs` | 60 | Per-tool budget in `ToolContext`; outer wrapper adds 5s |
 | `max_tool_output_bytes` | 100000 | Output truncation passed to tools |
 | `read_limit_lines` | 400 | Maximum lines returned by `read` by default |

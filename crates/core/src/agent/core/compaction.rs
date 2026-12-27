@@ -260,21 +260,25 @@ impl Agent {
                     }),
                 );
             }
-            let timeout = Duration::from_secs(self.runtime.max_turn_secs);
+            let max_turn_secs = self.runtime.max_turn_secs;
             let result = tokio::select! {
                 _ = cancellation.cancelled() => return Err(HiloError::Cancelled),
-                result = tokio::time::timeout(
-                    timeout,
-                    self.provider.chat(ChatRequest {
+                result = async {
+                    let chat = self.provider.chat(ChatRequest {
                         messages: messages.to_vec(),
                         tools: Vec::new(),
                         temperature: None,
                         max_tokens,
-                    }),
-                ) => match result {
-                    Ok(response) => response,
-                    Err(_) => Err(HiloError::Timeout(self.runtime.max_turn_secs)),
-                },
+                    });
+                    if max_turn_secs == 0 {
+                        chat.await
+                    } else {
+                        match tokio::time::timeout(Duration::from_secs(max_turn_secs), chat).await {
+                            Ok(response) => response,
+                            Err(_) => Err(HiloError::Timeout(max_turn_secs)),
+                        }
+                    }
+                } => result,
             };
             if cancellation.is_cancelled() {
                 return Err(HiloError::Cancelled);

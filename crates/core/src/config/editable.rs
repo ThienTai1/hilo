@@ -108,12 +108,7 @@ impl EditableSettings {
 
     /// Apply this snapshot to a config, validating bounds and the endpoint.
     pub fn apply(&self, config: &mut Config, endpoint: &str) -> Result<()> {
-        let positive: [(&str, usize); 9] = [
-            ("max_tool_iterations", self.max_tool_iterations),
-            (
-                "max_turn_secs",
-                usize::try_from(self.max_turn_secs).unwrap_or(usize::MAX),
-            ),
+        let positive: [(&str, usize); 7] = [
             (
                 "tool_timeout_secs",
                 usize::try_from(self.tool_timeout_secs).unwrap_or(usize::MAX),
