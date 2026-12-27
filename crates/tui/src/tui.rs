@@ -12,7 +12,7 @@ pub mod components;
 pub mod event;
 #[path = "keymap.rs"]
 pub mod keymap;
-#[path = "state.rs"]
+#[path = "state/mod.rs"]
 pub mod state;
 #[path = "widgets/mod.rs"]
 pub mod widgets;
