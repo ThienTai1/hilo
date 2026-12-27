@@ -39,6 +39,14 @@ pub(super) fn trace_tool_outcome(name: &str, outcome: &ToolOutcome, started: Ins
     }
 }
 
+/// Some servers recover an unclosed reasoning block by re-emitting the same
+/// text as the visible answer. Keep the answer and drop the duplicate
+/// reasoning stream so it is not shown or persisted twice.
+pub(super) fn reasoning_duplicates_text(reasoning: &str, text: &str) -> bool {
+    let reasoning = reasoning.trim();
+    !reasoning.is_empty() && reasoning == text.trim()
+}
+
 pub(super) fn validate_finish_reason(reason: Option<&str>) -> Result<()> {
     retry::validate_finish_reason(reason)
 }

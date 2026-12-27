@@ -9,6 +9,7 @@ use super::state::Action;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TuiCommand {
     Submit(String),
+    Steer(String),
     Interrupt,
     CancelTool,
     Approve {
@@ -181,6 +182,7 @@ impl Action {
             Action::Quit => Some(TuiCommand::Quit),
             Action::Refresh => Some(TuiCommand::Refresh),
             Action::Submit(prompt) => Some(TuiCommand::Submit(prompt)),
+            Action::Steer(prompt) => Some(TuiCommand::Steer(prompt)),
             Action::Interrupt => Some(TuiCommand::Interrupt),
             Action::CancelTool => Some(TuiCommand::CancelTool),
             Action::SwitchModel(name) => Some(TuiCommand::SwitchModel(name)),

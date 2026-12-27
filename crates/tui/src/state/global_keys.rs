@@ -158,7 +158,7 @@ impl TuiState {
                     }
                     self.palette_dismissed = true;
                     if self.running {
-                        return self.queue_prompt();
+                        return self.steer_prompt();
                     }
                     return self.submit_or_command();
                 }
@@ -176,6 +176,9 @@ impl TuiState {
             return Action::None;
         }
         match k.code {
+            KeyCode::Enter if k.modifiers.contains(KeyModifiers::ALT) && self.running => {
+                self.queue_prompt()
+            }
             KeyCode::Enter
                 if k.modifiers
                     .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
@@ -187,7 +190,7 @@ impl TuiState {
                 Action::None
             }
             KeyCode::Enter if !self.running => self.submit_or_command(),
-            KeyCode::Enter if self.running => self.queue_prompt(),
+            KeyCode::Enter if self.running => self.steer_prompt(),
             KeyCode::Char('s') if k.modifiers.contains(KeyModifiers::CONTROL) => {
                 Action::SaveSettings(self.settings.values.clone())
             }

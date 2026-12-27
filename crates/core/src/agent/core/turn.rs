@@ -36,6 +36,36 @@ impl Agent {
         ui: &mut U,
         cancellation: &Cancellation,
     ) -> Result<TurnOutcome> {
+        let steering = Steering::new();
+        self.run_turn_with_steering(
+            store,
+            session,
+            input,
+            project_instructions,
+            ui,
+            cancellation,
+            &steering,
+        )
+        .await
+    }
+
+    /// Run one user turn with cooperative cancellation and mid-turn steering.
+    ///
+    /// A steering message is injected as a user entry after the current
+    /// assistant response and all of its tool calls finish, before the next
+    /// model request. Messages that arrive when the model would otherwise stop
+    /// keep the same turn running so the model can respond to them.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_turn_with_steering<U: AgentUi>(
+        &self,
+        store: &SessionStore,
+        session: &mut Session,
+        input: &str,
+        project_instructions: Option<&str>,
+        ui: &mut U,
+        cancellation: &Cancellation,
+        steering: &Steering,
+    ) -> Result<TurnOutcome> {
         let started = Instant::now();
         let session_id = session.meta.id.clone();
         if trace::enabled() {
@@ -60,6 +90,7 @@ impl Agent {
                 project_instructions,
                 ui,
                 cancellation,
+                steering,
             )
             .await;
         if trace::enabled() {
@@ -92,6 +123,7 @@ impl Agent {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_turn_inner<U: AgentUi>(
         &self,
         store: &SessionStore,
@@ -100,6 +132,7 @@ impl Agent {
         project_instructions: Option<&str>,
         ui: &mut U,
         cancellation: &Cancellation,
+        steering: &Steering,
     ) -> Result<TurnOutcome> {
         if input.trim().is_empty() {
             return Err(HiloError::Config("empty user message".to_string()));
@@ -151,6 +184,11 @@ impl Agent {
                     context_tokens = None;
                 }
             }
+
+            // A steering message waits for the previous assistant response and
+            // every tool call from it. Inject one message per request, matching
+            // Pi's default one-at-a-time steering mode.
+            self.inject_steering(store, session, ui, steering)?;
 
             let messages = self
                 .context
@@ -208,13 +246,21 @@ impl Agent {
             )?;
 
             if response.tool_calls.is_empty() {
+                let mut compacted = false;
                 if self.should_auto_compact(response_tokens) {
-                    let compacted = self
+                    compacted = self
                         .try_auto_compact(store, session, ui, cancellation)
                         .await?;
                     if compacted {
                         context_tokens = None;
                     }
+                }
+                if !steering.is_empty() {
+                    // The next request continues this turn. Do not let the
+                    // next loop iteration auto-compact the stale pre-steering
+                    // usage again, or re-compact right after summarizing.
+                    last_context_tokens = (!compacted).then_some(response_tokens).flatten();
+                    continue;
                 }
                 return Ok(TurnOutcome {
                     text: response.text,
@@ -258,6 +304,37 @@ impl Agent {
                 }
             }
         }
+    }
+
+    /// Append one steering message to the session and notify the UI. Called
+    /// only at request boundaries so tool call/result pairs stay intact.
+    fn inject_steering<U: AgentUi>(
+        &self,
+        store: &SessionStore,
+        session: &mut Session,
+        ui: &mut U,
+        steering: &Steering,
+    ) -> Result<()> {
+        let Some(message) = steering.pop() else {
+            return Ok(());
+        };
+        if trace::enabled() {
+            trace::event(
+                "turn.steer",
+                json!({
+                    "session": session.meta.id,
+                    "prompt": trace::preview(&message),
+                }),
+            );
+        }
+        store.append(
+            session,
+            EntryKind::User {
+                content: message.clone(),
+            },
+        )?;
+        ui.on_steering(&message);
+        Ok(())
     }
 
     /// Persist cancelled tool results so the append-only history stays a valid

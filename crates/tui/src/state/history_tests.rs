@@ -168,7 +168,7 @@ fn queued_prompts_enter_history_when_they_are_sent() {
     let mut s = state();
     s.running = true;
     s.input = "queued prompt".into();
-    press(&mut s, KeyCode::Enter);
+    s.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
     assert!(s.prompt_history.is_empty());
 
     s.running = false;

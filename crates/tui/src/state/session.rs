@@ -84,6 +84,7 @@ impl TuiState {
             transcript_focus: false,
             cancel_armed: false,
             cancel_tool_armed: false,
+            pending_steering: Vec::new(),
             prompt_queue: Vec::new(),
             prompt_history: Vec::new(),
             history_index: None,
@@ -116,7 +117,7 @@ impl TuiState {
                 }
             }
         }
-        for e in &s.entries {
+        for (index, e) in s.entries.iter().enumerate() {
             match &e.kind {
                 EntryKind::User { content } => {
                     x.entries.push(TranscriptEntry::new(Speaker::User, content))
@@ -124,9 +125,19 @@ impl TuiState {
                 EntryKind::Assistant { content, .. } if !content.trim().is_empty() => x
                     .entries
                     .push(TranscriptEntry::new(Speaker::Assistant, content)),
-                EntryKind::Reasoning { content } if !content.trim().is_empty() => x
-                    .entries
-                    .push(TranscriptEntry::new(Speaker::Reasoning, content)),
+                EntryKind::Reasoning { content }
+                    if !content.trim().is_empty()
+                        && !s.entries.get(index + 1).is_some_and(|next| {
+                            matches!(
+                                &next.kind,
+                                EntryKind::Assistant { content: answer, .. }
+                                    if !answer.trim().is_empty() && answer.trim() == content.trim()
+                            )
+                        }) =>
+                {
+                    x.entries
+                        .push(TranscriptEntry::new(Speaker::Reasoning, content))
+                }
                 EntryKind::ToolResult {
                     tool_call_id,
                     tool_name,

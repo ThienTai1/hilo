@@ -10,6 +10,7 @@ pub(super) struct Runtime<'a> {
     pub(super) ui_tx: &'a mpsc::UnboundedSender<UiEvent>,
     pub(super) task: &'a mut Option<tokio::task::JoinHandle<()>>,
     pub(super) cancellation: &'a mut Option<Cancellation>,
+    pub(super) steering: &'a mut Option<Steering>,
 }
 
 impl Runtime<'_> {
@@ -33,6 +34,7 @@ impl Runtime<'_> {
             TuiCommand::McpSetup(..) => self.handle_commands_b(command)?,
             TuiCommand::McpToggle { .. } => self.handle_commands_b(command)?,
             TuiCommand::Submit(..) => self.handle_commands_b(command)?,
+            TuiCommand::Steer(..) => self.handle_commands_b(command)?,
             TuiCommand::Interrupt => self.handle_commands_b(command)?,
             TuiCommand::CancelTool => self.handle_commands_b(command)?,
             TuiCommand::OpenTasks => self.handle_commands_b(command)?,

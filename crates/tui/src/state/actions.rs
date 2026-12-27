@@ -6,6 +6,7 @@ pub enum Action {
     None,
     Quit,
     Submit(String),
+    Steer(String),
     Approval {
         request_id: String,
         decision: ApprovalDecision,

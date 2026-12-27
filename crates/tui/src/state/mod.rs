@@ -176,7 +176,10 @@ pub struct TuiState {
     /// Whether the armed cancel targets the running tool (`true`) or the whole
     /// response/turn (`false`). Captured on the first Esc.
     pub cancel_tool_armed: bool,
-    /// Prompts typed while a turn is running, sent in order when it ends.
+    /// Steering messages submitted while a turn is running, delivered after
+    /// the current response and its tool calls finish.
+    pub pending_steering: Vec<String>,
+    /// Follow-up prompts typed while a turn is running, sent in order when it ends.
     pub prompt_queue: Vec<String>,
     /// Previously submitted prompts for Up/Down recall, oldest first.
     pub prompt_history: Vec<String>,

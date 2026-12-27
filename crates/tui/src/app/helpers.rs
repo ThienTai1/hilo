@@ -62,22 +62,30 @@ pub(super) fn spawn_turn(
     tx: &mpsc::UnboundedSender<UiEvent>,
     mut turn_session: Session,
     prompt: String,
-) -> (tokio::task::JoinHandle<()>, Cancellation) {
+) -> (tokio::task::JoinHandle<()>, Cancellation, Steering) {
     let cancel = Cancellation::new();
+    let steering = Steering::new();
     let cancel_task = cancel.clone();
+    let steering_task = steering.clone();
     let app_task = Arc::clone(app);
     let tx = tx.clone();
     let handle = tokio::spawn(async move {
         let mut ui = ChannelUi::new(tx.clone(), app_task.approval_timeout());
         let result = app_task
-            .run_turn_with_cancel(&mut turn_session, &prompt, &mut ui, &cancel_task)
+            .run_turn_with_steering(
+                &mut turn_session,
+                &prompt,
+                &mut ui,
+                &cancel_task,
+                &steering_task,
+            )
             .await;
         let _ = tx.send(UiEvent::Finished {
             session: Box::new(turn_session),
             result,
         });
     });
-    (handle, cancel)
+    (handle, cancel, steering)
 }
 
 /// Refresh background subagent snapshots and surface newly finished tasks in

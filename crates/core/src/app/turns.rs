@@ -2,7 +2,7 @@
 
 use std::{fs, sync::Arc};
 
-use crate::agent::{Agent, AgentUi, Cancellation, TurnOutcome};
+use crate::agent::{Agent, AgentUi, Cancellation, Steering, TurnOutcome};
 use crate::config::Config;
 use crate::error::{HiloError, Result};
 use crate::provider::build_provider_with_auth;
@@ -29,6 +29,20 @@ impl App {
         input: &str,
         ui: &mut U,
         cancellation: &Cancellation,
+    ) -> Result<TurnOutcome> {
+        let steering = Steering::new();
+        self.run_turn_with_steering(session, input, ui, cancellation, &steering)
+            .await
+    }
+
+    /// Run one turn with cooperative cancellation and mid-turn steering.
+    pub async fn run_turn_with_steering<U: AgentUi>(
+        &self,
+        session: &mut Session,
+        input: &str,
+        ui: &mut U,
+        cancellation: &Cancellation,
+        steering: &Steering,
     ) -> Result<TurnOutcome> {
         let input = self.expand_skill_command(input)?;
         let config = self.config();
@@ -84,13 +98,14 @@ impl App {
         .with_checkpoint(Arc::clone(&checkpoint))
         .with_context_window(context_window);
         let result = agent
-            .run_turn_with_cancel(
+            .run_turn_with_steering(
                 &self.store,
                 session,
                 &input,
                 resources.instructions.as_deref(),
                 ui,
                 cancellation,
+                steering,
             )
             .await;
         let checkpoint_result = checkpoint.finish();

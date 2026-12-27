@@ -37,7 +37,9 @@ impl TuiState {
             UiEvent::AutoCompactionFailed(message) => self.fail_auto_compaction(&message),
             UiEvent::Reasoning(t) => self.push_reasoning(&t),
             UiEvent::Text(t) => self.push_stream(&t),
+            UiEvent::SteeringDelivered(text) => self.deliver_steering(&text),
             UiEvent::AttemptDiscarded => self.discard_partial_response(),
+            UiEvent::ReasoningDiscarded => self.discard_duplicate_reasoning(),
             UiEvent::Usage(usage) => {
                 if let Some(input) = usage.input_tokens {
                     self.context_tokens = Some(input);

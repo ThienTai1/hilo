@@ -27,6 +27,7 @@ pub(super) async fn run_loop(
 
     let mut task: Option<tokio::task::JoinHandle<()>> = None;
     let mut cancellation: Option<Cancellation> = None;
+    let mut steering: Option<Steering> = None;
     let mut transcript_layout = None;
 
     let mut redraw = true;
@@ -59,12 +60,15 @@ pub(super) async fn run_loop(
                 match event {
                     UiEvent::Finished { session, result } => {
                         current_session = *session;
+                        let restore_steering = result.is_err();
                         state.finish(result);
+                        state.settle_pending_steering(restore_steering);
                         state.session_metrics = current_session.meta.metrics.clone();
                         state.refresh_project_files();
                         state.git_status = app.git_status();
                         task = None;
                         cancellation = None;
+                        steering = None;
                         if let Some(prompt) = state.pop_queued_prompt() {
                             persist_prompt_history(
                                 &app,
@@ -72,7 +76,7 @@ pub(super) async fn run_loop(
                                 &state.prompt_history,
                                 &mut state.status,
                             );
-                            let (handle, cancel) = spawn_turn(
+                            let (handle, cancel, next_steering) = spawn_turn(
                                 &app,
                                 &ui_tx,
                                 current_session.clone(),
@@ -80,6 +84,7 @@ pub(super) async fn run_loop(
                             );
                             task = Some(handle);
                             cancellation = Some(cancel);
+                            steering = Some(next_steering);
                         }
                     }
                     UiEvent::CompactionFinished { session, result } => {
@@ -88,6 +93,7 @@ pub(super) async fn run_loop(
                         state.git_status = app.git_status();
                         task = None;
                         cancellation = None;
+                        steering = None;
                     }
                     UiEvent::AuthFinished(result) => {
                         let refresh_endpoint = result
@@ -223,6 +229,7 @@ pub(super) async fn run_loop(
                                 ui_tx: &ui_tx,
                                 task: &mut task,
                                 cancellation: &mut cancellation,
+                                steering: &mut steering,
                             };
                             runtime.handle_command(command)?;
                         }

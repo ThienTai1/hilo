@@ -55,10 +55,28 @@ impl Runtime<'_> {
                     &self.state.prompt_history,
                     &mut self.state.status,
                 );
-                let (handle, cancel) =
+                let (handle, cancel, steering) =
                     spawn_turn(self.app, self.ui_tx, self.session.clone(), prompt);
                 *self.task = Some(handle);
                 *self.cancellation = Some(cancel);
+                *self.steering = Some(steering);
+            }
+            TuiCommand::Steer(prompt) => {
+                if let Some(steering) = self.steering.as_ref() {
+                    steering.push(prompt);
+                } else if let Some(index) = self
+                    .state
+                    .pending_steering
+                    .iter()
+                    .rposition(|pending| pending == &prompt)
+                {
+                    // Compaction/foreground subagents have no steering inbox;
+                    // keep the message as a follow-up instead of dropping it.
+                    self.state.pending_steering.remove(index);
+                    self.state.prompt_queue.push(prompt);
+                    self.state.status =
+                        "queued follow-up · will send when the current task ends".into();
+                }
             }
             TuiCommand::Interrupt => {
                 if let Some(cancellation) = self.cancellation.as_ref() {

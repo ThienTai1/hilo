@@ -35,6 +35,19 @@ impl TuiState {
             self.entries.pop();
         }
     }
+    /// Remove reasoning from the current response when the provider repeated
+    /// the same text as the visible answer. Keep the answer stream intact.
+    pub fn discard_duplicate_reasoning(&mut self) {
+        self.reasoning.clear();
+        let answer = self.streaming.trim();
+        if !answer.is_empty()
+            && self.entries.last().is_some_and(|entry| {
+                entry.speaker == Speaker::Reasoning && entry.text.trim() == answer
+            })
+        {
+            self.entries.pop();
+        }
+    }
     pub fn flush_reasoning(&mut self) {
         let t = std::mem::take(&mut self.reasoning);
         if !t.trim().is_empty() {

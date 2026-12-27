@@ -46,8 +46,11 @@ pub enum UiEvent {
     AutoCompactionFailed(String),
     Reasoning(String),
     Text(String),
+    SteeringDelivered(String),
     /// Discard text/reasoning streamed by a failed provider attempt.
     AttemptDiscarded,
+    /// Remove reasoning that duplicated the visible answer.
+    ReasoningDiscarded,
     Usage(TokenUsage),
     ToolPending {
         id: String,
@@ -128,8 +131,16 @@ impl AgentUi for ChannelUi {
         self.send(UiEvent::Text(text.to_string()));
     }
 
+    fn on_steering(&mut self, text: &str) {
+        self.send(UiEvent::SteeringDelivered(text.to_string()));
+    }
+
     fn on_response_discarded(&mut self) {
         self.send(UiEvent::AttemptDiscarded);
+    }
+
+    fn on_reasoning_discarded(&mut self) {
+        self.send(UiEvent::ReasoningDiscarded);
     }
 
     fn on_usage(&mut self, usage: &TokenUsage) {

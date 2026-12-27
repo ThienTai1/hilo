@@ -1,6 +1,6 @@
 //! Provider stream collection, retries, and streamed response validation.
 
-use super::helpers::{StreamedResponse, validate_streamed_response};
+use super::helpers::{StreamedResponse, reasoning_duplicates_text, validate_streamed_response};
 use serde_json::json;
 
 use super::*;
@@ -183,6 +183,10 @@ impl Agent {
             }
         }
 
+        if reasoning_duplicates_text(&reasoning, &text) {
+            reasoning.clear();
+            ui.on_reasoning_discarded();
+        }
         let response = StreamedResponse {
             text,
             reasoning,

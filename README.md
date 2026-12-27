@@ -137,7 +137,8 @@ hilo --tui
 ```
 
 Press `Enter` to send a message, `/` to open the command palette, and `Ctrl+C`
-to interrupt a turn or quit when idle.
+to interrupt a turn or quit when idle. While a turn is running, `Enter` steers
+the active task and `Alt+Enter` queues a follow-up for after it finishes.
 
 To use another endpoint, create a configuration file or pass one explicitly:
 
@@ -390,9 +391,10 @@ reported to the model.
 
 | Key | Action |
 |-----|--------|
-| `Enter` | Send the message (queues it while a turn is running); accepts a highlighted `@file` mention |
+| `Enter` | Send the message; while a turn is running, steer it after the current response and its tool calls finish; accepts a highlighted `@file` mention |
+| `Alt+Enter` | While a turn is running, queue a follow-up for after the current task; when idle, insert a newline |
 | `Tab` | Complete the highlighted slash command or `@file` mention |
-| `Shift+Enter`, `Alt+Enter`, `Ctrl+J` | Insert a newline |
+| `Shift+Enter`, `Ctrl+J` | Insert a newline |
 | `Delete` | Delete the character (or paste placeholder) at the cursor |
 | `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+R`) | Undo / redo composer edits |
 | `Ctrl+←` / `Ctrl+→` (or `Alt+←` / `Alt+→`) | Move by word |
@@ -550,13 +552,13 @@ sending line by line. Line endings normalize to `\n`, tabs expand to spaces,
 and control characters are dropped. Large pastes (10+ lines or 800+ characters)
 collapse into a compact `[Pasted text #N · ...]` placeholder in the composer;
 Backspace removes a placeholder as one unit, and the full text is expanded again
-when the prompt is queued or sent. While the composer holds a long or multiline
+when the prompt is steered, queued, or sent. While the composer holds a long or multiline
 draft, its top border shows the cursor line, total lines, character count, and
 any stored paste blocks; the visible rows scroll to follow the cursor. The
 composer keeps a bounded undo/redo history: typing or deleting runs coalesce
 into one step, cursor movement starts a new step, and paste placeholders are
 restored together with their blocks. `Esc` clearing a draft and recalling a
-history entry are undoable too; submitting or queueing starts a fresh history.
+history entry are undoable too; submitting, steering, or queueing starts a fresh history.
 Word editing treats letters/digits/underscore as words and punctuation as its
 own runs, so `Ctrl+Backspace` after `foo.bar` removes `bar`.
 

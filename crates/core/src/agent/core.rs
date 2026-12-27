@@ -23,7 +23,7 @@ use crate::tools::{ToolContext, ToolOutcome, ToolRegistry, default_registry};
 use crate::trace;
 use futures_util::StreamExt;
 
-use super::{AgentUi, Cancellation, ToolScope};
+use super::{AgentUi, Cancellation, Steering, ToolScope};
 
 mod compaction;
 mod helpers;

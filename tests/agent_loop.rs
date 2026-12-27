@@ -289,6 +289,7 @@ struct TestUi {
     text: String,
     reasoning: String,
     discarded: usize,
+    reasoning_discarded: usize,
     approvals: Vec<String>,
     previews: Vec<Option<String>>,
     closed: Vec<String>,
@@ -310,6 +311,7 @@ impl Default for TestUi {
             text: String::new(),
             reasoning: String::new(),
             discarded: 0,
+            reasoning_discarded: 0,
             approvals: Vec::new(),
             previews: Vec::new(),
             closed: Vec::new(),
@@ -341,6 +343,11 @@ impl AgentUi for TestUi {
         self.text.clear();
         self.reasoning.clear();
         self.discarded += 1;
+    }
+
+    fn on_reasoning_discarded(&mut self) {
+        self.reasoning.clear();
+        self.reasoning_discarded += 1;
     }
 
     fn on_tool_start(&mut self, call: &ToolCall, scope: ToolScope) {
@@ -529,6 +536,34 @@ async fn keeps_reasoning_separate_from_the_answer() {
         }
         other => panic!("expected assistant entry, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn drops_reasoning_that_duplicates_the_visible_answer() {
+    let (dir, store, mut session) = setup();
+    let provider = Arc::new(MockProvider::new(vec![ChatResponse {
+        content: "same answer".to_string(),
+        reasoning: "same answer".to_string(),
+        finish_reason: Some("stop".to_string()),
+        ..ChatResponse::default()
+    }]));
+    let agent = build_agent(provider, dir.path(), RuntimeConfig::default());
+    let mut ui = TestUi::default();
+
+    let outcome = agent
+        .run_turn(&store, &mut session, "think", None, &mut ui)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.text, "same answer");
+    assert_eq!(ui.text, "same answer");
+    assert_eq!(ui.reasoning, "");
+    assert_eq!(ui.reasoning_discarded, 1);
+    assert_eq!(session.entries.len(), 2, "user + assistant only");
+    assert!(matches!(
+        &session.entries[1].kind,
+        hilo::session::EntryKind::Assistant { content, .. } if content == "same answer"
+    ));
 }
 
 #[tokio::test]

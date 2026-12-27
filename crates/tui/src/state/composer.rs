@@ -103,8 +103,41 @@ fn word_right_index(chars: &[char], cursor: usize) -> usize {
 }
 
 impl TuiState {
-    /// Queue the composer text while a turn is running. Slash commands still
-    /// wait for an idle turn so they are not replayed unexpectedly.
+    fn clear_composer_after_queue(&mut self) {
+        self.input.clear();
+        self.cursor = 0;
+        self.paste_chunks.clear();
+        self.clear_composer_undo();
+        self.reset_history_nav();
+        self.palette_dismissed = true;
+        self.cancel_armed = false;
+        self.cancel_tool_armed = false;
+    }
+
+    /// Steer the running turn: the message is delivered after the current
+    /// assistant response and its tool calls finish, before the next request.
+    /// Slash commands still wait for an idle turn.
+    pub(super) fn steer_prompt(&mut self) -> Action {
+        let expanded = self.expand_pastes(&self.input);
+        let prompt = expanded.trim().to_string();
+        if prompt.is_empty() {
+            return Action::None;
+        }
+        if prompt.starts_with('/') {
+            self.status = "wait for the current turn to finish before running commands".into();
+            return Action::None;
+        }
+        self.clear_composer_after_queue();
+        self.record_prompt_history(&prompt);
+        self.pending_steering.push(prompt.clone());
+        self.status = format!(
+            "steering message queued ({} pending) · delivered after the current step",
+            self.pending_steering.len()
+        );
+        Action::Steer(prompt)
+    }
+
+    /// Queue a follow-up that waits until the current task finishes.
     pub(super) fn queue_prompt(&mut self) -> Action {
         let expanded = self.expand_pastes(&self.input);
         let prompt = expanded.trim().to_string();
@@ -115,20 +148,56 @@ impl TuiState {
             self.status = "wait for the current turn to finish before running commands".into();
             return Action::None;
         }
-        self.input.clear();
-        self.cursor = 0;
-        self.paste_chunks.clear();
-        self.clear_composer_undo();
-        self.reset_history_nav();
-        self.palette_dismissed = true;
-        self.cancel_armed = false;
-        self.cancel_tool_armed = false;
+        self.clear_composer_after_queue();
         self.prompt_queue.push(prompt);
         self.status = format!(
-            "queued message ({} waiting) · will send when the current turn ends",
+            "queued follow-up ({} waiting) · will send when the current task ends",
             self.prompt_queue.len()
         );
         Action::None
+    }
+
+    /// Show a steering message once the agent has injected it into the
+    /// conversation. Matching the oldest equal pending entry keeps FIFO order.
+    pub fn deliver_steering(&mut self, text: &str) {
+        if let Some(index) = self
+            .pending_steering
+            .iter()
+            .position(|pending| pending == text)
+        {
+            self.pending_steering.remove(index);
+        }
+        self.push_user(text.to_string());
+        self.status = "steered · working…".into();
+    }
+
+    /// Reconcile steering messages left when a turn ends. A normal finish only
+    /// leaves a tiny race that is safer to run as follow-ups; a failed or
+    /// interrupted turn returns them to the editor, like Pi.
+    pub fn settle_pending_steering(&mut self, restore_to_editor: bool) {
+        if self.pending_steering.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_steering);
+        if restore_to_editor {
+            let restored = pending.join("\n");
+            if self.input.trim().is_empty() {
+                self.input = restored;
+            } else {
+                self.input.push('\n');
+                self.input.push_str(&restored);
+            }
+            self.cursor = self.input.chars().count();
+            self.break_composer_edit();
+            self.reset_history_nav();
+            self.status = if pending.len() == 1 {
+                "steering message returned to editor".into()
+            } else {
+                format!("{} steering messages returned to editor", pending.len())
+            };
+        } else {
+            self.prompt_queue.extend(pending);
+        }
     }
 
     /// Pop the next queued prompt and mark it as the active turn. Returns

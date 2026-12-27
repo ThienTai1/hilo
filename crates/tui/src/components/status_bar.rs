@@ -161,7 +161,7 @@ fn footer_hint_compact(s: &TuiState) -> &'static str {
     } else if s.update_busy {
         "updating Hilo"
     } else if s.running {
-        "enter queue · esc cancel"
+        "enter steer · alt+enter queue · esc cancel"
     } else if !s.prompt_history.is_empty() {
         "enter send · ↑↓ history"
     } else {
@@ -170,7 +170,14 @@ fn footer_hint_compact(s: &TuiState) -> &'static str {
 }
 
 fn queue_label(s: &TuiState) -> Option<String> {
-    (!s.prompt_queue.is_empty()).then(|| format!("{} queued", s.prompt_queue.len()))
+    let mut parts = Vec::new();
+    if !s.pending_steering.is_empty() {
+        parts.push(format!("{} steering", s.pending_steering.len()));
+    }
+    if !s.prompt_queue.is_empty() {
+        parts.push(format!("{} queued", s.prompt_queue.len()));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// Present repository dirtiness and the count of agent-edited files in the
@@ -238,7 +245,7 @@ fn footer_hint(s: &TuiState) -> &'static str {
     } else if s.update_busy {
         "updating Hilo from source"
     } else if s.running {
-        "enter queue · esc cancel · pgup/pgdn scroll"
+        "enter steer · alt+enter queue · esc cancel · pgup/pgdn scroll"
     } else if !s.prompt_history.is_empty() {
         "enter send · ↑/↓ history · / commands · ctrl-c quit"
     } else {
@@ -372,6 +379,8 @@ mod tests {
         s.prompt_queue.push("one".into());
         s.prompt_queue.push("two".into());
         assert_eq!(queue_label(&s).as_deref(), Some("2 queued"));
+        s.pending_steering.push("redirect".into());
+        assert_eq!(queue_label(&s).as_deref(), Some("1 steering · 2 queued"));
     }
     #[test]
     fn running_footer_shows_elapsed_and_live_token_usage() {
@@ -403,7 +412,7 @@ mod tests {
             .collect();
         assert!(row.contains("working…"));
         assert!(row.contains("↑1.2k ↓80"));
-        assert!(row.contains("enter queue"));
+        assert!(row.contains("enter steer"));
     }
 
     #[test]

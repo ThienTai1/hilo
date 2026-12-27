@@ -1,7 +1,15 @@
 //! Compaction helper tests.
 
-use super::helpers::{compaction_prompt, empty_summary_message};
+use super::helpers::{compaction_prompt, empty_summary_message, reasoning_duplicates_text};
 use super::*;
+
+#[test]
+fn duplicate_reasoning_detection_requires_a_nonempty_exact_match() {
+    assert!(reasoning_duplicates_text("answer\n", " answer "));
+    assert!(!reasoning_duplicates_text("", ""));
+    assert!(!reasoning_duplicates_text("reasoning", "answer"));
+    assert!(!reasoning_duplicates_text("reasoning", ""));
+}
 
 #[test]
 fn compaction_prompt_requests_structured_handoff() {

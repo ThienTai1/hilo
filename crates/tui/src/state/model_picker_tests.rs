@@ -95,6 +95,58 @@ fn attempt_discarded_removes_only_inflight_partial_output() {
 }
 
 #[test]
+fn duplicate_reasoning_is_removed_without_clearing_the_answer() {
+    let mut state = state();
+    state.apply_event(UiEvent::Reasoning("same answer".into()));
+    state.apply_event(UiEvent::Text("same answer".into()));
+    assert_eq!(state.entries.len(), 1);
+    assert_eq!(state.entries[0].speaker, Speaker::Reasoning);
+
+    state.apply_event(UiEvent::ReasoningDiscarded);
+    assert!(state.entries.is_empty());
+    assert_eq!(state.reasoning, "");
+    assert_eq!(state.streaming, "same answer");
+}
+
+#[test]
+fn restores_saved_history_without_duplicate_reasoning() {
+    let mut session = Session::new(SessionMeta::new(PathBuf::from("/repo"), "local", "qwen"));
+    session.entries.push(hilo_core::session::SessionEntry::new(
+        None,
+        EntryKind::Reasoning {
+            content: "same answer".into(),
+        },
+    ));
+    session.entries.push(hilo_core::session::SessionEntry::new(
+        None,
+        EntryKind::Assistant {
+            content: "same answer".into(),
+            tool_calls: Vec::new(),
+        },
+    ));
+    session.entries.push(hilo_core::session::SessionEntry::new(
+        None,
+        EntryKind::Reasoning {
+            content: "distinct reasoning".into(),
+        },
+    ));
+    session.entries.push(hilo_core::session::SessionEntry::new(
+        None,
+        EntryKind::Assistant {
+            content: "answer".into(),
+            tool_calls: Vec::new(),
+        },
+    ));
+
+    let state = TuiState::from_session(&session);
+    let speakers: Vec<Speaker> = state.entries.iter().map(|entry| entry.speaker).collect();
+    assert_eq!(
+        speakers,
+        vec![Speaker::Assistant, Speaker::Reasoning, Speaker::Assistant]
+    );
+}
+
+#[test]
 fn usage_events_track_context_and_turn_totals() {
     let mut state = state();
     state.apply_event(UiEvent::Usage(TokenUsage {

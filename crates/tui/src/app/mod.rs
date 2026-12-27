@@ -11,7 +11,7 @@ use super::{
 };
 use crate::tui::{clipboard, event, keymap};
 use hilo_core::{
-    agent::Cancellation,
+    agent::{Cancellation, Steering},
     app::App,
     auth::{AuthOption, AuthPrompt, LoginOptions},
     error::{HiloError, Result},

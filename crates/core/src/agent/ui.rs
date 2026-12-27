@@ -38,6 +38,11 @@ pub trait AgentUi: Send {
     /// A streamed fragment of assistant text.
     fn on_text(&mut self, text: &str);
 
+    /// Streamed reasoning was a duplicate of the visible answer and has been
+    /// dropped by the agent loop. Clients should remove that reasoning from
+    /// the current response without clearing the answer.
+    fn on_reasoning_discarded(&mut self) {}
+
     /// The streamed response was validated and accepted. Clients that buffer
     /// deltas to avoid showing failed attempts can flush them now.
     fn on_response_accepted(&mut self) {}
@@ -50,6 +55,11 @@ pub trait AgentUi: Send {
     /// Token usage reported for one model request. Clients can use this to
     /// show context-window usage and live token counts.
     fn on_usage(&mut self, _usage: &TokenUsage) {}
+
+    /// A steering message submitted while the turn was running has been
+    /// injected into the conversation after the current response and its tool
+    /// calls finished. Clients can show it as a user message now.
+    fn on_steering(&mut self, _text: &str) {}
 
     /// A tool call has been proposed and is waiting for a policy decision or
     /// user approval. Clients can show it as Pending.
@@ -145,6 +155,10 @@ impl AgentUi for NonInteractiveUi {
     fn on_response_discarded(&mut self) {
         self.pending_reasoning.clear();
         self.pending_text.clear();
+    }
+
+    fn on_reasoning_discarded(&mut self) {
+        self.pending_reasoning.clear();
     }
 
     fn on_tool_start(&mut self, call: &ToolCall, _scope: ToolScope) {

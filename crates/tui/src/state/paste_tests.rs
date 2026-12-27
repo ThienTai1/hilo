@@ -55,17 +55,18 @@ fn large_paste_becomes_a_placeholder_and_expands_on_submit() {
 }
 
 #[test]
-fn large_paste_queued_while_running_expands_before_queueing() {
+fn large_paste_steered_while_running_expands_before_steering() {
     let mut state = state();
     state.running = true;
     let body = "x".repeat(LARGE_PASTE_CHARS + 50);
     state.paste_text(&body);
     assert_eq!(state.paste_chunks.len(), 1);
     assert!(
-        matches!(press(&mut state, KeyCode::Enter), Action::None),
-        "running Enter queues rather than submits"
+        matches!(press(&mut state, KeyCode::Enter), Action::Steer(prompt) if prompt == body),
+        "running Enter steers rather than submits"
     );
-    assert_eq!(state.prompt_queue, vec![body]);
+    assert_eq!(state.pending_steering, vec![body]);
+    assert!(state.prompt_queue.is_empty());
     assert!(state.input.is_empty());
     assert!(state.paste_chunks.is_empty());
 }
