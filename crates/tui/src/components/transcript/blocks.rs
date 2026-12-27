@@ -185,7 +185,7 @@ pub(super) fn build_blocks(state: &TuiState, width: u16) -> Vec<Block> {
         blocks.push(text_block(
             Speaker::Reasoning,
             &state.reasoning,
-            false,
+            true,
             width,
             None,
             Some(theme::reasoning_background()),

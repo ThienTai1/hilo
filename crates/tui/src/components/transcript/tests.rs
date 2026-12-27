@@ -140,6 +140,46 @@ fn wrapped_and_scrolled_content_maps_to_the_visible_entry() {
 }
 
 #[test]
+fn live_reasoning_stream_stays_expanded_as_more_lines_arrive() {
+    let mut state = state();
+    state.show_reasoning = true;
+    state.push_reasoning("plan\nfirst detail");
+    let composed = compose(&state, 60);
+    let text: Vec<String> = composed
+        .lines
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+        .collect();
+    assert!(text.iter().any(|line| line.contains("plan")), "{text:?}");
+    assert!(
+        text.iter().any(|line| line.contains("first detail")),
+        "{text:?}"
+    );
+
+    state.push_reasoning("\nsecond detail");
+    let composed = compose(&state, 60);
+    let text: Vec<String> = composed
+        .lines
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+        .collect();
+    assert!(
+        text.iter().any(|line| line.contains("second detail")),
+        "{text:?}"
+    );
+}
+
+#[test]
 fn user_and_reasoning_cards_use_background_colors() {
     let mut state = state();
     state
