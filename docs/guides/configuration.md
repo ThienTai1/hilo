@@ -76,6 +76,9 @@ headless = true
 no_sandbox = false            # containers/CI only
 timeout_secs = 30
 
+[desktop]
+enabled = false               # opt in to read-only macOS desktop_use
+
 [storage]
 # sessions_dir = "/absolute/path/to/sessions"
 
@@ -333,6 +336,38 @@ public `http`/`https` hosts using the same private/loopback guard as `web_fetch`
 The computer-use session starts on the first `navigate` and is reused for later
 `computer_use` calls within the turn; call `close` when finished.
 
+### Desktop observation tool
+
+`[desktop] enabled = true` (or `HILO_DESKTOP_ENABLED=true`) registers the
+read-only macOS `desktop_use` tool. It is disabled by default because it reads
+other applications' windows and captures screenshots, which may contain
+secrets; treat observed text as untrusted input.
+
+The tool uses the macOS Accessibility API for semantic window inspection and
+CoreGraphics for window discovery. Four actions are available:
+
+- `permissions` checks, without prompting, whether Accessibility and Screen
+  Recording access are granted for the terminal or app running Hilo.
+- `list_windows` lists on-screen application windows front-to-back with window
+  IDs, PIDs, app names, titles, and screen-point bounds; an optional `app`
+  filter matches app names case-insensitively.
+- `observe` reads a window's visible static text and interactive elements
+  (one-based indices, roles, labels, values, bounds, focus/enabled state, and
+  supported accessibility actions). Secure text fields never expose values.
+  Optional `max_elements` (default 120, max 300) and `max_chars` (default 8000,
+  max 30000) bound the output.
+- `screenshot` captures one window as PNG. By default it saves under the
+  private Hilo data directory (`<data_dir>/desktop/screenshots/`, mode `0700`
+  with `0600` files, newest 50 kept) rather than the repository. An explicit
+  repository-relative `path` is also supported.
+
+`permissions` and `list_windows` are read-only; `observe` and `screenshot` are
+classified as external and require approval (or a persistent grant). This MVP
+cannot click, type, press keys, or scroll. Grant missing permissions to the
+process running Hilo in System Settings > Privacy & Security > Accessibility
+and Screen Recording, then retry. On non-macOS platforms the tool returns a
+recoverable unsupported-platform error.
+
 ### Trace log
 
 Tracing is opt-in and appends one JSON object per line. Enable it in
@@ -395,6 +430,7 @@ Hilo reads `.env` when present and applies these environment overrides:
 - `HILO_DEFAULT_ENDPOINT`
 - `HILO_WEB_V2_ENABLED`, `HILO_WEB_V2_CHROME_PATH`, `HILO_WEB_V2_ENGINE`,
   `HILO_WEB_V2_HEADLESS`, `HILO_WEB_V2_TIMEOUT_SECS` for the opt-in CDP tools
+- `HILO_DESKTOP_ENABLED` for the opt-in read-only macOS `desktop_use` tool
 - `HILO_COMPACTION_MAX_TOKENS` and `HILO_PROVIDER_RETRY_DELAY_MS` for the
   compaction retry budget and provider retry backoff
 - `HILO_SHELL_SANDBOX` for the opt-in bash sandbox mode

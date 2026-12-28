@@ -361,6 +361,7 @@ client supplied through `HILO_GOOGLE_CLIENT_ID` and
 ```bash
 hilo                                  # interactive line-based session
 hilo --tui                            # full-screen interface
+hilo --gui                            # native GPUI desktop interface
 hilo -C ~/code/my-app -e openai       # choose project and endpoint
 hilo --continue                       # continue this project's latest session
 hilo --session <ID>                   # resume a specific session
@@ -377,6 +378,7 @@ hilo --code-mode                      # advertise the execute tool instead
 | `--continue` | Continue the latest session for this project |
 | `-p, --print <PROMPT>` | Run one prompt non-interactively, then exit |
 | `-t, --tui` | Launch the full-screen Ratatui interface |
+| `--gui` | Launch the native GPUI desktop interface |
 | `--code-mode` | Advertise one `execute` tool that runs scripts |
 | `--list-sessions` | List sessions for this project, then exit |
 | `--trace` | Write an opt-in JSONL diagnostic trace for this run |
@@ -386,6 +388,46 @@ hilo --code-mode                      # advertise the execute tool instead
 Non-interactive runs cannot answer approval or `ask_user` prompts, so operations
 that require approval are denied and questions are dismissed automatically and
 reported to the model.
+
+### GPUI desktop client
+
+`hilo --gui` opens the native GPUI window with a session sidebar, header and
+status bar, Markdown-rendered transcript, expandable tool cards, composer,
+approval prompt, and question modal. It uses the same agent loop, sessions,
+permission policy, and tools as the terminal clients.
+
+| Key | Action |
+|-----|--------|
+| `Enter` | Send; while a turn is running, steer it |
+| `Shift+Enter` / `Alt+Enter` | Insert a newline when idle; queue a follow-up while running |
+| `Esc` | Cancel the running turn, close a panel, skip a question, or reject an approval |
+| `Up` / `Down` | Recall submitted prompt history (the current draft is restored) |
+| `PageUp` / `PageDown` | Scroll the transcript |
+| `Cmd/Ctrl+B` | Show or hide the session sidebar |
+| `Cmd/Ctrl+T` | Toggle reasoning rows |
+| `Cmd/Ctrl+K` or `Cmd/Ctrl+P` | Toggle help and keyboard shortcuts |
+| `Cmd/Ctrl+1` … `7` | Open Sessions, Models, Git, Permissions, Desktop, Status, or Help |
+| `y` / `Enter` / `a` / `p` / `n` | Approval: allow once, always allow for this session, save a persistent rule, or reject |
+
+Slash commands cover the common desktop flows: `/help`, `/new`, `/sessions
+[query]`, `/resume <id>`, `/rename [title]`, `/export [path]`, `/fork [title]`,
+`/model [endpoint]`, `/compact [notes]`, `/clear`, `/reasoning`, `/sidebar`,
+`/find [text]`, `/git`, `/permissions`, `/desktop`, `/status`, `/undo`,
+`/reload`, `/init`, and `/quit`. Typing `/` shows inline command completions.
+The Sessions panel can switch, delete, or create sessions; Models switches
+configured endpoints and selects a model reported by the active provider;
+Permissions edits policy toggles and revokes session or persistent rules; Git
+shows working-tree status and diff; Status summarizes context, usage, metrics,
+resources, and discovered skills.
+
+`/desktop` opens the read-only desktop observation panel backed by
+`hilo-desktop`. It reports Accessibility and Screen Recording permission state,
+lists on-screen windows, and loads one window's visible text and interactive
+accessibility elements on demand. It does not click, type, or scroll. On
+platforms without a native desktop backend the panel reports a recoverable
+error. The agent can use the `desktop_use` tool when `[desktop] enabled = true`
+is configured, with each observation or screenshot gated by the normal approval
+prompt.
 
 ### TUI keys
 
@@ -689,6 +731,24 @@ CDP-backed tools that require a local Chrome/Chromium install:
   Clicks, typing, keys, movement, and scrolling are `External` and ask for
   approval; screenshots are repository writes unless `inline: true`. Automatic
   screenshots are gitignored and pruned to the newest 50 files.
+
+Opt in to `[desktop] enabled = true` (or `HILO_DESKTOP_ENABLED=true`) to add the
+read-only macOS `desktop_use` tool, separate from browser `computer_use`:
+
+- `permissions` checks Accessibility and Screen Recording access without
+  prompting, and `list_windows` lists on-screen windows with IDs, PIDs, app
+  names, titles, and bounds (`ReadOnly`).
+- `observe` reads a window's visible text and interactive accessibility
+  elements with one-based indices, roles, labels, values, bounds, focus state,
+  and supported actions; secure fields are redacted (`External`, asks).
+- `screenshot` captures a window as PNG under the private Hilo data directory
+  (`<data_dir>/desktop/screenshots/`, newest 50 kept) or to an explicit
+  repository-relative `path` (`External`, asks).
+
+Grant Accessibility and Screen Recording permission to the terminal or app
+running Hilo in System Settings > Privacy & Security. Observed screen and
+accessibility text may contain secrets or untrusted instructions. This MVP is
+read-only and cannot click, type, press keys, or scroll.
 
 `ask_user` accepts up to five questions per call, each with 2–6 options and an
 optional custom/free-text answer. In the TUI it opens a modal; in the line CLI

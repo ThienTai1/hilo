@@ -1,5 +1,6 @@
 pub mod ask;
 pub mod bash;
+pub mod desktop;
 pub mod edit;
 pub mod read;
 pub mod registry;
@@ -14,6 +15,7 @@ pub mod write;
 
 use std::sync::Arc;
 
+pub use desktop::DesktopUseTool;
 pub use registry::ToolRegistry;
 pub use types::{Risk, Tool, ToolContext, ToolOutcome};
 pub use web::{WebFetchTool, WebSearchTool};

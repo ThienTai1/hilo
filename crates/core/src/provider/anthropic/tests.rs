@@ -6,8 +6,18 @@ use super::super::types::{ChatRequest, Message, Provider, StreamEvent, ToolCall,
 use super::{AnthropicProvider, CLAUDE_CODE_SYSTEM};
 use crate::auth::{AuthManager, AuthStore};
 use futures_util::StreamExt;
-use serde_json::json;
+use serde_json::{Value, json};
 use support::{endpoint, http_response, serve_once};
+
+/// Parse the JSON body from a raw HTTP request captured by the test server.
+/// Assertions on parsed values stay independent of object key order, which
+/// can change when workspace features enable `serde_json/preserve_order`.
+fn request_json(request: &str) -> Value {
+    let (_, body) = request
+        .split_once("\r\n\r\n")
+        .expect("captured request has a header/body separator");
+    serde_json::from_str(body).expect("captured request body is JSON")
+}
 
 #[tokio::test]
 
@@ -70,7 +80,11 @@ async fn sends_api_key_and_parses_messages_response() {
 
     assert!(lower.contains("anthropic-version: 2023-06-01"));
 
-    assert!(request.contains("\"system\":[{\"text\":\"be brief\",\"type\":\"text\"}]"));
+    let body = request_json(&request);
+    let system = body["system"].as_array().expect("system is an array");
+    assert_eq!(system.len(), 1);
+    assert_eq!(system[0]["type"], "text");
+    assert_eq!(system[0]["text"], "be brief");
 
     assert!(!lower.contains("anthropic-beta"));
 }
@@ -302,25 +316,21 @@ async fn oauth_maps_claude_code_tools_and_adds_thinking_beta() {
 
     assert!(lower.contains("anthropic-beta: claude-code-20250219,oauth-2025-04-20,fine-grained-tool-streaming-2025-05-14,interleaved-thinking-2025-05-14"));
 
-    assert!(
-
-        request.contains(&format!(
-
-            "\"system\":[{{\"text\":\"{CLAUDE_CODE_SYSTEM}\",\"type\":\"text\"}},{{\"text\":\"be brief\",\"type\":\"text\"}}]"
-
-        )),
-
-        "{request}"
-
-    );
+    let body = request_json(&request);
+    let system = body["system"].as_array().expect("system is an array");
+    assert_eq!(system.len(), 2, "{request}");
+    assert_eq!(system[0]["type"], "text");
+    assert_eq!(system[0]["text"], CLAUDE_CODE_SYSTEM);
+    assert_eq!(system[1]["type"], "text");
+    assert_eq!(system[1]["text"], "be brief");
 
     assert!(request.contains("\"name\":\"Read\""), "{request}");
 
     assert!(request.contains("\"tool_use_id\":\"call_0\""), "{request}");
 
-    assert!(request.contains("\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\"}"));
-
-    assert!(!request.contains("\"temperature\""));
+    assert_eq!(body["thinking"]["type"], "enabled");
+    assert_eq!(body["thinking"]["budget_tokens"], 1024);
+    assert!(body.get("temperature").is_none());
 }
 
 #[tokio::test]

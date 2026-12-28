@@ -1,0 +1,18 @@
+[package]
+name = "hilo-gui"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "GPUI native client for Hilo Core"
+
+[dependencies]
+async-trait = "0.1"
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+hilo-core = { path = "../core" }
+hilo-desktop = { path = "../desktop" }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+tempfile = "3"

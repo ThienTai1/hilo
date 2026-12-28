@@ -65,6 +65,9 @@ pub async fn run(cli: Cli) -> Result<()> {
     if cli.tui {
         return hilo_tui::run(app, session).await;
     }
+    if cli.gui {
+        return hilo_gui::run(app, session);
+    }
 
     interactive(&app, &mut session).await
 }

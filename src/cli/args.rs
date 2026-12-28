@@ -36,6 +36,10 @@ pub struct Cli {
     #[arg(long, short = 't')]
     pub tui: bool,
 
+    /// Use the native GPUI desktop interface
+    #[arg(long)]
+    pub gui: bool,
+
     /// Advertise one `execute` tool that runs scripts calling the other tools
     #[arg(long = "code-mode")]
     pub code_mode: bool,

@@ -242,3 +242,11 @@ max_tokens = 4096
 # headless = true                # recommended for agents
 # no_sandbox = false             # containers/CI only
 # timeout_secs = 30
+
+# Opt-in read-only macOS desktop observation tool: `desktop_use`.
+# Disabled by default because it reads other applications' windows and can
+# capture screenshots, which may contain secrets. Requires Accessibility and
+# Screen Recording permission for the terminal/app running Hilo. Also
+# configurable with HILO_DESKTOP_ENABLED=true.
+# [desktop]
+# enabled = false

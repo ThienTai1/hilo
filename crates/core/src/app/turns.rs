@@ -9,6 +9,7 @@ use crate::provider::build_provider_with_auth;
 use crate::session::Session;
 
 use super::App;
+use super::desktop::{desktop_backend, desktop_screenshot_dir};
 use super::subagents::AppSubagentRunner;
 use super::web_v2::{web_v2_backend, web_v2_computer_backend};
 
@@ -85,6 +86,12 @@ impl App {
             )));
             tools.register(Arc::new(crate::tools::web_v2::ComputerUseTool::new(
                 web_v2_computer_backend(&config),
+            )));
+        }
+        if config.desktop.enabled {
+            tools.register(Arc::new(crate::tools::desktop::DesktopUseTool::new(
+                desktop_backend(),
+                desktop_screenshot_dir(&config),
             )));
         }
         let agent = Agent::from_config_with_grants(

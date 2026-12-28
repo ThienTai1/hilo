@@ -8,9 +8,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use hilo::{
     config::RuntimeConfig,
     tools::{
-        ComputerUseTool, Risk, Tool, ToolContext, WebSearchTool, WebSearchV2Tool, default_registry,
+        ComputerUseTool, DesktopUseTool, Risk, Tool, ToolContext, WebSearchTool, WebSearchV2Tool,
+        default_registry,
     },
 };
+use hilo_desktop::{Element, MockDesktop, Observation, Permissions, Rect, WindowInfo};
 use hilo_web_v2::{
     ComputerAction, ComputerBackend, ComputerObservation, KeyModifier, MouseButton, PageElement,
     PageSnapshot, SearchBackend, SearchResult, WebError,
@@ -973,6 +975,356 @@ async fn computer_use_exposes_approval_previews_and_backend_errors() {
     let outcome = closed.execute(&ctx, json!({ "action": "close" })).await;
     assert!(!outcome.is_error);
     assert_eq!(outcome.content, "Browser session closed.");
+}
+
+fn desktop_window(id: u64, app: &str, title: &str) -> WindowInfo {
+    WindowInfo {
+        id,
+        pid: 400 + id as u32,
+        app: app.into(),
+        title: title.into(),
+        layer: 0,
+        on_screen: true,
+        bounds: Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 800.0,
+            height: 600.0,
+        },
+    }
+}
+
+fn desktop_observation() -> Observation {
+    let window = desktop_window(42, "Safari", "Example Domain");
+    Observation {
+        window,
+        text: "Example Domain\nThis domain is for use in illustrative examples.".into(),
+        text_truncated: true,
+        elements: vec![
+            Element {
+                index: 1,
+                role: "AXButton".into(),
+                label: "Save".into(),
+                value: None,
+                focused: true,
+                enabled: true,
+                bounds: Some(Rect {
+                    x: 100.0,
+                    y: 50.0,
+                    width: 80.0,
+                    height: 30.0,
+                }),
+                actions: vec!["AXPress".into()],
+                depth: 2,
+            },
+            Element {
+                index: 2,
+                role: "AXTextField".into(),
+                label: "Search".into(),
+                value: Some("hello \"world\"".into()),
+                focused: false,
+                enabled: false,
+                bounds: None,
+                actions: vec!["AXConfirm".into()],
+                depth: 3,
+            },
+        ],
+        elements_truncated: true,
+    }
+}
+
+#[test]
+fn desktop_use_is_opt_in_and_classifies_actions() {
+    let tool = DesktopUseTool::new(Arc::new(MockDesktop::new()), "/tmp/hilo-desktop-test");
+    assert_eq!(tool.name(), "desktop_use");
+    assert!(tool.description().contains("cannot click"));
+    for action in ["permissions", "list_windows"] {
+        assert_eq!(tool.risk(&json!({ "action": action })), Risk::ReadOnly);
+    }
+    for action in ["observe", "screenshot"] {
+        assert_eq!(tool.risk(&json!({ "action": action })), Risk::External);
+    }
+    let names = default_registry().names();
+    assert!(!names.contains(&"desktop_use".to_string()));
+}
+
+#[tokio::test]
+async fn desktop_use_reports_permissions_and_filters_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let backend = MockDesktop::new()
+        .with_permissions(Permissions {
+            accessibility: true,
+            screen_recording: false,
+        })
+        .with_windows(vec![
+            desktop_window(42, "Safari", "Example Domain"),
+            desktop_window(99, "Notes", "Scratch"),
+        ]);
+    let tool = DesktopUseTool::new(Arc::new(backend), dir.path().join("private"));
+
+    let permissions = tool.execute(&ctx, json!({ "action": "permissions" })).await;
+    assert!(!permissions.is_error, "{}", permissions.content);
+    assert!(permissions.content.contains("Accessibility: granted"));
+    assert!(
+        permissions
+            .content
+            .contains("Screen Recording: NOT granted")
+    );
+    assert!(
+        permissions
+            .content
+            .contains("Screen Recording: required for window screenshots")
+    );
+
+    let all = tool
+        .execute(&ctx, json!({ "action": "list_windows" }))
+        .await;
+    assert!(!all.is_error, "{}", all.content);
+    assert!(all.content.contains("On-screen desktop windows (2):"));
+    assert!(
+        all.content
+            .contains("#42  Safari — Example Domain  pid=442")
+    );
+    assert!(all.content.contains("bounds=(10,20) 800x600"));
+    assert!(all.content.contains("#99  Notes — Scratch"));
+
+    let filtered = tool
+        .execute(&ctx, json!({ "action": "list_windows", "app": "safari" }))
+        .await;
+    assert!(!filtered.is_error, "{}", filtered.content);
+    assert!(filtered.content.contains("#42"));
+    assert!(!filtered.content.contains("#99"));
+
+    let missing = tool
+        .execute(&ctx, json!({ "action": "list_windows", "app": "Terminal" }))
+        .await;
+    assert!(!missing.is_error, "{}", missing.content);
+    assert!(
+        missing
+            .content
+            .contains("No on-screen desktop windows found")
+    );
+}
+
+#[tokio::test]
+async fn desktop_use_observe_formats_text_and_elements() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let backend = MockDesktop::new()
+        .with_windows(vec![desktop_window(42, "Safari", "Example Domain")])
+        .with_observation(desktop_observation());
+    let tool = DesktopUseTool::new(Arc::new(backend), dir.path().join("private"));
+
+    let outcome = tool
+        .execute(&ctx, json!({ "action": "observe", "window_id": 42 }))
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.content);
+    assert!(
+        outcome
+            .content
+            .contains("Window #42: Safari — Example Domain (pid 442)")
+    );
+    assert!(outcome.content.contains("Visible text:\nExample Domain"));
+    assert!(outcome.content.contains("[visible text truncated]"));
+    assert!(
+        outcome
+            .content
+            .contains("Interactive elements: 2 (truncated)")
+    );
+    assert!(
+        outcome
+            .content
+            .contains("#1 <AXButton> \"Save\" at (100,50) 80x30 [focused] actions=[AXPress]")
+    );
+    assert!(outcome.content.contains(
+        "#2 <AXTextField> \"Search\" value=\"hello \\\"world\\\"\" at unknown [disabled] actions=[AXConfirm]"
+    ));
+}
+
+#[tokio::test]
+async fn desktop_use_rejects_invalid_arguments_and_backend_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let backend = MockDesktop::new()
+        .with_windows(vec![desktop_window(42, "Safari", "Example Domain")])
+        .with_observation(desktop_observation());
+    let tool = DesktopUseTool::new(Arc::new(backend), dir.path().join("private"));
+
+    for (args, needle) in [
+        (json!({}), "missing required 'action'"),
+        (json!({ "action": "click" }), "unknown action 'click'"),
+        (
+            json!({ "action": "list_windows", "app": 5 }),
+            "'app' must be a string",
+        ),
+        (
+            json!({ "action": "observe" }),
+            "requires integer 'window_id'",
+        ),
+        (
+            json!({ "action": "observe", "window_id": 0 }),
+            "must be a positive integer",
+        ),
+        (
+            json!({ "action": "observe", "window_id": "42" }),
+            "requires integer 'window_id'",
+        ),
+        (
+            json!({ "action": "observe", "window_id": 42, "max_elements": 0 }),
+            "'max_elements' must be at least 1",
+        ),
+        (
+            json!({ "action": "observe", "window_id": 42, "max_chars": "many" }),
+            "'max_chars' must be a positive integer",
+        ),
+        (
+            json!({ "action": "observe", "window_id": 43 }),
+            "desktop window 43 was not found",
+        ),
+        (
+            json!({ "action": "screenshot" }),
+            "requires integer 'window_id'",
+        ),
+        (
+            json!({ "action": "screenshot", "window_id": 42, "path": "  " }),
+            "'path' must not be empty",
+        ),
+        (
+            json!({ "action": "screenshot", "window_id": 42, "path": "../escape.png" }),
+            "escapes the repository root",
+        ),
+        (
+            json!({ "action": "screenshot", "window_id": 42, "path": 7 }),
+            "'path' must be a string",
+        ),
+    ] {
+        let outcome = tool.execute(&ctx, args).await;
+        assert!(outcome.is_error, "expected error: {outcome:?}");
+        assert!(
+            outcome.content.starts_with("desktop_use:"),
+            "{}",
+            outcome.content
+        );
+        assert!(
+            outcome.content.contains(needle),
+            "expected '{needle}' in '{}'",
+            outcome.content
+        );
+    }
+
+    assert!(
+        tool.approval_preview(&ctx, &json!({ "action": "permissions" }))
+            .unwrap()
+            .contains("Accessibility and Screen Recording")
+    );
+    assert!(
+        tool.approval_preview(&ctx, &json!({ "action": "list_windows", "app": "Safari" }))
+            .unwrap()
+            .contains("matching 'Safari'")
+    );
+    assert!(
+        tool.approval_preview(&ctx, &json!({ "action": "observe", "window_id": 42 }))
+            .unwrap()
+            .contains("desktop window #42")
+    );
+    assert!(
+        tool.approval_preview(&ctx, &json!({ "action": "screenshot", "window_id": 42 }))
+            .unwrap()
+            .contains("private Hilo data directory")
+    );
+    assert!(
+        tool.approval_preview(
+            &ctx,
+            &json!({ "action": "screenshot", "window_id": 42, "path": "shots/win.png" })
+        )
+        .unwrap()
+        .contains("shots/win.png")
+    );
+
+    let missing_screenshot = tool
+        .execute(&ctx, json!({ "action": "screenshot", "window_id": 43 }))
+        .await;
+    assert!(missing_screenshot.is_error);
+    assert!(
+        missing_screenshot
+            .content
+            .contains("desktop window 43 was not found")
+    );
+}
+
+#[tokio::test]
+async fn desktop_use_saves_private_and_repository_screenshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = tempfile::tempdir().unwrap();
+    let screenshot_dir = private.path().join("desktop").join("screenshots");
+    let ctx = context(dir.path());
+    let backend = MockDesktop::new()
+        .with_windows(vec![desktop_window(42, "Safari", "Example Domain")])
+        .with_screenshot(b"png-bytes".to_vec());
+    let tool = DesktopUseTool::new(Arc::new(backend), &screenshot_dir);
+
+    let explicit = tool
+        .execute(
+            &ctx,
+            json!({ "action": "screenshot", "window_id": 42, "path": "shots/win.png" }),
+        )
+        .await;
+    assert!(!explicit.is_error, "{}", explicit.content);
+    assert!(
+        explicit
+            .content
+            .contains("Saved desktop screenshot (9 bytes")
+    );
+    assert!(explicit.content.contains("shots/win.png"));
+    assert_eq!(
+        std::fs::read(dir.path().join("shots/win.png")).unwrap(),
+        b"png-bytes"
+    );
+
+    let auto = tool
+        .execute(&ctx, json!({ "action": "screenshot", "window_id": 42 }))
+        .await;
+    assert!(!auto.is_error, "{}", auto.content);
+    assert!(auto.content.contains("screenshot-"));
+    assert!(auto.content.contains(&screenshot_dir.display().to_string()));
+    assert!(!dir.path().join(".hilo").exists());
+
+    let auto_files = |dir: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.starts_with("screenshot-") && name.ends_with(".png"))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(auto_files(&screenshot_dir).len(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = std::fs::metadata(&screenshot_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let file = screenshot_dir.join(&auto_files(&screenshot_dir)[0]);
+        let file_mode = std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600);
+    }
+
+    // Automatic screenshots are bounded to the newest 50 files.
+    for _ in 0..55 {
+        let outcome = tool
+            .execute(&ctx, json!({ "action": "screenshot", "window_id": 42 }))
+            .await;
+        assert!(!outcome.is_error, "{}", outcome.content);
+    }
+    let files = auto_files(&screenshot_dir);
+    assert_eq!(files.len(), 50);
+    assert!(files.iter().all(|name| screenshot_dir.join(name).is_file()));
 }
 
 /// End-to-end check through the real tool, real Chrome, and real network.

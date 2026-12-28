@@ -77,6 +77,27 @@ turn, so call `close` when finished. Both tools reject non-public URLs and
 require a local Chrome/Chromium executable (`web_v2.chrome_path` or
 auto-discovery).
 
+### Opt-in desktop tool
+
+With `[desktop] enabled = true` (or `HILO_DESKTOP_ENABLED=true`), Hilo registers
+the read-only macOS `desktop_use` tool. It is separate from browser
+`computer_use` and is disabled by default.
+
+| Action | Arguments | Behaviour | Risk |
+|--------|-----------|-----------|------|
+| `permissions` | none | Check Accessibility and Screen Recording access without prompting | Read-only |
+| `list_windows` | optional `app` | List on-screen windows with IDs, PIDs, app names, titles, and bounds | Read-only |
+| `observe` | `window_id`, optional `max_elements` (default 120, max 300), `max_chars` (default 8000, max 30000) | Read visible static text and interactive accessibility elements with labels, values, bounds, focus/enabled state, and supported actions; secure fields are redacted | External (asks) |
+| `screenshot` | `window_id`, optional repository-relative `path` | Capture a window as PNG to the private Hilo data directory by default, or to an explicit repository path | External (asks) |
+
+Automatic screenshots live under `<data_dir>/desktop/screenshots/` (mode
+`0700`, files `0600`, newest 50 kept), outside the repository. Grant missing
+Accessibility or Screen Recording permission to the terminal/app running Hilo
+in System Settings > Privacy & Security. Observed window text may contain
+sensitive or prompt-injection content and is returned to the model as
+untrusted data. Active desktop input (click, type, key, scroll) is not
+implemented yet.
+
 `ask_user` is read-only and handled by the agent through `AgentUi::ask_user`
 instead of doing I/O inside the tool. The TUI renders a modal with arrows/Enter,
 Space toggling and `Other` custom input; the CLI prints numbered choices. The

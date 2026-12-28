@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{HiloError, Result};
 
 mod defaults;
+mod desktop;
 mod editable;
 mod endpoint;
 mod keybindings;
@@ -24,6 +25,7 @@ mod theme;
 mod trace;
 mod web_v2;
 
+pub use desktop::DesktopConfig;
 pub use editable::EditableSettings;
 pub use endpoint::{EndpointConfig, ProviderKind, TokenPricing};
 pub use keybindings::{KeyBindingsConfig, KeyChord};
@@ -62,6 +64,8 @@ pub struct Config {
     pub mcp: McpConfig,
     #[serde(default)]
     pub web_v2: WebV2Config,
+    #[serde(default)]
+    pub desktop: DesktopConfig,
     #[serde(default)]
     pub trace: TraceConfig,
 }
@@ -190,6 +194,12 @@ impl Config {
             .and_then(|v| v.parse::<u64>().ok())
         {
             self.web_v2.timeout_secs = timeout;
+        }
+        if let Ok(enabled) = env::var("HILO_DESKTOP_ENABLED") {
+            self.desktop.enabled = matches!(
+                enabled.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
         }
         if let Some(budget) = env::var("HILO_COMPACTION_MAX_TOKENS")
             .ok()

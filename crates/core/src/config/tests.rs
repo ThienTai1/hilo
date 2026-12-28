@@ -223,6 +223,29 @@ model = "qwen2.5"
 }
 
 #[test]
+fn desktop_config_is_opt_in_and_parses() {
+    let default = Config::default();
+    assert!(!default.desktop.enabled);
+
+    let raw = r#"
+default_endpoint = "local"
+
+[desktop]
+enabled = true
+
+[[endpoints]]
+name = "local"
+provider = "ollama"
+model = "qwen2.5"
+"#;
+    let config: Config = toml::from_str(raw).unwrap();
+    assert!(config.desktop.enabled);
+    let encoded = toml::to_string_pretty(&config).unwrap();
+    let decoded: Config = toml::from_str(&encoded).unwrap();
+    assert!(decoded.desktop.enabled);
+}
+
+#[test]
 fn rejects_invalid_endpoint_urls_and_duplicate_names() {
     let mut config: Config = toml::from_str(
         r#"

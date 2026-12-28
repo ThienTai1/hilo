@@ -15,6 +15,7 @@ use crate::provider::{ProviderRegistry, build_registry_with_auth};
 use crate::resources::{self, ProjectResources};
 use crate::session::SessionStore;
 
+mod desktop;
 mod mcp;
 mod permissions;
 mod preferences;
