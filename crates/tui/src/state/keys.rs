@@ -105,7 +105,7 @@ impl TuiState {
                 KeyCode::Char('y') if k.modifiers.contains(KeyModifiers::CONTROL) => self
                     .entries
                     .get(index)
-                    .and_then(|entry| entry.ui_detail.clone())
+                    .and_then(|entry| entry.diff_detail().map(str::to_owned))
                     .map(Action::Copy)
                     .unwrap_or(Action::None),
                 _ => Action::None,
@@ -232,6 +232,9 @@ impl TuiState {
                 }
                 _ => Action::None,
             };
+        }
+        if self.trace_open {
+            return self.trace_key(k);
         }
         if self.tasks_open {
             return self.tasks_key(k);
@@ -392,12 +395,41 @@ impl TuiState {
                         (self.model_picker_selected + 1).min(self.models.len().saturating_sub(1));
                     Action::None
                 }
+                // Cycle the endpoint whose models are listed, reloading on change.
+                KeyCode::Tab | KeyCode::Right | KeyCode::Left => {
+                    let delta = if k.code == KeyCode::Left { -1 } else { 1 };
+                    let count = self.endpoints.len();
+                    if count > 1 {
+                        let current = self
+                            .endpoints
+                            .iter()
+                            .position(|endpoint| endpoint.name == self.model_picker_endpoint_name())
+                            .unwrap_or(0);
+                        let next = (current as isize + delta).rem_euclid(count as isize) as usize;
+                        if let Some(endpoint) = self.endpoints.get(next).cloned() {
+                            self.model_picker_endpoint_selected = next;
+                            self.select_model_picker_endpoint(&endpoint.name);
+                            return Action::LoadModels(endpoint.name);
+                        }
+                    }
+                    Action::None
+                }
                 KeyCode::Enter => {
+                    let endpoint = self.model_picker_endpoint_name();
+                    let model = self.models.get(self.model_picker_selected).cloned();
                     self.model_picker_open = false;
-                    self.models
-                        .get(self.model_picker_selected)
-                        .map(|model| Action::SelectModel(model.clone()))
-                        .unwrap_or(Action::None)
+                    match model {
+                        Some(model) => {
+                            if endpoint == self.endpoint {
+                                Action::SelectModel(model)
+                            } else {
+                                // Switching endpoint picks its configured model, then
+                                // reopens the picker on that endpoint.
+                                Action::SwitchModel(endpoint)
+                            }
+                        }
+                        None => Action::None,
+                    }
                 }
                 _ => Action::None,
             };
@@ -453,10 +485,6 @@ impl TuiState {
                     self.toggle_reasoning();
                     return Action::None;
                 }
-                BindingAction::ToggleSidebar => {
-                    self.sidebar_open = !self.sidebar_open;
-                    return Action::None;
-                }
                 BindingAction::CopyLatest if !self.transcript_focus => {
                     return self.copy_command(None);
                 }
@@ -505,7 +533,7 @@ impl TuiState {
                         entry.touch();
                     }
                     KeyCode::Char('d') | KeyCode::Char('D') => {
-                        if self.entries[self.focused_entry].ui_detail.is_some() {
+                        if self.entries[self.focused_entry].diff_detail().is_some() {
                             self.diff_entry = Some(self.focused_entry);
                             self.diff_scroll = 0;
                         } else {
@@ -514,9 +542,9 @@ impl TuiState {
                     }
                     KeyCode::Char('r') | KeyCode::Char('R') => {
                         let entry = &self.entries[self.focused_entry];
-                        if entry.tool_running || entry.tool_pending_approval {
+                        if entry.tool_status().is_active() {
                             self.status = "wait for the tool to finish before retrying".into();
-                        } else if !(entry.tool_cancelled || entry.tool_error) {
+                        } else if !entry.tool_status().is_retryable() {
                             self.status =
                                 "only failed or cancelled bash commands can be retried".into();
                         } else if let Some(command) = entry.tool_command.clone() {

@@ -32,11 +32,11 @@ pub struct Cli {
     #[arg(long, short = 'p', value_name = "PROMPT")]
     pub print: Option<String>,
 
-    /// Use the full-screen Ratatui interface
-    #[arg(long, short = 't')]
+    /// Use the full-screen Ratatui interface instead of the default GUI
+    #[arg(long, short = 't', conflicts_with = "gui")]
     pub tui: bool,
 
-    /// Use the native GPUI desktop interface
+    /// Use the native GPUI desktop interface (default when a display is available)
     #[arg(long)]
     pub gui: bool,
 
@@ -72,6 +72,11 @@ pub enum Command {
         #[command(subcommand)]
         command: AuthCommand,
     },
+    /// Check or request macOS desktop permissions
+    Desktop {
+        #[command(subcommand)]
+        command: DesktopCommand,
+    },
     /// List, rename, export, or import saved sessions
     Session {
         #[command(subcommand)]
@@ -91,6 +96,31 @@ pub enum Command {
         /// Print the trace file path and exit
         #[arg(long)]
         path: bool,
+        /// Only show records for this session id or prefix
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+        /// Only show matching events (exact name or name prefix)
+        #[arg(long, value_name = "EVENT")]
+        event: Option<String>,
+        /// Minimum level to show: info, warn, or error
+        #[arg(long, value_name = "LEVEL")]
+        level: Option<String>,
+        /// Disable ANSI colors in formatted output
+        #[arg(long)]
+        no_color: bool,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum DesktopCommand {
+    /// Check macOS Accessibility and Screen Recording permissions
+    Permissions {
+        /// Trigger macOS prompts for missing permissions
+        #[arg(long)]
+        request: bool,
+        /// Open System Settings for each missing permission
+        #[arg(long)]
+        open_settings: bool,
     },
 }
 

@@ -8,10 +8,12 @@ use ratatui::{
 };
 
 use crate::theme;
-use crate::tui::state::{Speaker, TranscriptEntry, TuiState};
+use crate::tui::components::logo;
+use crate::tui::state::{Speaker, ToolStatus, TranscriptEntry, TuiState};
 use crate::tui::widgets::scrollable;
 
-use super::text::{append_entry, append_text};
+use super::text::{append_entry_nested, append_text};
+use crate::tui::components::tool_card;
 
 /// Cached rendering for one transcript entry. Tool cards that are still
 /// running are rendered fresh each frame because they show a spinner and
@@ -28,12 +30,41 @@ pub(super) struct CachedEntry {
 struct EntryVisualKey {
     revision: u64,
     expanded: bool,
-    tool_running: bool,
-    tool_error: bool,
-    tool_pending_approval: bool,
-    tool_cancelled: bool,
+    tool_status: Option<ToolStatus>,
     tool_depth: usize,
-    has_ui_detail: bool,
+    has_payload: bool,
+    /// Whether the card's ancestors are open. Toggling a parent re-renders the
+    /// children, so visibility belongs in the cache key.
+    visible: bool,
+}
+
+/// Resolve how a tool card sits in the call tree. Children of a collapsed (or
+/// unknown) parent are hidden; a visible card's depth is its recorded depth.
+fn nesting_for(entries: &[TranscriptEntry], index: usize) -> tool_card::Nesting {
+    let entry = &entries[index];
+    if entry.speaker != Speaker::Tool || entry.tool_depth == 0 {
+        return tool_card::Nesting::ROOT;
+    }
+    let mut visible = true;
+    let mut parent = entry.tool_parent_id.as_deref();
+    while let Some(parent_id) = parent {
+        let Some(parent_index) = entries
+            .iter()
+            .position(|candidate| candidate.tool_call_id.as_deref() == Some(parent_id))
+        else {
+            break;
+        };
+        let parent_entry = &entries[parent_index];
+        if !parent_entry.expanded {
+            visible = false;
+            break;
+        }
+        parent = parent_entry.tool_parent_id.as_deref();
+    }
+    tool_card::Nesting {
+        depth: entry.tool_depth,
+        visible,
+    }
 }
 
 /// Per-state transcript render cache. Lives behind a `RefCell` on [`TuiState`]
@@ -58,16 +89,14 @@ pub(super) struct Block {
     pub(super) height: usize,
 }
 
-fn entry_visual_key(entry: &TranscriptEntry) -> EntryVisualKey {
+fn entry_visual_key(entry: &TranscriptEntry, visible: bool) -> EntryVisualKey {
     EntryVisualKey {
         revision: entry.revision,
         expanded: entry.expanded,
-        tool_running: entry.tool_running,
-        tool_error: entry.tool_error,
-        tool_pending_approval: entry.tool_pending_approval,
-        tool_cancelled: entry.tool_cancelled,
+        tool_status: entry.tool_status,
         tool_depth: entry.tool_depth,
-        has_ui_detail: entry.ui_detail.is_some(),
+        has_payload: entry.tool_payload.is_some(),
+        visible,
     }
 }
 
@@ -123,13 +152,32 @@ pub(super) fn build_blocks(state: &TuiState, width: u16) -> Vec<Block> {
     }
     cache.entries.truncate(state.entries.len());
     let mut blocks = Vec::new();
+    // The logo is the first scrollable transcript block, so it scrolls away
+    // once the conversation fills the viewport.
+    let logo = logo::logo_lines(width as usize);
+    let (logo_lines, logo_heights, logo_height) = rendered_lines(logo, width);
+    blocks.push(Block {
+        owner: None,
+        background: None,
+        lines: logo_lines,
+        heights: logo_heights,
+        height: logo_height,
+    });
+    blocks.push(blank_block());
     for (index, entry) in state.entries.iter().enumerate() {
         if index > 0 {
             blocks.push(blank_block());
         }
-        let key = entry_visual_key(entry);
+        let nesting = nesting_for(&state.entries, index);
+        // Hidden children of a collapsed parent occupy no rows.
+        if entry.speaker == Speaker::Tool && !nesting.visible {
+            blocks.pop();
+            continue;
+        }
+        let key = entry_visual_key(entry, nesting.visible);
         // Running tool cards animate every tick, so recompute only them.
-        let cached = if entry.tool_running {
+        let running = entry.speaker == Speaker::Tool && entry.tool_status().is_active();
+        let cached = if running {
             None
         } else {
             cache
@@ -148,7 +196,7 @@ pub(super) fn build_blocks(state: &TuiState, width: u16) -> Vec<Block> {
             Some(cached) => cached,
             None => {
                 let mut rendered = Vec::new();
-                append_entry(&mut rendered, entry, state.tick, width as usize);
+                append_entry_nested(&mut rendered, entry, state.tick, width as usize, nesting);
                 let (lines, heights, height) = rendered_lines(rendered, width);
                 let updated = CachedEntry {
                     key,
@@ -170,6 +218,7 @@ pub(super) fn build_blocks(state: &TuiState, width: u16) -> Vec<Block> {
             match entry.speaker {
                 Speaker::User => Some(theme::user_background()),
                 Speaker::Reasoning => Some(theme::reasoning_background()),
+                Speaker::Tool => Some(tool_card::background(entry)),
                 _ => None,
             }
         };
@@ -201,9 +250,27 @@ pub(super) fn build_blocks(state: &TuiState, width: u16) -> Vec<Block> {
             None,
         ));
     }
-    if blocks.is_empty() {
+    if let Some(subagent) = &state.subagent {
+        if !state.entries.is_empty() || !state.streaming.is_empty() {
+            blocks.push(blank_block());
+        }
+        let lines =
+            crate::tui::components::subagent::card_lines(subagent, state.tick, width as usize);
+        let (lines, heights, height) = rendered_lines(lines, width);
+        blocks.push(Block {
+            owner: None,
+            background: Some(theme::tool_running_background()),
+            lines,
+            heights,
+            height,
+        });
+    }
+    let has_content = !state.entries.is_empty()
+        || !state.streaming.is_empty()
+        || state.subagent.is_some()
+        || (state.show_reasoning && !state.reasoning.is_empty());
+    if !has_content {
         let mut lines = vec![
-            Line::from(""),
             Line::from(Span::styled(
                 " Ask about this project, make a change, or run a check.",
                 Style::default().fg(theme::body()),

@@ -49,6 +49,10 @@ impl TuiState {
             help_scroll: 0,
             status_open: false,
             status_scroll: 0,
+            trace_open: false,
+            trace_lines: Vec::new(),
+            trace_follow: true,
+            trace_scroll: 0,
             tasks_open: false,
             tasks: Vec::new(),
             tasks_selected: 0,
@@ -57,9 +61,10 @@ impl TuiState {
             palette_selected: 0,
             palette_dismissed: false,
             show_reasoning: false,
-            sidebar_open: true,
             model_picker_open: false,
             model_picker_selected: 0,
+            model_picker_endpoint: None,
+            model_picker_endpoint_selected: 0,
             project_branch: None,
             context_files: Vec::new(),
             project_files: Vec::new(),
@@ -101,8 +106,10 @@ impl TuiState {
             turn_elapsed: None,
             turn_tool_calls: 0,
             session_metrics: s.meta.metrics.clone(),
+            subagent: None,
         };
         let mut tool_commands = std::collections::HashMap::new();
+        let mut tool_args = std::collections::HashMap::new();
         for entry in &s.entries {
             if let EntryKind::Assistant { tool_calls, .. } = &entry.kind {
                 for call in tool_calls {
@@ -113,6 +120,9 @@ impl TuiState {
                             .and_then(serde_json::Value::as_str)
                     {
                         tool_commands.insert(call.id.clone(), command.to_string());
+                    }
+                    if let Some(args) = restored_header_args(&call.name, &call.arguments) {
+                        tool_args.insert(call.id.clone(), args);
                     }
                 }
             }
@@ -145,17 +155,33 @@ impl TuiState {
                     is_error,
                     ..
                 } => {
-                    let mut t = TranscriptEntry::new(
-                        Speaker::Tool,
-                        format!("{tool_name}\n{}", preview(content)),
-                    );
+                    // Restored bash cards keep their output so expanding the
+                    // card still shows the command result.
+                    let detail = if tool_name == "bash" {
+                        content.clone()
+                    } else {
+                        preview(content)
+                    };
+                    let header = match tool_args.get(tool_call_id) {
+                        Some(args) => format!("{tool_name}  {args}"),
+                        None => tool_name.clone(),
+                    };
+                    let mut t = TranscriptEntry::new(Speaker::Tool, format!("{header}\n{detail}"));
+                    // Restored bash cards keep their full output so expanding
+                    // the card still shows the command result.
                     let cancelled = *is_error
                         && (content.trim() == "cancelled"
                             || content
                                 .trim_start()
                                 .starts_with("tool call cancelled by user"));
-                    t.tool_cancelled = cancelled;
-                    t.tool_error = *is_error && !cancelled;
+                    t.tool_status = Some(if cancelled {
+                        ToolStatus::Cancelled
+                    } else if *is_error {
+                        ToolStatus::Failed
+                    } else {
+                        ToolStatus::Done
+                    });
+                    t.tool_payload = tool_payload_for(tool_name, None, &detail);
                     t.tool_call_id = Some(tool_call_id.clone());
                     t.tool_command = tool_commands.get(tool_call_id).cloned();
                     x.entries.push(t)
@@ -317,7 +343,17 @@ impl TuiState {
                 self.models = models;
                 self.models_error = None;
             }
-            Err(error) => self.models_error = Some(error.to_string()),
+            Err(error) => {
+                let message = error.to_string();
+                self.models_error = Some(message.clone());
+                // Surface the failure outside the modal too, so a failed model
+                // list (missing key, unreachable server) is still visible
+                // after the picker closes or if it is not focused.
+                self.status = format!(
+                    "model list unavailable for '{}': {message}",
+                    self.model_picker_endpoint_name()
+                );
+            }
         }
         self.model_picker_selected = self
             .models
@@ -326,10 +362,67 @@ impl TuiState {
             .unwrap_or(0);
     }
 
+    /// Open the `/model` picker on the active endpoint's model list and select
+    /// the active endpoint in the endpoint column.
+    pub fn open_model_picker(&mut self) {
+        self.model_picker_endpoint = None;
+        self.model_picker_endpoint_selected = self
+            .endpoints
+            .iter()
+            .position(|endpoint| endpoint.name == self.endpoint)
+            .unwrap_or(0);
+        self.model_picker_open = true;
+        self.models_loading = true;
+        self.models_error = None;
+        self.model_picker_selected = 0;
+    }
+
+    /// Endpoint whose models the picker is showing right now.
+    pub fn model_picker_endpoint_name(&self) -> String {
+        self.model_picker_endpoint
+            .clone()
+            .unwrap_or_else(|| self.endpoint.clone())
+    }
+
+    /// Point the picker's model column at another endpoint and return the
+    /// endpoint name to load models for.
+    pub fn select_model_picker_endpoint(&mut self, name: &str) {
+        self.model_picker_endpoint = Some(name.to_string());
+        self.model_picker_selected = 0;
+        self.models.clear();
+        self.models_error = None;
+        self.models_loading = true;
+    }
+
     pub fn endpoint_provider(&self) -> Option<&str> {
         self.endpoints
             .iter()
             .find(|endpoint| endpoint.name == self.endpoint)
             .map(|endpoint| endpoint.provider.as_str())
+    }
+}
+
+/// Keep only the arguments the card header needs when restoring a session, so
+/// resumed `bash`/`edit`/`write` rows still show their command or path without
+/// retaining large payloads such as written file contents.
+fn restored_header_args(name: &str, arguments: &serde_json::Value) -> Option<String> {
+    let keys: &[&str] = match name {
+        "bash" => &["command"],
+        "edit" | "write" | "read" => &["path"],
+        "web_search" => &["query"],
+        "web_fetch" => &["url"],
+        "execute" => &["code"],
+        _ => return None,
+    };
+    let mut map = serde_json::Map::new();
+    for key in keys {
+        if let Some(value) = arguments.get(*key) {
+            map.insert((*key).to_string(), value.clone());
+        }
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(map).to_string())
     }
 }

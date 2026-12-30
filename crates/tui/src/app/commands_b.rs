@@ -5,6 +5,8 @@ use super::helpers::{
     persist_prompt_history, spawn_context_lookup, spawn_turn, sync_subagent_tasks,
 };
 use super::*;
+use crate::tui::state::SubagentProgressState;
+use std::time::Instant;
 
 impl Runtime<'_> {
     pub(super) fn handle_commands_b(&mut self, command: TuiCommand) -> Result<()> {
@@ -85,7 +87,13 @@ impl Runtime<'_> {
             }
             TuiCommand::CancelTool => {
                 if let Some(cancellation) = self.cancellation.as_ref() {
-                    cancellation.cancel_tool();
+                    if self.state.subagent.is_some() {
+                        // Foreground `/subagent` progress is a standalone turn,
+                        // not a tool inside a parent turn: abort it outright.
+                        cancellation.cancel();
+                    } else {
+                        cancellation.cancel_tool();
+                    }
                 }
             }
             TuiCommand::RunSubagent {
@@ -115,15 +123,36 @@ impl Runtime<'_> {
                     let session_snapshot = self.session.clone();
                     let tx = self.ui_tx.clone();
                     let cancel = Cancellation::new();
+                    // Store the handle so Esc can interrupt this subagent turn.
+                    *self.cancellation = Some(cancel.clone());
+                    self.state.subagent = Some(SubagentProgressState {
+                        prompt: prompt.clone(),
+                        role: "explore",
+                        target: match (endpoint.as_deref(), model.as_deref()) {
+                            (Some(endpoint), Some(model)) => Some(format!("{endpoint}/{model}")),
+                            (Some(endpoint), None) => Some(endpoint.to_string()),
+                            _ => None,
+                        },
+                        tools: 0,
+                        errors: 0,
+                        started: Instant::now(),
+                    });
+                    let progress = {
+                        let tx = tx.clone();
+                        hilo_core::tools::types::SubagentProgress::new(move |activity| {
+                            let _ = tx.send(UiEvent::SubagentProgress(activity));
+                        })
+                    };
                     let subagent_cancel = cancel.clone();
                     *self.task = Some(tokio::spawn(async move {
                         match app_task
-                            .run_subagent_with_model(
+                            .run_subagent_with_model_progress(
                                 &session_snapshot,
                                 &prompt,
                                 endpoint.as_deref(),
                                 model.as_deref(),
                                 &subagent_cancel,
+                                Some(progress),
                             )
                             .await
                         {

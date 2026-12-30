@@ -36,6 +36,8 @@ impl TuiState {
 
     /// Whether any tool call is currently executing.
     pub fn tool_running(&self) -> bool {
-        self.entries.iter().any(|entry| entry.tool_running)
+        self.entries
+            .iter()
+            .any(|entry| entry.speaker == Speaker::Tool && entry.tool_status().is_active())
     }
 }

@@ -269,17 +269,17 @@ fn rendered_keybindings_drive_dispatch_and_settings_rejects_duplicates() {
 }
 
 #[test]
-fn sessions_command_with_argument_requests_full_text_search() {
+fn resume_command_opens_the_picker_and_resume_with_argument_resumes() {
     let mut state = state();
-    state.input = "/sessions login bug".into();
-    assert!(
-        matches!(press(&mut state, KeyCode::Enter), Action::SearchSessions(query) if query == "login bug")
-    );
-    state.input = "/sessions".into();
+    state.input = "/resume".into();
     assert!(matches!(
         press(&mut state, KeyCode::Enter),
         Action::OpenSessions
     ));
+    state.input = "/resume abc123".into();
+    assert!(
+        matches!(press(&mut state, KeyCode::Enter), Action::ResumeSession(id) if id == "abc123")
+    );
 }
 
 #[test]
@@ -332,7 +332,7 @@ fn context_window_follows_the_active_endpoint() {
 }
 
 #[test]
-fn tool_results_with_diffs_auto_expand_their_card() {
+fn tool_results_start_collapsed_and_keep_their_diff_for_expansion() {
     let mut state = state();
     state.start_tool("call_1", "edit", r#"{"path":"a.rs"}"#);
     state.start_tool("call_2", "bash", r#"{"command":"echo hi"}"#);
@@ -351,8 +351,8 @@ fn tool_results_with_diffs_auto_expand_their_card() {
         .iter()
         .find(|entry| entry.tool_call_id.as_deref() == Some("call_1"))
         .unwrap();
-    assert!(edit.expanded, "an edit with a diff opens automatically");
-    assert!(edit.ui_detail.as_deref().unwrap().contains("+new"));
+    assert!(!edit.expanded, "an edit with a diff starts collapsed");
+    assert!(edit.diff_detail().unwrap().contains("+new"));
 
     let bash = state
         .entries
@@ -589,4 +589,35 @@ fn tool_completion_disarms_the_cancel_prompt() {
     assert!(state.cancel_armed);
     state.finish_tool("call_1", "bash", false, "done", None);
     assert!(!state.cancel_armed);
+}
+
+#[test]
+fn settings_cycles_thinking_effort_between_default_low_high_max() {
+    let mut state = state();
+    state.settings.open = true;
+    state.settings.selected = state
+        .settings
+        .rows()
+        .iter()
+        .position(|row| row.label == "thinking effort (endpoint)")
+        .expect("thinking effort row");
+    assert_eq!(state.settings.values.thinking_effort, None);
+
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(
+        state.settings.values.thinking_effort.as_deref(),
+        Some("low")
+    );
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(
+        state.settings.values.thinking_effort.as_deref(),
+        Some("high")
+    );
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(
+        state.settings.values.thinking_effort.as_deref(),
+        Some("max")
+    );
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.settings.values.thinking_effort, None);
 }

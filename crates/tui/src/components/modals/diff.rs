@@ -15,13 +15,10 @@ pub(crate) fn diff(frame: &mut Frame, area: Rect, state: &TuiState) {
     let Some(entry) = state.entries.get(index) else {
         return;
     };
-    let Some(contents) = entry.ui_detail.as_deref() else {
+    let Some(contents) = entry.diff_detail() else {
         return;
     };
-    let file = contents
-        .lines()
-        .find_map(|line| line.strip_prefix("+++ b/"))
-        .unwrap_or("tool output");
+    let file = entry.diff_path().unwrap_or("tool output");
     let width = area.width.saturating_sub(8).min(116);
     let height = area.height.saturating_sub(4).min(32);
     let popup = Rect {

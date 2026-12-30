@@ -28,7 +28,9 @@ pub(super) async fn run_loop(
     let mut task: Option<tokio::task::JoinHandle<()>> = None;
     let mut cancellation: Option<Cancellation> = None;
     let mut steering: Option<Steering> = None;
+    let mut pending_commands = VecDeque::new();
     let mut transcript_layout = None;
+    let mut trace_sub: Option<hilo_core::trace::TraceSubscription> = None;
 
     let mut redraw = true;
     loop {
@@ -40,6 +42,12 @@ pub(super) async fn run_loop(
         }
 
         tokio::select! {
+            record = next_trace_record(&mut trace_sub) => {
+                if let Some(record) = record {
+                    state.push_trace_record(record);
+                    redraw = true;
+                }
+            }
             _ = ticker.tick() => {
                 // Background tasks can finish at any time; poll them cheaply,
                 // but only redraw when something actually animates or changes.
@@ -69,7 +77,25 @@ pub(super) async fn run_loop(
                         task = None;
                         cancellation = None;
                         steering = None;
-                        if let Some(prompt) = state.pop_queued_prompt() {
+                        while let Some(command) = pending_commands.pop_front() {
+                            let mut runtime = Runtime {
+                                app: &mut app,
+                                session: &mut current_session,
+                                state: &mut state,
+                                ui_tx: &ui_tx,
+                                task: &mut task,
+                                cancellation: &mut cancellation,
+                                steering: &mut steering,
+                                pending_commands: &mut pending_commands,
+                            };
+                            runtime.handle_command(command)?;
+                            if task.is_some() {
+                                break;
+                            }
+                        }
+                        if task.is_none()
+                            && let Some(prompt) = state.pop_queued_prompt()
+                        {
                             persist_prompt_history(
                                 &app,
                                 &mut current_session,
@@ -94,6 +120,22 @@ pub(super) async fn run_loop(
                         task = None;
                         cancellation = None;
                         steering = None;
+                        while let Some(command) = pending_commands.pop_front() {
+                            let mut runtime = Runtime {
+                                app: &mut app,
+                                session: &mut current_session,
+                                state: &mut state,
+                                ui_tx: &ui_tx,
+                                task: &mut task,
+                                cancellation: &mut cancellation,
+                                steering: &mut steering,
+                                pending_commands: &mut pending_commands,
+                            };
+                            runtime.handle_command(command)?;
+                            if task.is_some() {
+                                break;
+                            }
+                        }
                     }
                     UiEvent::AuthFinished(result) => {
                         let refresh_endpoint = result
@@ -230,6 +272,7 @@ pub(super) async fn run_loop(
                                 task: &mut task,
                                 cancellation: &mut cancellation,
                                 steering: &mut steering,
+                                pending_commands: &mut pending_commands,
                             };
                             runtime.handle_command(command)?;
                         }
@@ -239,6 +282,7 @@ pub(super) async fn run_loop(
             }
 
         }
+        sync_trace_subscription(&mut state, &mut trace_sub);
     }
 
     stop.store(true, Ordering::Relaxed);
@@ -254,4 +298,50 @@ pub(super) async fn run_loop(
     drop(ui_tx);
 
     Ok(())
+}
+
+/// Wait on the live trace subscription, or stay pending when the `/trace`
+/// overlay is closed.
+async fn next_trace_record(
+    subscription: &mut Option<hilo_core::trace::TraceSubscription>,
+) -> Option<hilo_core::trace::TraceRecord> {
+    match subscription {
+        Some(subscription) => subscription.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Keep the in-memory trace bus subscribed exactly while `/trace` is open.
+fn sync_trace_subscription(
+    state: &mut TuiState,
+    trace_sub: &mut Option<hilo_core::trace::TraceSubscription>,
+) {
+    if !state.trace_open {
+        *trace_sub = None;
+        return;
+    }
+    if trace_sub.is_some() {
+        return;
+    }
+    let subscription = hilo_core::trace::subscribe();
+    if let Some(path) = hilo_core::trace::path()
+        && let Ok(lines) = hilo_core::trace::tail_lines(&path, 500)
+    {
+        for line in lines {
+            let Some(record) = hilo_core::trace::parse_line(&line) else {
+                continue;
+            };
+            let belongs = record
+                .fields
+                .get("session")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|session| {
+                    state.session_id.is_empty() || session.starts_with(&state.session_id)
+                });
+            if belongs {
+                state.push_trace_record(record);
+            }
+        }
+    }
+    *trace_sub = Some(subscription);
 }

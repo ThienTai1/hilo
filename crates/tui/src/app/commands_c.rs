@@ -87,8 +87,21 @@ impl Runtime<'_> {
                         self.state.status = format!("resumed session {}", self.state.session_id);
                     }
                     Err(error) => {
-                        self.state.session_picker_open = false;
-                        self.state.status = format!("resume failed: {error}");
+                        // `/resume <text>` falls back to full-text session
+                        // search when the argument is not a session id, so the
+                        // old `/sessions <query>` behaviour stays available.
+                        match self.app.search_sessions(&id) {
+                            Ok(hits) if !hits.is_empty() => {
+                                let count = hits.len();
+                                self.state.open_session_search(hits, &id);
+                                self.state.status =
+                                    format!("{count} saved session match(es) · Enter resume");
+                            }
+                            _ => {
+                                self.state.session_picker_open = false;
+                                self.state.status = format!("resume failed: {error}");
+                            }
+                        }
                     }
                 }
             }

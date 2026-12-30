@@ -205,6 +205,48 @@ fn subagent_command_parses_background_endpoint_and_model() {
         _ => panic!("unexpected action"),
     }
     assert!(state.running);
+
+    state.input = "/subagent --bg @ollama:qwen2.5:latest review workspaces dir".into();
+    match press(&mut state, KeyCode::Enter) {
+        Action::RunSubagent {
+            prompt,
+            endpoint,
+            model,
+            background,
+        } => {
+            assert_eq!(prompt, "review workspaces dir");
+            assert_eq!(endpoint.as_deref(), Some("ollama"));
+            assert_eq!(model.as_deref(), Some("qwen2.5:latest"));
+            assert!(background);
+        }
+        _ => panic!("unexpected action"),
+    }
+}
+
+#[test]
+fn foreground_subagent_progress_can_be_cancelled_with_esc_or_ctrl_c() {
+    let mut state = state();
+    state.input = "/subagent @remote inspect".into();
+    assert!(matches!(
+        press(&mut state, KeyCode::Enter),
+        Action::RunSubagent { .. }
+    ));
+    state.subagent = Some(SubagentProgressState {
+        prompt: "inspect".into(),
+        role: "explore",
+        target: Some("remote".into()),
+        tools: 0,
+        errors: 0,
+        started: std::time::Instant::now(),
+    });
+
+    assert!(matches!(press(&mut state, KeyCode::Esc), Action::None));
+    assert!(state.cancel_armed);
+    assert!(matches!(press(&mut state, KeyCode::Esc), Action::Interrupt));
+    assert!(!state.cancel_armed);
+
+    let ctrl_c = state.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(matches!(ctrl_c, Action::Interrupt));
 }
 
 #[test]

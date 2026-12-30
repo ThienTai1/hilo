@@ -114,27 +114,26 @@ impl TuiState {
         self.cancel_tool_armed = false;
     }
 
-    /// Steer the running turn: the message is delivered after the current
-    /// assistant response and its tool calls finish, before the next request.
-    /// Slash commands still wait for an idle turn.
-    pub(super) fn steer_prompt(&mut self) -> Action {
-        let expanded = self.expand_pastes(&self.input);
-        let prompt = expanded.trim().to_string();
-        if prompt.is_empty() {
-            return Action::None;
-        }
-        if prompt.starts_with('/') {
-            self.status = "wait for the current turn to finish before running commands".into();
-            return Action::None;
-        }
-        self.clear_composer_after_queue();
+    /// Send a prompt now. When a turn is running, steering preempts the active
+    /// model stream or tool so the message reaches the model immediately.
+    pub(super) fn submit_prompt(&mut self, prompt: String) -> Action {
         self.record_prompt_history(&prompt);
-        self.pending_steering.push(prompt.clone());
-        self.status = format!(
-            "steering message queued ({} pending) · delivered after the current step",
-            self.pending_steering.len()
-        );
-        Action::Steer(prompt)
+        if self.running {
+            self.pending_steering.push(prompt.clone());
+            self.status = format!(
+                "sending now · interrupting current step ({} pending)",
+                self.pending_steering.len()
+            );
+            return Action::Steer(prompt);
+        }
+        self.push_user(prompt.clone());
+        self.running = true;
+        self.status = "working…".into();
+        self.turn_usage = TokenUsage::default();
+        self.turn_started = Some(Instant::now());
+        self.turn_elapsed = None;
+        self.turn_tool_calls = 0;
+        Action::Submit(prompt)
     }
 
     /// Queue a follow-up that waits until the current task finishes.
@@ -145,8 +144,7 @@ impl TuiState {
             return Action::None;
         }
         if prompt.starts_with('/') {
-            self.status = "wait for the current turn to finish before running commands".into();
-            return Action::None;
+            return self.submit_or_command();
         }
         self.clear_composer_after_queue();
         self.prompt_queue.push(prompt);
@@ -158,7 +156,9 @@ impl TuiState {
     }
 
     /// Show a steering message once the agent has injected it into the
-    /// conversation. Matching the oldest equal pending entry keeps FIFO order.
+    /// conversation. Any partial stream is finalized first so the new user
+    /// entry appears after the interrupted answer. Matching the oldest equal
+    /// pending entry keeps FIFO order.
     pub fn deliver_steering(&mut self, text: &str) {
         if let Some(index) = self
             .pending_steering
@@ -167,8 +167,9 @@ impl TuiState {
         {
             self.pending_steering.remove(index);
         }
+        self.flush_stream();
         self.push_user(text.to_string());
-        self.status = "steered · working…".into();
+        self.status = "sent · working…".into();
     }
 
     /// Reconcile steering messages left when a turn ends. A normal finish only
@@ -534,6 +535,7 @@ impl TuiState {
         if self.mcp_open
             || self.help_open
             || self.status_open
+            || self.trace_open
             || self.tasks_open
             || self.permissions_modal.is_some()
         {

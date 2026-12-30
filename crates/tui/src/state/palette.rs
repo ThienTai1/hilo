@@ -36,6 +36,7 @@ impl TuiState {
             || self.session_picker_open
             || self.fork_picker_open
             || self.help_open
+            || self.trace_open
             || self.tasks_open
             || self.git_modal.is_some()
             || self.permissions_modal.is_some()
@@ -165,11 +166,7 @@ impl TuiState {
             ("/logout", "remove a stored credential"),
             ("/settings", "edit settings"),
             ("/new", "start a new session"),
-            (
-                "/sessions",
-                "restore a saved session, or search with /sessions <text>",
-            ),
-            ("/resume", "restore a saved session"),
+            ("/resume", "restore a saved session, or /resume <id|text>"),
             ("/rename", "set the session title"),
             ("/export", "export the session as JSON"),
             ("/import", "import a session archive"),
@@ -179,10 +176,10 @@ impl TuiState {
             ("/git", "show git status and diff (UI only)"),
             ("/permissions", "inspect policy and manage session grants"),
             ("/status", "show session metrics and live status"),
+            ("/trace", "watch live trace events from this session"),
             ("/copy", "copy latest reply, or /copy code [n]"),
             ("/find", "search transcript text; n/N cycles matches"),
             ("/clear", "clear transcript"),
-            ("/reasoning", "toggle reasoning"),
             ("/quit", "exit Hilo"),
         ]
         .into_iter()

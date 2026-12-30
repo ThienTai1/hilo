@@ -3,7 +3,9 @@
 use async_trait::async_trait;
 
 use crate::error::{DesktopError, Result};
-use crate::types::{DesktopBackend, Observation, ObserveOptions, Permissions, WindowInfo};
+use crate::types::{
+    DesktopBackend, Observation, ObserveOptions, PermissionRequest, Permissions, WindowInfo,
+};
 
 /// Backend used on platforms other than macOS. Every operation fails with a
 /// clear unsupported-platform error.
@@ -19,6 +21,10 @@ impl UnsupportedDesktop {
 #[async_trait]
 impl DesktopBackend for UnsupportedDesktop {
     async fn permissions(&self) -> Result<Permissions> {
+        Err(DesktopError::UnsupportedPlatform)
+    }
+
+    async fn request_permissions(&self) -> Result<PermissionRequest> {
         Err(DesktopError::UnsupportedPlatform)
     }
 

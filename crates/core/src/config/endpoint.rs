@@ -25,6 +25,8 @@ pub enum ProviderKind {
     Google,
     #[serde(rename = "github-copilot", alias = "copilot")]
     GitHubCopilot,
+    #[serde(rename = "deepseek")]
+    DeepSeek,
 }
 
 impl ProviderKind {
@@ -37,6 +39,7 @@ impl ProviderKind {
             ProviderKind::OpenAiCodex => "openai-codex",
             ProviderKind::Google => "google",
             ProviderKind::GitHubCopilot => "github-copilot",
+            ProviderKind::DeepSeek => "deepseek",
         }
     }
 
@@ -50,6 +53,7 @@ impl ProviderKind {
             ProviderKind::OpenAiCodex => "https://chatgpt.com/backend-api",
             ProviderKind::Google => "https://generativelanguage.googleapis.com",
             ProviderKind::GitHubCopilot => "https://api.individual.githubcopilot.com",
+            ProviderKind::DeepSeek => "https://api.deepseek.com/v1",
         }
     }
 
@@ -64,6 +68,7 @@ impl ProviderKind {
             ProviderKind::OpenAiCodex => Some("openai-codex"),
             ProviderKind::Google => Some("google"),
             ProviderKind::GitHubCopilot => Some("github-copilot"),
+            ProviderKind::DeepSeek => Some("deepseek"),
         }
     }
 }
@@ -89,6 +94,10 @@ pub struct EndpointConfig {
     /// servers stream `reasoning_content` on their own.
     #[serde(default)]
     pub thinking: bool,
+    /// Reasoning effort for providers that expose a thinking level (DeepSeek:
+    /// `low`, `high`, or `max`). `None` leaves the provider default in place.
+    #[serde(default)]
+    pub thinking_effort: Option<String>,
     /// Optional model context-window size for the TUI usage display.
     #[serde(default)]
     pub context_window: Option<usize>,
@@ -116,6 +125,31 @@ impl TokenPricing {
 }
 
 impl EndpointConfig {
+    /// Validated thinking-effort value (`low`, `high`, or `max`), normalized to
+    /// lowercase. Returns `None` when the endpoint leaves the provider default
+    /// in place. Aliases accepted by DeepSeek (`minimal`, `medium`, `xhigh`,
+    /// `ultra`) are normalized onto the three documented levels.
+    pub fn thinking_effort(&self) -> Result<Option<&'static str>> {
+        let Some(raw) = self.thinking_effort.as_deref().map(str::trim) else {
+            return Ok(None);
+        };
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let normalized = match raw.to_ascii_lowercase().as_str() {
+            "minimal" | "low" => "low",
+            "medium" | "high" => "high",
+            "xhigh" | "max" | "ultra" => "max",
+            _ => {
+                return Err(HiloError::Config(format!(
+                    "endpoint '{}' has an invalid thinking_effort '{raw}'; use low, high, or max",
+                    self.name
+                )));
+            }
+        };
+        Ok(Some(normalized))
+    }
+
     /// Resolve pricing for cost estimates. Explicit per-endpoint prices win;
     /// otherwise a small built-in table covers common hosted models. Local
     /// Ollama endpoints have no cost estimate.

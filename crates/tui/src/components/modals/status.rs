@@ -1,5 +1,5 @@
 use super::super::super::state::{TuiState, format_duration, format_tokens, token_summary};
-use super::super::header::context_usage;
+use super::super::status_bar::context_usage;
 use crate::theme;
 use hilo_core::agent::AUTO_COMPACT_THRESHOLD_PERCENT;
 use ratatui::{

@@ -33,6 +33,21 @@ impl App {
         model: Option<&str>,
         cancellation: &Cancellation,
     ) -> Result<String> {
+        self.run_subagent_with_model_progress(session, prompt, endpoint, model, cancellation, None)
+            .await
+    }
+
+    /// Same as [`App::run_subagent_with_model`], forwarding live progress to
+    /// `progress` (used by the TUI to show subagent activity).
+    pub async fn run_subagent_with_model_progress(
+        &self,
+        session: &Session,
+        prompt: &str,
+        endpoint: Option<&str>,
+        model: Option<&str>,
+        cancellation: &Cancellation,
+        progress: Option<crate::tools::types::SubagentProgress>,
+    ) -> Result<String> {
         let config = self.config();
         let resources = self.resources();
         let runner = AppSubagentRunner {
@@ -53,12 +68,15 @@ impl App {
                 model: model.map(ToOwned::to_owned),
                 read_only: true,
                 max_iterations: 8,
+                progress,
             },
         )
-        .await
-        .map_err(HiloError::Config);
+        .await;
         self.sync_persistent_permission_rules();
-        result
+        if cancellation.is_cancelled() {
+            return Err(HiloError::Cancelled);
+        }
+        result.map_err(HiloError::Config)
     }
 
     /// Start a background subagent turn. The returned task id can be inspected
@@ -184,7 +202,11 @@ impl crate::tools::types::SubagentRunner for AppSubagentRunner {
             None => agent,
         };
 
-        let mut ui = SubagentUi::default();
+        let mut ui = SubagentUi {
+            output: String::new(),
+            progress: request.progress.clone(),
+            tools: 0,
+        };
         agent
             .run_turn_with_cancel(
                 &store,
@@ -201,9 +223,10 @@ impl crate::tools::types::SubagentRunner for AppSubagentRunner {
     }
 }
 
-#[derive(Default)]
 struct SubagentUi {
     output: String,
+    progress: Option<crate::tools::types::SubagentProgress>,
+    tools: usize,
 }
 
 #[async_trait::async_trait]
@@ -212,19 +235,28 @@ impl AgentUi for SubagentUi {
         self.output.push_str(text);
     }
 
-    fn on_tool_start(
-        &mut self,
-        _call: &crate::provider::ToolCall,
-        _scope: crate::agent::ToolScope,
-    ) {
+    fn on_tool_start(&mut self, call: &crate::provider::ToolCall, _scope: crate::agent::ToolScope) {
+        if let Some(progress) = &self.progress {
+            progress.emit(crate::tools::types::SubagentActivity::Step(
+                describe_tool_call(call),
+            ));
+        }
     }
 
     fn on_tool_result(
         &mut self,
-        _call: &crate::provider::ToolCall,
-        _outcome: &crate::tools::ToolOutcome,
+        call: &crate::provider::ToolCall,
+        outcome: &crate::tools::ToolOutcome,
         _scope: crate::agent::ToolScope,
     ) {
+        self.tools += 1;
+        if let Some(progress) = &self.progress {
+            let _ = call;
+            progress.emit(crate::tools::types::SubagentActivity::ToolFinished {
+                name: call.name.clone(),
+                ok: !outcome.is_error,
+            });
+        }
     }
 
     async fn approve(
@@ -232,5 +264,70 @@ impl AgentUi for SubagentUi {
         _request: &crate::permission::ApprovalRequest,
     ) -> crate::permission::ApprovalDecision {
         crate::permission::ApprovalDecision::Allow
+    }
+}
+
+/// Compact one-line description of a subagent tool call, used for progress
+/// lines such as `read @path` or `bash · cargo test`.
+fn describe_tool_call(call: &crate::provider::ToolCall) -> String {
+    let args = &call.arguments;
+    let detail = match call.name.as_str() {
+        "read" | "write" | "edit" => args
+            .get("path")
+            .and_then(|value| value.as_str())
+            .map(|path| format!("@{path}")),
+        "bash" => args
+            .get("command")
+            .and_then(|value| value.as_str())
+            .map(|command| command.lines().next().unwrap_or(command).to_string()),
+        "grep" => args
+            .get("pattern")
+            .and_then(|value| value.as_str())
+            .map(str::to_string),
+        "glob" => args
+            .get("pattern")
+            .and_then(|value| value.as_str())
+            .map(str::to_string),
+        "web_search" | "web_search_v2" => args
+            .get("query")
+            .and_then(|value| value.as_str())
+            .map(str::to_string),
+        "web_fetch" => args
+            .get("url")
+            .and_then(|value| value.as_str())
+            .map(str::to_string),
+        _ => None,
+    };
+    match detail {
+        Some(detail) if !detail.is_empty() => format!("{} {detail}", call.name),
+        _ => call.name.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::describe_tool_call;
+    use crate::provider::ToolCall;
+    use serde_json::json;
+
+    fn call(name: &str, args: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: "call_1".into(),
+            name: name.into(),
+            arguments: args,
+        }
+    }
+
+    #[test]
+    fn describe_tool_call_formats_common_tools() {
+        assert_eq!(
+            describe_tool_call(&call("read", json!({"path": "src/lib.rs"}))),
+            "read @src/lib.rs"
+        );
+        assert_eq!(
+            describe_tool_call(&call("bash", json!({"command": "cargo test\nmore"}))),
+            "bash cargo test"
+        );
+        assert_eq!(describe_tool_call(&call("noop", json!({}))), "noop");
     }
 }

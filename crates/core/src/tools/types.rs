@@ -11,6 +11,38 @@ use serde_json::{Value, json};
 use crate::interaction::QuestionRequest;
 use crate::provider::ToolDefinition;
 
+/// One observable step of a subagent run, forwarded to the host so clients
+/// can show progress (tool that started/finished, final answer, etc.).
+#[derive(Debug, Clone)]
+pub enum SubagentActivity {
+    /// A step description such as `read @path` or `plan`.
+    Step(String),
+    /// A tool call finished; `ok` is false when the tool reported an error.
+    ToolFinished { name: String, ok: bool },
+    /// Final answer text (also returned by `run`).
+    Text(String),
+}
+
+/// Optional sink receiving [`SubagentActivity`] while a subagent runs.
+#[derive(Clone)]
+pub struct SubagentProgress(Arc<dyn Fn(SubagentActivity) + Send + Sync>);
+
+impl std::fmt::Debug for SubagentProgress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SubagentProgress")
+    }
+}
+
+impl SubagentProgress {
+    pub fn new(f: impl Fn(SubagentActivity) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    pub fn emit(&self, activity: SubagentActivity) {
+        (self.0)(activity);
+    }
+}
+
 /// Request passed from `SubagentTool` to the host `SubagentRunner`.
 #[derive(Debug, Clone)]
 pub struct SubagentRequest {
@@ -20,6 +52,8 @@ pub struct SubagentRequest {
     pub model: Option<String>,
     pub read_only: bool,
     pub max_iterations: usize,
+    /// Optional progress sink; `None` runs silently.
+    pub progress: Option<SubagentProgress>,
 }
 
 /// Host capability that executes an isolated child agent turn.

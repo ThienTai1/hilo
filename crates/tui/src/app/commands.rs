@@ -11,10 +11,53 @@ pub(super) struct Runtime<'a> {
     pub(super) task: &'a mut Option<tokio::task::JoinHandle<()>>,
     pub(super) cancellation: &'a mut Option<Cancellation>,
     pub(super) steering: &'a mut Option<Steering>,
+    pub(super) pending_commands: &'a mut VecDeque<TuiCommand>,
+}
+
+/// Commands that mutate the active session or model configuration. Running
+/// them mid-turn would race the agent task, so the loop cancels the turn and
+/// runs the command as soon as cancellation unwinds instead of rejecting it.
+fn requires_idle(command: &TuiCommand) -> bool {
+    matches!(
+        command,
+        TuiCommand::ChangeDirectory(..)
+            | TuiCommand::Undo
+            | TuiCommand::Update
+            | TuiCommand::RunSubagent {
+                background: false,
+                ..
+            }
+            | TuiCommand::SwitchModel(..)
+            | TuiCommand::AddOllamaServer { .. }
+            | TuiCommand::RemoveEndpoint(..)
+            | TuiCommand::SelectModel(..)
+            | TuiCommand::NewSession
+            | TuiCommand::OpenSessions
+            | TuiCommand::ResumeSession(..)
+            | TuiCommand::RenameSession(..)
+            | TuiCommand::RenameSavedSession { .. }
+            | TuiCommand::ExportSession(..)
+            | TuiCommand::ImportSession(..)
+            | TuiCommand::DeleteSession(..)
+            | TuiCommand::OpenForkPicker
+            | TuiCommand::ForkSession(..)
+            | TuiCommand::ForkSessionAt { .. }
+            | TuiCommand::Compact(..)
+            | TuiCommand::Login(..)
+            | TuiCommand::Logout(..)
+    )
 }
 
 impl Runtime<'_> {
     pub(super) fn handle_command(&mut self, command: TuiCommand) -> Result<()> {
+        if self.task.is_some() && requires_idle(&command) {
+            if let Some(cancellation) = self.cancellation.as_ref() {
+                cancellation.cancel();
+            }
+            self.pending_commands.push_back(command);
+            self.state.status = "cancelling current turn to run command…".into();
+            return Ok(());
+        }
         match &command {
             TuiCommand::ChangeDirectory(..) => self.handle_commands_a(command)?,
             TuiCommand::ReloadResources => self.handle_commands_a(command)?,
@@ -37,6 +80,7 @@ impl Runtime<'_> {
             TuiCommand::Steer(..) => self.handle_commands_b(command)?,
             TuiCommand::Interrupt => self.handle_commands_b(command)?,
             TuiCommand::CancelTool => self.handle_commands_b(command)?,
+            TuiCommand::RunSubagent { .. } => self.handle_commands_b(command)?,
             TuiCommand::OpenTasks => self.handle_commands_b(command)?,
             TuiCommand::CancelSubagentTask(..) => self.handle_commands_b(command)?,
             TuiCommand::ClearFinishedTasks => self.handle_commands_b(command)?,

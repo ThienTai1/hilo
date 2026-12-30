@@ -10,14 +10,15 @@ use crate::tui::components::tool_card;
 use crate::tui::state::{Speaker, TranscriptEntry};
 use crate::tui::widgets::markdown;
 
-pub(super) fn append_entry(
+pub(super) fn append_entry_nested(
     lines: &mut Vec<Line<'static>>,
     entry: &TranscriptEntry,
     tick: usize,
     width: usize,
+    nesting: tool_card::Nesting,
 ) {
     if entry.speaker == Speaker::Tool {
-        tool_card::append(lines, entry, tick, width);
+        tool_card::append_nested(lines, entry, tick, width, nesting);
         return;
     }
     append_text(lines, entry.speaker, &entry.text, entry.expanded, width);
@@ -59,9 +60,8 @@ pub(super) fn append_text(
     };
     if speaker == Speaker::Reasoning {
         let (summary, detail) = text.split_once('\n').unwrap_or((text, ""));
-        let marker = if expanded { "▾" } else { "▸" };
         lines.push(Line::from(Span::styled(
-            format!(" {marker} {summary}"),
+            format!(" {summary}"),
             Style::default()
                 .fg(theme::strong())
                 .bg(theme::reasoning_background())

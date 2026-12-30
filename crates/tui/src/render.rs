@@ -2,13 +2,10 @@ use super::super::{components, state::TuiState};
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout},
-    style::Style,
-    text::Span,
-    widgets::{Block, BorderType, Borders, Padding},
 };
 
 /// Below this size the TUI shows a resize prompt instead of squeezing the
-/// transcript, composer, header, and footer into unusable rows.
+/// transcript, composer, and footer into unusable rows.
 pub(crate) const MIN_TERMINAL_WIDTH: u16 = 40;
 pub(crate) const MIN_TERMINAL_HEIGHT: u16 = 10;
 const MIN_TRANSCRIPT_HEIGHT: u16 = 4;
@@ -26,69 +23,25 @@ pub fn draw(f: &mut Frame, s: &mut TuiState) -> components::transcript::Transcri
             background_regions: Vec::new(),
         };
     }
-    // Keep the transcript usable first: on short terminals the header loses
-    // its blank spacer row and the composer shrinks before the transcript.
-    let header_height = if area.height < 16 { 1 } else { 2 };
-    let reserved = header_height + 1 + MIN_TRANSCRIPT_HEIGHT;
+    // Keep the transcript usable first: on short terminals the composer shrinks
+    // before the transcript.
+    let footer_height = components::status_bar::FOOTER_HEIGHT;
     let available_rows = area
         .height
-        .saturating_sub(reserved + 2)
+        .saturating_sub(MIN_TRANSCRIPT_HEIGHT + 2 + footer_height)
         .clamp(1, MAX_COMPOSER_ROWS);
     let input = components::composer::composer_height_limited(s, area.width, available_rows);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(header_height),
             Constraint::Min(MIN_TRANSCRIPT_HEIGHT),
             Constraint::Length(input),
-            Constraint::Length(1),
+            Constraint::Length(footer_height),
         ])
         .split(area);
-    components::header::header(f, chunks[0], s);
-    let transcript_block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(if s.transcript_focus {
-            crate::theme::accent()
-        } else {
-            crate::theme::muted()
-        }))
-        .padding(Padding::horizontal(1))
-        .title(Span::styled(
-            if s.transcript_focus {
-                " Transcript · focused ".to_string()
-            } else if s.search_active() {
-                format!(" Transcript · /{} ", s.search_query.trim())
-            } else {
-                " Transcript ".to_string()
-            },
-            Style::default().fg(if s.transcript_focus {
-                crate::theme::accent()
-            } else {
-                crate::theme::muted()
-            }),
-        ));
-    let transcript_layout =
-        if s.sidebar_open && area.width >= components::sidebar::MIN_TERMINAL_WIDTH {
-            let body = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Min(40),
-                    Constraint::Length(components::sidebar::SIDEBAR_WIDTH),
-                ])
-                .split(chunks[1]);
-            let inner = transcript_block.inner(body[0]);
-            f.render_widget(transcript_block, body[0]);
-            let layout = components::transcript::transcript(f, inner, s);
-            components::sidebar::sidebar(f, body[1], s);
-            layout
-        } else {
-            let inner = transcript_block.inner(chunks[1]);
-            f.render_widget(transcript_block, chunks[1]);
-            components::transcript::transcript(f, inner, s)
-        };
-    components::composer::composer(f, chunks[2], s);
-    components::status_bar::footer(f, chunks[3], s);
+    let transcript_layout = components::transcript::transcript(f, chunks[0], s);
+    components::composer::composer(f, chunks[1], s);
+    components::status_bar::footer(f, chunks[2], s);
     if s.git_modal.is_some() {
         components::modals::git(f, area, s);
     } else if s.diff_entry.is_some() {
@@ -117,12 +70,14 @@ pub fn draw(f: &mut Frame, s: &mut TuiState) -> components::transcript::Transcri
         components::modals::tasks(f, area, s);
     } else if s.status_open {
         components::modals::status(f, area, s);
+    } else if s.trace_open {
+        components::modals::trace(f, area, s);
     } else if s.settings.open {
         components::modals::settings(f, area, s);
     } else if s.search_open {
-        components::modals::search(f, chunks[2], s);
+        components::modals::search(f, chunks[1], s);
     } else if s.palette_visible() {
-        components::modals::palette(f, chunks[2], s);
+        components::modals::palette(f, chunks[1], s);
     }
     transcript_layout
 }
@@ -131,7 +86,7 @@ fn draw_too_small(f: &mut Frame, area: ratatui::layout::Rect) {
     use ratatui::{
         layout::{Alignment, Rect},
         style::{Modifier, Style},
-        text::{Line, Text},
+        text::{Line, Span, Text},
         widgets::{Block, Borders, Clear, Paragraph, Wrap},
     };
     if area.width == 0 || area.height == 0 {
@@ -184,7 +139,7 @@ fn draw_too_small(f: &mut Frame, area: ratatui::layout::Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::components::header::{context_usage, fit_path};
+    use crate::tui::components::status_bar::{context_usage, fit_path};
     use hilo_core::session::{Session, SessionMeta};
     use ratatui::style::{Color, Style};
     use std::path::PathBuf;
@@ -247,13 +202,15 @@ mod tests {
                 .map(|x| buffer.cell((x, y)).unwrap().symbol())
                 .collect()
         };
-        assert!(row(height - 3).contains("hello"));
-        let separator = row(height - 2);
+        assert!(row(height - 4).contains("hello"));
+        let separator = row(height - 3);
         assert!(
             separator.chars().all(|ch| ch == '─'),
             "expected a full-width separator above the footer: {separator:?}"
         );
-        assert!(row(height - 1).contains("enter send"));
+        assert!(row(height - 2).contains("/repo"), "{}", row(height - 2));
+        assert!(row(height - 2).contains("local / qwen"));
+        assert!(!row(height - 1).contains("Ctrl + P"));
     }
 
     #[test]
@@ -295,7 +252,14 @@ mod tests {
 
         // Exactly at the threshold works, one row short falls back.
         let at_threshold = rendered(&mut state, MIN_TERMINAL_WIDTH, MIN_TERMINAL_HEIGHT);
-        assert!(at_threshold.contains("Transcript"), "{at_threshold}");
+        assert!(
+            at_threshold.contains("Ask about this project"),
+            "{at_threshold}"
+        );
+        assert!(
+            !at_threshold.contains("Transcript"),
+            "transcript border and title are gone: {at_threshold}"
+        );
         assert!(
             !at_threshold.contains("Terminal too small"),
             "{at_threshold}"
@@ -313,13 +277,10 @@ mod tests {
             .join("\n");
         state.cursor = state.input.chars().count();
         let text = rendered(&mut state, 40, 10);
-        assert!(text.contains("Transcript"), "{text}");
+        assert!(text.contains("█"), "{text}");
         assert!(text.contains("line 30"), "{text}");
         assert!(text.contains("Input · line 30/30"), "{text}");
-        assert!(text.contains("enter send"), "{text}");
-        // The sidebar is hidden below 100 columns even on a normal terminal.
-        let normal = rendered(&mut state, 80, 24);
-        assert!(!normal.contains("Servers"), "{normal}");
+        assert!(!text.contains("Ctrl + P"), "{text}");
     }
 
     #[test]
@@ -382,6 +343,31 @@ mod tests {
         assert!(text.contains("shell"));
         assert!(text.contains("revoked always-allow for bash"));
     }
+    #[test]
+    fn trace_modal_renders_live_records() {
+        use hilo_core::trace;
+
+        let mut state = state();
+        state.trace_open = true;
+        state.push_trace_record(
+            trace::parse_line(
+                r#"{"ts":"2026-12-25T12:34:56.789Z","level":"info","event":"tool.start","tool":"bash","call":"call-1"}"#,
+            )
+            .unwrap(),
+        );
+        state.push_trace_record(
+            trace::parse_line(
+                r#"{"ts":"2026-12-25T12:34:57.000Z","level":"error","event":"tool.end","tool":"bash","is_error":true}"#,
+            )
+            .unwrap(),
+        );
+        let text = rendered(&mut state, 100, 24);
+        assert!(text.contains("Live trace"), "{text}");
+        assert!(text.contains("tool.start"), "{text}");
+        assert!(text.contains("tool.end"), "{text}");
+        assert!(text.contains("call-1"), "{text}");
+    }
+
     #[test]
     fn tasks_modal_renders_task_rows_and_detail() {
         use hilo_core::subagent::{SubagentTaskStatus, SubagentTaskSummary};

@@ -36,6 +36,7 @@ impl SubagentTaskArgs {
             model: clean(self.model),
             read_only: self.read_only,
             max_iterations: self.max_iterations.clamp(1, 24),
+            progress: None,
         })
     }
 }

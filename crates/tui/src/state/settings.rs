@@ -26,7 +26,6 @@ pub(super) enum BindingId {
     ToggleReasoning,
     Refresh,
     Interrupt,
-    ToggleSidebar,
 }
 
 impl BindingId {
@@ -38,7 +37,6 @@ impl BindingId {
             BindingId::ToggleReasoning => &bindings.toggle_reasoning,
             BindingId::Refresh => &bindings.refresh,
             BindingId::Interrupt => &bindings.interrupt,
-            BindingId::ToggleSidebar => &bindings.toggle_sidebar,
         }
     }
 
@@ -50,7 +48,6 @@ impl BindingId {
             BindingId::ToggleReasoning => bindings.toggle_reasoning = chord,
             BindingId::Refresh => bindings.refresh = chord,
             BindingId::Interrupt => bindings.interrupt = chord,
-            BindingId::ToggleSidebar => bindings.toggle_sidebar = chord,
         }
     }
 
@@ -62,7 +59,6 @@ impl BindingId {
             BindingId::ToggleReasoning => "key: toggle reasoning view",
             BindingId::Refresh => "key: refresh screen",
             BindingId::Interrupt => "key: interrupt / quit",
-            BindingId::ToggleSidebar => "key: toggle sidebar",
         }
     }
 }
@@ -71,6 +67,7 @@ impl BindingId {
 pub(super) enum Field {
     BaseUrl,
     Thinking,
+    ThinkingEffort,
     ToolMode,
     Theme,
     ThemeBase,
@@ -98,6 +95,7 @@ impl Field {
     pub(super) const ALL: [Field; 49] = [
         Field::BaseUrl,
         Field::Thinking,
+        Field::ThinkingEffort,
         Field::ToolMode,
         Field::Theme,
         Field::ThemeBase,
@@ -131,7 +129,6 @@ impl Field {
         Field::Keybinding(BindingId::ToggleReasoning),
         Field::Keybinding(BindingId::Refresh),
         Field::Keybinding(BindingId::Interrupt),
-        Field::Keybinding(BindingId::ToggleSidebar),
         Field::AllowRepoReads,
         Field::AllowRepoWrites,
         Field::AutoApproveShell,
@@ -149,7 +146,7 @@ impl Field {
 
     fn section(self) -> &'static str {
         match self {
-            Field::BaseUrl | Field::Thinking => "Active endpoint",
+            Field::BaseUrl | Field::Thinking | Field::ThinkingEffort => "Active endpoint",
             Field::ToolMode => "Tools",
             Field::Theme | Field::ShowReasoning | Field::ShowContextUsage | Field::AutoScroll => {
                 "Display"
@@ -183,7 +180,9 @@ impl Field {
             | Field::AllowRepoWrites
             | Field::AutoApproveShell
             | Field::AutoApproveDestructive => SettingKind::Bool,
-            Field::Theme | Field::ThemeBase | Field::ToolMode => SettingKind::Choice,
+            Field::Theme | Field::ThemeBase | Field::ToolMode | Field::ThinkingEffort => {
+                SettingKind::Choice
+            }
             _ => SettingKind::Number,
         }
     }
@@ -192,6 +191,7 @@ impl Field {
         match self {
             Field::BaseUrl => "server URL / IP (endpoint)",
             Field::Thinking => "thinking mode (endpoint)",
+            Field::ThinkingEffort => "thinking effort (endpoint)",
             Field::ToolMode => "tool mode",
             Field::Theme => "theme",
             Field::ThemeBase => "base preset",
@@ -223,6 +223,10 @@ impl Field {
         match self {
             Field::BaseUrl => values.base_url.clone(),
             Field::Thinking => toggle(values.thinking),
+            Field::ThinkingEffort => values
+                .thinking_effort
+                .clone()
+                .unwrap_or_else(|| "default".to_string()),
             Field::ToolMode => values.tool_mode.as_str().to_string(),
             Field::Theme => values.theme.label().to_string(),
             Field::ThemeBase => values.custom_theme.base.label().to_string(),
@@ -285,6 +289,26 @@ impl Field {
                         Theme::Light => Theme::HighContrast,
                         _ => Theme::Dark,
                     }
+                };
+            }
+            Field::ThinkingEffort => {
+                let levels = ["default", "low", "high", "max"];
+                let current = values
+                    .thinking_effort
+                    .clone()
+                    .unwrap_or_else(|| "default".to_string());
+                let index = levels
+                    .iter()
+                    .position(|level| *level == current)
+                    .unwrap_or(0);
+                let next = if backward {
+                    index.checked_sub(1).unwrap_or(levels.len() - 1)
+                } else {
+                    (index + 1) % levels.len()
+                };
+                values.thinking_effort = match levels[next] {
+                    "default" => None,
+                    level => Some(level.to_string()),
                 };
             }
             Field::ToolMode => {

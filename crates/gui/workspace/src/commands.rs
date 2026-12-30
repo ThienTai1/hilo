@@ -9,7 +9,6 @@ pub enum GuiCommand {
     Help,
     New,
     Clear,
-    Reasoning,
     Sidebar,
     Quit,
     Sessions(Option<String>),
@@ -17,6 +16,8 @@ pub enum GuiCommand {
     Rename(Option<String>),
     Export(Option<String>),
     Fork(Option<String>),
+    ForkAt { entry: usize, title: Option<String> },
+    Import(String),
     Compact(Option<String>),
     Models(Option<String>),
     Status,
@@ -26,8 +27,24 @@ pub enum GuiCommand {
     Undo,
     Reload,
     Init,
+    Pin(String),
+    Unpin(String),
+    ChangeDirectory(Option<String>),
+    Copy(Option<String>),
+    Update,
+    Tasks,
+    Resources(ResourceTab),
+    Settings,
     Find(Option<String>),
     Unknown(String),
+}
+
+/// Which catalog the Resources panel shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ResourceTab {
+    #[default]
+    Mcp,
+    Skills,
 }
 
 /// One entry shown in help and command autocomplete.
@@ -47,20 +64,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         description: "start a new session",
     },
     CommandSpec {
-        usage: "/sessions [query]",
-        description: "browse or search saved sessions",
-    },
-    CommandSpec {
-        usage: "/resume <id>",
-        description: "restore a session by id or prefix",
+        usage: "/resume [id|query]",
+        description: "restore by id/prefix, search by text, or open the picker",
     },
     CommandSpec {
         usage: "/rename [title]",
-        description: "rename the active session",
+        description: "rename the active session (no title opens an editor)",
     },
     CommandSpec {
-        usage: "/fork [title]",
-        description: "fork the active session at its tip",
+        usage: "/fork [--at <n>] [title]",
+        description: "fork at the tip or at a chosen message",
+    },
+    CommandSpec {
+        usage: "/import <path>",
+        description: "import an exported session archive",
     },
     CommandSpec {
         usage: "/export [path]",
@@ -79,10 +96,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         description: "clear the visible transcript",
     },
     CommandSpec {
-        usage: "/reasoning",
-        description: "toggle model reasoning visibility",
-    },
-    CommandSpec {
         usage: "/sidebar",
         description: "toggle the session sidebar",
     },
@@ -91,12 +104,36 @@ pub const COMMANDS: &[CommandSpec] = &[
         description: "search the visible transcript",
     },
     CommandSpec {
+        usage: "/copy [latest|code]",
+        description: "copy the latest reply or latest code block",
+    },
+    CommandSpec {
         usage: "/git",
         description: "inspect working-tree status and diff",
     },
     CommandSpec {
         usage: "/permissions",
         description: "manage session and persistent grants",
+    },
+    CommandSpec {
+        usage: "/settings",
+        description: "edit endpoint, runtime, display, and permission settings",
+    },
+    CommandSpec {
+        usage: "/tasks",
+        description: "inspect and cancel background subagent tasks",
+    },
+    CommandSpec {
+        usage: "/mcp",
+        description: "inspect MCP tools and enable or disable them",
+    },
+    CommandSpec {
+        usage: "/skills",
+        description: "browse discovered project skills",
+    },
+    CommandSpec {
+        usage: "/skills <name> [request]",
+        description: "invoke a project skill as part of a prompt",
     },
     CommandSpec {
         usage: "/desktop",
@@ -119,13 +156,29 @@ pub const COMMANDS: &[CommandSpec] = &[
         description: "create a starter AGENTS.md",
     },
     CommandSpec {
+        usage: "/pin <path>",
+        description: "include a repository file in project context",
+    },
+    CommandSpec {
+        usage: "/unpin <path>",
+        description: "remove a pinned repository file from context",
+    },
+    CommandSpec {
+        usage: "/cd [path]",
+        description: "switch the active project directory",
+    },
+    CommandSpec {
+        usage: "/update",
+        description: "update Hilo from source",
+    },
+    CommandSpec {
         usage: "/quit",
         description: "close Hilo",
     },
 ];
 
 /// Parse one composer submission as a slash command. Returns `None` for
-/// ordinary prompts.
+/// ordinary prompts, including `/skills <name>` which the agent expands.
 pub fn parse(input: &str) -> Option<GuiCommand> {
     let input = input.trim();
     let rest = input.strip_prefix('/')?;
@@ -140,26 +193,71 @@ pub fn parse(input: &str) -> Option<GuiCommand> {
         "help" | "h" | "?" if argument.is_none() => GuiCommand::Help,
         "new" if argument.is_none() => GuiCommand::New,
         "clear" if argument.is_none() => GuiCommand::Clear,
-        "reasoning" | "think" if argument.is_none() => GuiCommand::Reasoning,
         "sidebar" if argument.is_none() => GuiCommand::Sidebar,
         "quit" | "q" if argument.is_none() => GuiCommand::Quit,
-        "sessions" | "session" => GuiCommand::Sessions(argument),
         "resume" => match argument {
             Some(id) => GuiCommand::Resume(id),
             None => GuiCommand::Sessions(None),
         },
         "rename" => GuiCommand::Rename(argument),
         "export" => GuiCommand::Export(argument),
-        "fork" => GuiCommand::Fork(argument),
+        "import" => match argument {
+            Some(path) => GuiCommand::Import(path),
+            None => GuiCommand::Unknown(input.to_string()),
+        },
+        "fork" => match argument {
+            None => GuiCommand::Fork(None),
+            Some(raw) if raw == "--at" => GuiCommand::Unknown(input.to_string()),
+            Some(raw) => {
+                if let Some(rest) = raw.strip_prefix("--at ") {
+                    let rest = rest.trim();
+                    let (number, title) = match rest.split_once(char::is_whitespace) {
+                        Some((number, title)) => (
+                            number,
+                            Some(title.trim().to_string()).filter(|title| !title.is_empty()),
+                        ),
+                        None => (rest, None),
+                    };
+                    match number.parse::<usize>() {
+                        Ok(number) if number > 0 => GuiCommand::ForkAt {
+                            entry: number - 1,
+                            title,
+                        },
+                        _ => GuiCommand::Unknown(input.to_string()),
+                    }
+                } else {
+                    GuiCommand::Fork(Some(raw))
+                }
+            }
+        },
         "compact" => GuiCommand::Compact(argument),
         "model" | "m" | "models" => GuiCommand::Models(argument),
         "status" | "metrics" if argument.is_none() => GuiCommand::Status,
         "git" if argument.is_none() => GuiCommand::Git,
         "permissions" | "perms" if argument.is_none() => GuiCommand::Permissions,
         "desktop" if argument.is_none() => GuiCommand::Desktop,
+        "settings" | "config" if argument.is_none() => GuiCommand::Settings,
         "undo" if argument.is_none() => GuiCommand::Undo,
         "reload" if argument.is_none() => GuiCommand::Reload,
         "init" if argument.is_none() => GuiCommand::Init,
+        "pin" => match argument {
+            Some(path) => GuiCommand::Pin(path),
+            None => GuiCommand::Unknown(input.to_string()),
+        },
+        "unpin" => match argument {
+            Some(path) => GuiCommand::Unpin(path),
+            None => GuiCommand::Unknown(input.to_string()),
+        },
+        "cd" => GuiCommand::ChangeDirectory(argument),
+        "copy" => GuiCommand::Copy(argument),
+        "update" if argument.is_none() => GuiCommand::Update,
+        "tasks" if argument.is_none() => GuiCommand::Tasks,
+        "mcp" if argument.is_none() => GuiCommand::Resources(ResourceTab::Mcp),
+        "mcp" => return Some(GuiCommand::Unknown(input.to_string())),
+        "skills" => match argument {
+            None => GuiCommand::Resources(ResourceTab::Skills),
+            Some(_) => return None,
+        },
         "find" | "search" => GuiCommand::Find(argument),
         _ => GuiCommand::Unknown(input.to_string()),
     })
@@ -197,20 +295,28 @@ mod tests {
             parse("/model cloud"),
             Some(GuiCommand::Models(Some("cloud".into())))
         );
-        assert_eq!(
-            parse("/sessions auth bug"),
-            Some(GuiCommand::Sessions(Some("auth bug".into())))
-        );
         assert_eq!(parse("/resume abc"), Some(GuiCommand::Resume("abc".into())));
         assert_eq!(parse("/resume"), Some(GuiCommand::Sessions(None)));
         assert_eq!(
             parse("/rename my task"),
             Some(GuiCommand::Rename(Some("my task".into())))
         );
+        assert_eq!(parse("/rename"), Some(GuiCommand::Rename(None)));
         assert_eq!(
             parse("/fork experiment"),
             Some(GuiCommand::Fork(Some("experiment".into())))
         );
+        assert_eq!(
+            parse("/fork --at 3 new branch"),
+            Some(GuiCommand::ForkAt {
+                entry: 2,
+                title: Some("new branch".into())
+            })
+        );
+        assert!(matches!(
+            parse("/fork --at zero"),
+            Some(GuiCommand::Unknown(_))
+        ));
         assert_eq!(
             parse("/compact keep notes"),
             Some(GuiCommand::Compact(Some("keep notes".into())))
@@ -218,6 +324,33 @@ mod tests {
         assert_eq!(
             parse("/find auth"),
             Some(GuiCommand::Find(Some("auth".into())))
+        );
+        assert_eq!(
+            parse("/cd ../other"),
+            Some(GuiCommand::ChangeDirectory(Some("../other".into())))
+        );
+        assert_eq!(parse("/cd"), Some(GuiCommand::ChangeDirectory(None)));
+        assert_eq!(
+            parse("/import backup.json"),
+            Some(GuiCommand::Import("backup.json".into()))
+        );
+        assert_eq!(parse("/tasks"), Some(GuiCommand::Tasks));
+        assert_eq!(parse("/mcp"), Some(GuiCommand::Resources(ResourceTab::Mcp)));
+        assert_eq!(
+            parse("/skills"),
+            Some(GuiCommand::Resources(ResourceTab::Skills))
+        );
+        assert_eq!(parse("/skills review this diff"), None);
+        assert_eq!(parse("/settings"), Some(GuiCommand::Settings));
+        assert_eq!(parse("/copy"), Some(GuiCommand::Copy(None)));
+        assert_eq!(
+            parse("/copy code"),
+            Some(GuiCommand::Copy(Some("code".into())))
+        );
+        assert_eq!(parse("/update"), Some(GuiCommand::Update));
+        assert_eq!(
+            parse("/mcp on server__tool"),
+            Some(GuiCommand::Unknown("/mcp on server__tool".into()))
         );
     }
 
@@ -234,14 +367,10 @@ mod tests {
             .iter()
             .map(|spec| spec.usage.split_whitespace().next().unwrap())
             .collect();
-        assert!(names.contains(&"/sessions"));
         assert!(names.contains(&"/sidebar"));
         assert!(names.contains(&"/status"));
-        assert!(
-            completions("/se")
-                .iter()
-                .any(|s| s.usage == "/sessions [query]")
-        );
+        assert!(names.contains(&"/settings"));
+        assert!(names.contains(&"/skills"));
         assert!(completions("hello").is_empty());
         assert!(completions("/model cloud").is_empty());
     }

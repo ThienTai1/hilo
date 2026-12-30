@@ -292,3 +292,62 @@ fn invalid_default_endpoint_is_rejected() {
     };
     assert!(config.validate().is_err());
 }
+
+#[test]
+fn deepseek_endpoint_defaults_and_auth_slot() {
+    use crate::config::ProviderKind;
+    assert_eq!(ProviderKind::DeepSeek.as_str(), "deepseek");
+    assert_eq!(
+        ProviderKind::DeepSeek.default_base_url(),
+        "https://api.deepseek.com/v1"
+    );
+    assert_eq!(ProviderKind::DeepSeek.auth_provider_id(), Some("deepseek"));
+}
+
+#[test]
+fn deepseek_is_an_api_key_auth_provider() {
+    use crate::auth::{AuthMethodKind, canonical_provider, provider_methods, provider_spec};
+    assert_eq!(canonical_provider("deepseek"), Some("deepseek"));
+    let spec = provider_spec("deepseek").expect("deepseek spec");
+    assert_eq!(spec.api_key_envs, &["DEEPSEEK_API_KEY"]);
+    let methods = provider_methods("deepseek");
+    assert_eq!(methods.len(), 1);
+    assert_eq!(methods[0].kind, AuthMethodKind::ApiKey);
+}
+
+#[test]
+fn deepseek_thinking_effort_normalizes_and_validates() {
+    use crate::config::{Config, EndpointConfig, ProviderKind};
+    let base = |effort: Option<&str>| EndpointConfig {
+        name: "deepseek".into(),
+        provider: ProviderKind::DeepSeek,
+        base_url: "https://api.deepseek.com/v1".into(),
+        model: "deepseek-chat".into(),
+        api_key_env: None,
+        timeout_secs: 120,
+        max_tokens: 8192,
+        thinking: true,
+        thinking_effort: effort.map(str::to_string),
+        context_window: None,
+        input_cost_per_million: None,
+        output_cost_per_million: None,
+    };
+    assert_eq!(base(None).thinking_effort().unwrap(), None);
+    assert_eq!(base(Some("")).thinking_effort().unwrap(), None);
+    assert_eq!(base(Some("low")).thinking_effort().unwrap(), Some("low"));
+    assert_eq!(
+        base(Some("medium")).thinking_effort().unwrap(),
+        Some("high")
+    );
+    assert_eq!(base(Some("ultra")).thinking_effort().unwrap(), Some("max"));
+    assert!(base(Some("turbo")).thinking_effort().is_err());
+    let config = Config {
+        default_endpoint: Some("deepseek".into()),
+        endpoints: vec![base(Some("turbo"))],
+        ..Default::default()
+    };
+    assert!(
+        config.validate().is_err(),
+        "invalid effort must be rejected"
+    );
+}

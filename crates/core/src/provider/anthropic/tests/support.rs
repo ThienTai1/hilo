@@ -20,6 +20,7 @@ pub(super) fn endpoint(base_url: String, api_key_env: Option<&str>) -> EndpointC
         max_tokens: 256,
 
         thinking: false,
+        thinking_effort: None,
 
         context_window: None,
 

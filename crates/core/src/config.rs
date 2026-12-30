@@ -155,6 +155,7 @@ impl Config {
                         timeout_secs: ollama_timeout.unwrap_or_else(default_timeout_secs),
                         max_tokens: default_max_tokens(),
                         thinking: ollama_thinking.unwrap_or(false),
+                        thinking_effort: None,
                         context_window: None,
                         input_cost_per_million: None,
                         output_cost_per_million: None,
@@ -248,6 +249,7 @@ impl Config {
                 timeout_secs: default_timeout_secs(),
                 max_tokens: default_max_tokens(),
                 thinking: false,
+                thinking_effort: None,
                 context_window: None,
                 input_cost_per_million: None,
                 output_cost_per_million: None,
@@ -294,6 +296,7 @@ impl Config {
                 )));
             }
             validate_base_url(&endpoint.name, &endpoint.base_url)?;
+            endpoint.thinking_effort()?;
             if endpoint.model.trim().is_empty() {
                 return Err(HiloError::Config(format!(
                     "endpoint '{}' has an empty model",
@@ -368,6 +371,7 @@ impl Config {
             timeout_secs: default_timeout_secs(),
             max_tokens: default_max_tokens(),
             thinking: false,
+            thinking_effort: None,
             context_window: None,
             input_cost_per_million: None,
             output_cost_per_million: None,

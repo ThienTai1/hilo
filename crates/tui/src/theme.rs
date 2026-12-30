@@ -91,7 +91,7 @@ impl Palette {
                 link: Color::Blue,
                 code: Color::LightGreen,
                 on_accent: Color::Black,
-                user_background: Color::Rgb(20, 45, 85),
+                user_background: Color::Rgb(31, 35, 53),
                 reasoning_background: Color::Rgb(60, 60, 64),
                 selection_background: Color::Rgb(72, 75, 96),
                 code_background: Color::Black,
@@ -275,7 +275,7 @@ mod tests {
         assert_ne!(dark.user_background, light.user_background);
         assert_ne!(dark.strong, light.strong);
         assert_eq!(dark.accent, Color::Cyan);
-        assert_eq!(dark.user_background, Color::Rgb(20, 45, 85));
+        assert_eq!(dark.user_background, Color::Rgb(31, 35, 53));
     }
 
     #[test]

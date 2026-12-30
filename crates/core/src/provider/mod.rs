@@ -64,6 +64,19 @@ pub fn build_provider_with_auth(
                 )?))
             }
         }
+        // DeepSeek exposes an OpenAI-compatible API and its own credential slot.
+        ProviderKind::DeepSeek => Ok(Arc::new(openai::OpenAiProvider::with_options_and_auth(
+            endpoint,
+            openai::CompatOptions {
+                kind: "deepseek",
+                stream_usage: true,
+                thinking_control: false,
+                deepseek_thinking: true,
+                require_api_key: true,
+                ..openai::CompatOptions::default()
+            },
+            auth,
+        )?)),
     }
 }
 

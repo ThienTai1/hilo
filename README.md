@@ -359,15 +359,20 @@ client supplied through `HILO_GOOGLE_CLIENT_ID` and
 ### CLI
 
 ```bash
-hilo                                  # interactive line-based session
-hilo --tui                            # full-screen interface
-hilo --gui                            # native GPUI desktop interface
+hilo                                  # native GPUI desktop interface (default)
+hilo --tui                            # full-screen Ratatui interface
+hilo --gui                            # explicit alias for the default GUI
 hilo -C ~/code/my-app -e openai       # choose project and endpoint
 hilo --continue                       # continue this project's latest session
 hilo --session <ID>                   # resume a specific session
 hilo --print "Summarize this repo"    # one-shot, non-interactive
 hilo --code-mode                      # advertise the execute tool instead
 ```
+
+Bare `hilo` launches the GUI when a display is available. On SSH/headless
+sessions, Linux without `DISPLAY`/`WAYLAND_DISPLAY`, or when `HILO_NO_GUI=1` is
+set, it falls back to the terminal interface (the Ratatui TUI for an
+interactive terminal, or the line-based client otherwise).
 
 | Flag | Description |
 |------|-------------|
@@ -377,8 +382,8 @@ hilo --code-mode                      # advertise the execute tool instead
 | `--session <ID>` | Resume a session by id or unique id prefix |
 | `--continue` | Continue the latest session for this project |
 | `-p, --print <PROMPT>` | Run one prompt non-interactively, then exit |
-| `-t, --tui` | Launch the full-screen Ratatui interface |
-| `--gui` | Launch the native GPUI desktop interface |
+| `-t, --tui` | Launch the full-screen Ratatui interface instead of the GUI |
+| `--gui` | Launch the native GPUI desktop interface (default when a display is available) |
 | `--code-mode` | Advertise one `execute` tool that runs scripts |
 | `--list-sessions` | List sessions for this project, then exit |
 | `--trace` | Write an opt-in JSONL diagnostic trace for this run |
@@ -391,43 +396,91 @@ reported to the model.
 
 ### GPUI desktop client
 
-`hilo --gui` opens the native GPUI window with a session sidebar, header and
-status bar, Markdown-rendered transcript, expandable tool cards, composer,
-approval prompt, and question modal. It uses the same agent loop, sessions,
-permission policy, and tools as the terminal clients.
+`hilo` (or `hilo --gui`) opens the native GPUI window with a tab strip,
+per-tab session sidebar, header and status bar, Markdown-rendered transcript,
+expandable tool cards, composer, approval prompt, and question modal. Each tab
+owns one session, so switching tabs preserves its transcript scroll, composer
+draft, open panel or modal, and steering/follow-up queue. It uses the same
+agent loop, sessions, permission policy, and tools as the terminal clients.
+
+Tabs open from `Cmd/Ctrl+T`, the `+` button, or the sidebar **New tab** button.
+Clicking a saved session in the sidebar opens it in the active tab;
+`Cmd/Ctrl+click` opens it in a new tab. Closing a tab that is running a turn
+asks whether to cancel and close or keep it open.
 
 | Key | Action |
 |-----|--------|
 | `Enter` | Send; while a turn is running, steer it |
 | `Shift+Enter` / `Alt+Enter` | Insert a newline when idle; queue a follow-up while running |
 | `Esc` | Cancel the running turn, close a panel, skip a question, or reject an approval |
-| `Up` / `Down` | Recall submitted prompt history (the current draft is restored) |
-| `PageUp` / `PageDown` | Scroll the transcript |
+| `Up` / `Down` | Recall submitted prompt history (composer) or move panel selection |
+| `Tab` / `Enter` | Accept a `/` or `@file` completion / activate the selected panel row |
+| `PageUp` / `PageDown` | Scroll the transcript or jump panel lists |
 | `Cmd/Ctrl+B` | Show or hide the session sidebar |
-| `Cmd/Ctrl+T` | Toggle reasoning rows |
+| `Cmd/Ctrl+F` | Find in the visible transcript |
+| `Cmd/Ctrl+T` | Open a new tab |
+| `Cmd/Ctrl+W` | Close the active tab (confirms while a turn is running) |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle to the next / previous tab |
+| `Cmd/Ctrl+1` … `9` | Switch to the tab at that position |
+| `Cmd/Ctrl+R` | Toggle reasoning rows |
 | `Cmd/Ctrl+K` or `Cmd/Ctrl+P` | Toggle help and keyboard shortcuts |
-| `Cmd/Ctrl+1` … `7` | Open Sessions, Models, Git, Permissions, Desktop, Status, or Help |
+| `Cmd/Ctrl+Shift+1` … `9` | Open Sessions, Models, Git, Permissions, Desktop, Status, Help, Tasks, or Settings |
 | `y` / `Enter` / `a` / `p` / `n` | Approval: allow once, always allow for this session, save a persistent rule, or reject |
 
-Slash commands cover the common desktop flows: `/help`, `/new`, `/sessions
-[query]`, `/resume <id>`, `/rename [title]`, `/export [path]`, `/fork [title]`,
-`/model [endpoint]`, `/compact [notes]`, `/clear`, `/reasoning`, `/sidebar`,
-`/find [text]`, `/git`, `/permissions`, `/desktop`, `/status`, `/undo`,
-`/reload`, `/init`, and `/quit`. Typing `/` shows inline command completions.
-The Sessions panel can switch, delete, or create sessions; Models switches
-configured endpoints and selects a model reported by the active provider;
-Permissions edits policy toggles and revokes session or persistent rules; Git
-shows working-tree status and diff; Status summarizes context, usage, metrics,
-resources, and discovered skills.
+Slash commands cover the common desktop flows: `/help`, `/new` (opens a new tab),
+`/resume [id|query]`, `/rename [title]`, `/export [path]`, `/fork [title]`,
+`/fork --at <n>`, `/import <path>`, `/model [endpoint]`, `/compact [notes]`,
+`/clear`, `/find [text]`, `/copy [latest|code]`,
+`/git`, `/permissions`, `/settings`, `/tasks`, `/mcp`, `/skills`, `/desktop`,
+`/status`, `/undo`, `/reload`, `/init`, `/pin <path>`, `/unpin <path>`,
+`/cd [path]`, `/update`, and `/quit`. Typing `/` shows inline command
+completions, and typing `@` offers repository file mentions.
+
+Files are opened only in an external editor — there is no in-app file
+viewer. Tool cards, changed-file rows in **Git**, approval details with a file
+path, `@file` mentions, and file suggestions expose **Open ↗** actions that
+resolve `$HILO_EDITOR`, then `$VISUAL`, then `$EDITOR`, and otherwise use the
+platform opener (`open` on macOS, `xdg-open` on Linux, `cmd /C start` on
+Windows). Common editors receive file:line arguments (`vim`/`nvim` `+line`,
+`code -g path:line`); failures are reported in the status bar.
+
+The GPUI panels mirror the terminal client's interactive pickers:
+
+- **Sessions** — filter (`/`), select (`Up`/`Down`), open (`Enter`), rename
+  (`r`), fork (`Fork`), export (`Export`), and delete with confirmation
+  (`d`, then `y`/`n`). New sessions and refresh are one click away.
+- **Models** — switch endpoints, filter the model list, and select a model.
+- **Permissions** — select policy rows and toggle them (`Enter`/`Space`),
+  revoke grants/rules (`x`), clear grants (`c`), or clear persistent rules
+  (`C`).
+- **Fork** — pick any persisted session entry to branch from.
+- **Tasks** — inspect background subagent tasks, cancel a running task, or
+  clear finished tasks.
+- **MCP & Skills** — browse MCP tools and toggle them, or insert a discovered
+  project skill into the composer.
+- **Settings** — edit endpoint, tool, display, permission, and runtime limit
+  settings in-place, then save (`s`) or discard (`Esc`).
+- **Git**, **Status**, **Desktop**, **Find**, and **Help** show working-tree
+  status/diff, session metrics, read-only desktop observations, transcript
+  search, and the command/shortcut reference.
 
 `/desktop` opens the read-only desktop observation panel backed by
 `hilo-desktop`. It reports Accessibility and Screen Recording permission state,
-lists on-screen windows, and loads one window's visible text and interactive
-accessibility elements on demand. It does not click, type, or scroll. On
-platforms without a native desktop backend the panel reports a recoverable
-error. The agent can use the `desktop_use` tool when `[desktop] enabled = true`
-is configured, with each observation or screenshot gated by the normal approval
-prompt.
+offers **Request permissions** and per-permission **Open Settings** actions for
+missing access, lists on-screen windows, and loads one window's visible text and
+interactive accessibility elements on demand. It does not click, type, or
+scroll. On platforms without a native desktop backend the panel reports a
+recoverable error. The agent can use the `desktop_use` tool when
+`[desktop] enabled = true` is configured, with each observation or screenshot
+gated by the normal approval prompt.
+
+The same permission flow is available from the command line:
+
+```bash
+hilo desktop permissions                 # non-prompting status check
+hilo desktop permissions --request       # trigger macOS prompts for missing access
+hilo desktop permissions --open-settings # open Privacy & Security panes for missing access
+```
 
 ### TUI keys
 
@@ -452,7 +505,6 @@ prompt.
 | `Ctrl+Y` / `Ctrl+Shift+C` | Copy the latest reply, selected text, or focused tool card |
 | `Ctrl+G` | Copy the newest fenced code block from the transcript |
 | `Ctrl+T` | Toggle the reasoning view |
-| `Ctrl+B` | Show or hide the sidebar |
 | `Ctrl+L` | Refresh the screen |
 | `y` / `Enter` | Allow an approval |
 | `a` | Always allow this tool and risk for the session |
@@ -469,8 +521,10 @@ box-drawing tables with inline styling. Built-in `dark`, `light`, and
 `high_contrast` themes are selectable in `/settings`; `custom` inherits a base
 preset and lets you override any foreground or surface token with ANSI names,
 `indexed:N`, or `#RRGGBB` from `[settings.custom_theme]` or the settings modal. `edit` and `write` approval requests
-include a line-numbered unified diff preview with colored additions/removals,
-and their tool cards expand automatically when the call finishes. The shortcuts
+include a line-numbered unified diff preview with colored additions/removals.
+Their tool cards stay collapsed to a single `edit <path>` or `write <path>` row
+and show the unified diff when expanded; `bash` cards show the command on the
+`bash <command>` row and print the command result when expanded. The shortcuts
 in the table default to the listed keys and can be rebound under
 `[settings.keybindings]` or `/settings` → Keybindings (duplicate chords are
 rejected on save). `Esc` dismisses a question with no answers (returned to the
@@ -517,9 +571,7 @@ and `/reload`.
 | `/undo` | Restore repository files changed by the previous turn (and remove files it created) |
 | `/settings` | Edit runtime, permissions, display, theme colors, and the active endpoint's server URL / IP |
 | `/new` | Start a new session |
-| `/sessions` | Open the saved-session picker (filter, rename, delete, restore) |
-| `/sessions <query>` | Full-text search saved-session entries, with matching snippets |
-| `/resume [id]` | Restore by id/prefix, or open the picker |
+| `/resume [id\|query]` | Restore by id/prefix, search by text, or open the picker |
 | `/rename [title]` | Edit the title in a dialog, or set it directly |
 | `/export [path]` | Export the session as a JSON archive |
 | `/import <path>` | Import an archive as a new session |
@@ -531,10 +583,10 @@ and `/reload`.
 | `/git` | Show Git status and diff in a modal (footer shows dirty state) |
 | `/permissions` | Edit policy toggles, session grants, and persistent permission rules |
 | `/status` | Show live status, context usage, and cumulative session metrics (`/metrics` alias) |
+| `/trace` | Open the live trace overlay for this session (streams provider, tool, and turn events in real time) |
 | `/find [text]` | Search the transcript; `n`/`N` cycle matches, `Esc` clears |
 | `/copy [entry \| code [n]]` | Copy latest reply, a transcript entry, or the newest/nth fenced code block |
 | `/clear` | Clear the visible transcript (history on disk is kept) |
-| `/reasoning` | Toggle the reasoning view |
 | `/quit` | Exit Hilo |
 
 `/update` downloads the latest GitHub release binary for the current platform,
@@ -577,6 +629,16 @@ target. Use `Enter`/`x` to cancel a running task, `c` to clear finished tasks,
 and `Esc` to close. The model-facing `subagent` tool can also run a `tasks`
 array concurrently and return labeled results from each child.
 
+`/trace` opens a live trace overlay showing events for the current session as
+they happen: turn boundaries, context sizes, provider requests, first-token and
+stream progress, model responses, tool start/end (including nested Code Mode
+calls), retries, and compaction. The overlay subscribes to an in-memory trace
+bus and can be opened without enabling a trace file; closing it releases the
+subscription. Use `Up`/`Down` or `PageUp`/`PageDown` to scroll, `f`/`End` to
+resume live following, `c` to clear the view, and `Esc` to close. If `[trace]`
+is enabled, opening the overlay also backfills recent records for the current
+session from the trace file.
+
 `/status` (alias `/metrics`) opens a scrollable status and metrics overlay.
 It shows the active endpoint/model, session state, context usage and remaining
 window, auto-compaction threshold, current-turn elapsed time/tokens/estimated
@@ -584,8 +646,9 @@ cost/tool calls, and cumulative session totals (turns, tool calls, input/output
 tokens, estimated cost, wall time, and average turn time). Hosted endpoints with
 known or configured pricing show approximate USD estimates (`input_cost_per_million`
 and `output_cost_per_million` override built-in model rates; local Ollama
-endpoints stay unpriced). The sidebar also summarizes session metrics, and
-while a turn is running the footer shows live elapsed time and token usage
+endpoints stay unpriced). The footer summarizes cumulative session metrics on
+the right of the status row, and while a turn is running the footer shows live
+elapsed time and token usage
 (`↑` input / `↓` output). Cumulative metrics are persisted in session metadata
 and restored on resume; they are never added to the model context.
 
@@ -604,8 +667,7 @@ history entry are undoable too; submitting, steering, or queueing starts a fresh
 Word editing treats letters/digits/underscore as words and punctuation as its
 own runs, so `Ctrl+Backspace` after `foo.bar` removes `bar`.
 
-The layout responds to smaller terminals. The sidebar hides below 100 columns;
-below 90 columns the header drops context usage and the session label, below 60
+The layout responds to smaller terminals. Below 90 columns the header drops context usage and the session label, below 60
 columns it keeps only the Hilo badge and project path, and below 80 columns the
 footer switches to shorter key hints while keeping the status message visible.
 The composer's maximum height shrinks on short terminals so the transcript
@@ -663,12 +725,12 @@ hilo session fork <ID> [title]           # copy history into a new session
 hilo session fork <ID> --at <N> [title]  # fork through message N
 ```
 
-`/sessions` opens the saved-session picker, ordered newest first. Press `/` to
+`/resume` opens the saved-session picker, ordered newest first. Press `/` to
 filter by title, id, endpoint, or model (Enter/Esc returns to navigation,
 Ctrl+U clears), `r` to rename the selected session in place, `d` to delete it
 after confirmation, and Enter to restore it. Rows show the session title, id,
 endpoint/model, last-updated age, and completed-turn/token totals.
-`/sessions <query>` searches the full text of this project's saved session logs
+`/resume <query>` searches the full text of this project's saved session logs
 (case-insensitive across user, assistant, reasoning, note, and tool-result
 entries); matching sessions appear in the same picker with match snippets and a
 hit count in the title.
@@ -738,6 +800,10 @@ read-only macOS `desktop_use` tool, separate from browser `computer_use`:
 - `permissions` checks Accessibility and Screen Recording access without
   prompting, and `list_windows` lists on-screen windows with IDs, PIDs, app
   names, titles, and bounds (`ReadOnly`).
+- `request_permissions` triggers the macOS permission prompts for only the
+  missing permissions and explains how to enable any permission that was
+  previously denied; Screen Recording changes may require restarting the
+  terminal/app running Hilo (`External`, asks).
 - `observe` reads a window's visible text and interactive accessibility
   elements with one-based indices, roles, labels, values, bounds, focus state,
   and supported actions; secure fields are redacted (`External`, asks).
@@ -968,17 +1034,26 @@ RUST_LOG=hilo=debug hilo --print "hello"
 API keys, authorization headers, and full source files are not logged by
 default.
 
-For a persistent, opt-in run trace (turn/provider/tool timings, finish reasons,
-token usage including reasoning-token counts, compaction attempts, and empty
-responses), enable `--trace` or `[trace] enabled = true`. Entries are appended
-as JSON Lines with redacted, character-capped previews (`preview_chars`,
-default 160, `0` for metadata only). Inspect them with:
+For a persistent, opt-in run trace (turn/provider/tool timings, first-token
+latency, streaming progress, finish reasons, token usage including
+reasoning-token counts, compaction attempts, and empty responses), enable
+`--trace` or `[trace] enabled = true`. Entries are appended as JSON Lines with
+redacted, character-capped previews (`preview_chars`, default 160, `0` for
+metadata only). Events recorded inside a turn carry session/turn correlation
+fields, and tool events carry the tool call id and call-tree parent/depth.
+Inspect them with:
 
 ```bash
 hilo --trace --print "hello"
 hilo trace --last 50
-hilo trace --follow
+hilo trace --follow                 # incremental real-time tail (100ms poll)
+hilo trace --follow --session <id>  # filter by session id/prefix
+hilo trace --follow --event tool    # exact event or event-name prefix
+hilo trace --follow --level warn    # info, warn, or error
 ```
+
+The TUI also has a live `/trace` overlay that subscribes to trace events in
+memory without writing a trace file.
 
 ---
 

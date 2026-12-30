@@ -85,6 +85,7 @@ fn endpoint(base_url: String, api_key_env: Option<&str>) -> EndpointConfig {
         timeout_secs: 5,
         max_tokens: 256,
         thinking: false,
+        thinking_effort: None,
         context_window: None,
         input_cost_per_million: None,
         output_cost_per_million: None,

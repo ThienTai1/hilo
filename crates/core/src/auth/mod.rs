@@ -104,6 +104,14 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         api_key_envs: &["OPENROUTER_API_KEY"],
         aliases: &[],
     },
+    ProviderSpec {
+        id: "deepseek",
+        name: "DeepSeek",
+        api_key_label: Some("DeepSeek API key"),
+        subscription_name: None,
+        api_key_envs: &["DEEPSEEK_API_KEY"],
+        aliases: &[],
+    },
 ];
 
 pub fn canonical_provider(input: &str) -> Option<&'static str> {

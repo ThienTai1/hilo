@@ -32,8 +32,9 @@ impl TuiState {
             self.focus_transcript();
             return Action::None;
         }
+        let busy = self.running || self.subagent.is_some();
         if let Some(action) =
-            crate::tui::keymap::global_action(k, self.running, &self.settings.values.keybindings)
+            crate::tui::keymap::global_action(k, busy, &self.settings.values.keybindings)
         {
             return action;
         }
@@ -102,9 +103,10 @@ impl TuiState {
         if self.settings.open {
             return self.settings_key(k);
         }
-        if k.code == KeyCode::Esc && self.running {
+        if k.code == KeyCode::Esc && busy {
             if self.cancel_armed {
-                let cancel_tool = self.cancel_tool_armed && self.tool_running();
+                let cancel_tool =
+                    self.cancel_tool_armed && self.tool_running() && self.subagent.is_none();
                 self.cancel_armed = false;
                 self.cancel_tool_armed = false;
                 return if cancel_tool {
@@ -114,7 +116,7 @@ impl TuiState {
                 };
             }
             self.cancel_armed = true;
-            self.cancel_tool_armed = self.tool_running();
+            self.cancel_tool_armed = self.tool_running() && self.subagent.is_none();
             self.palette_dismissed = true;
             return Action::None;
         }
@@ -157,9 +159,6 @@ impl TuiState {
                         self.cursor = self.input.chars().count();
                     }
                     self.palette_dismissed = true;
-                    if self.running {
-                        return self.steer_prompt();
-                    }
                     return self.submit_or_command();
                 }
                 _ => {}
@@ -189,8 +188,7 @@ impl TuiState {
                 self.cursor += 1;
                 Action::None
             }
-            KeyCode::Enter if !self.running => self.submit_or_command(),
-            KeyCode::Enter if self.running => self.steer_prompt(),
+            KeyCode::Enter => self.submit_or_command(),
             KeyCode::Char('s') if k.modifiers.contains(KeyModifiers::CONTROL) => {
                 Action::SaveSettings(self.settings.values.clone())
             }

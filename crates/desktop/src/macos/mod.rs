@@ -9,7 +9,9 @@ mod windows;
 use async_trait::async_trait;
 
 use crate::error::{DesktopError, Result};
-use crate::types::{DesktopBackend, Observation, ObserveOptions, Permissions, WindowInfo};
+use crate::types::{
+    DesktopBackend, Observation, ObserveOptions, PermissionRequest, Permissions, WindowInfo,
+};
 
 /// Accessibility-first read-only macOS desktop backend.
 #[derive(Debug, Clone, Copy, Default)]
@@ -29,6 +31,12 @@ fn join_error(error: tokio::task::JoinError) -> DesktopError {
 impl DesktopBackend for MacDesktop {
     async fn permissions(&self) -> Result<Permissions> {
         Ok(permissions::check())
+    }
+
+    async fn request_permissions(&self) -> Result<PermissionRequest> {
+        tokio::task::spawn_blocking(permissions::request)
+            .await
+            .map_err(join_error)
     }
 
     async fn list_windows(&self) -> Result<Vec<WindowInfo>> {

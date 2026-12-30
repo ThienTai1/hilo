@@ -24,6 +24,29 @@ pub(super) fn bash_command_from_args(name: &str, args: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Build the typed result payload for a finished tool card. `edit`/`write`
+/// carry a diff; every other tool carries its textual output.
+pub(super) fn tool_payload_for(
+    name: &str,
+    ui_detail: Option<String>,
+    output: &str,
+) -> Option<ToolPayload> {
+    if let Some(detail) = ui_detail {
+        let path = detail
+            .lines()
+            .find_map(|line| line.strip_prefix("+++ b/"))
+            .map(|path| path.trim().to_string())
+            .filter(|path| !path.is_empty());
+        return Some(ToolPayload::Diff { path, body: detail });
+    }
+    if matches!(name, "edit" | "write") {
+        return None;
+    }
+    Some(ToolPayload::Text {
+        detail: output.to_string(),
+    })
+}
+
 pub(super) fn preview(t: &str) -> String {
     t.lines()
         .take(2)

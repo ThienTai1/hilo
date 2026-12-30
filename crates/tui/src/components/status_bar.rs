@@ -1,26 +1,116 @@
-use super::super::state::{TuiState, format_duration, token_summary};
+use super::super::state::{TuiState, format_duration, format_tokens, token_summary};
 use crate::theme;
-use hilo_core::auth::AuthPrompt;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::Paragraph,
 };
 const SPINNER: [&str; 4] = ["·", "⠋", "⠙", "⠸"];
+pub(crate) const FOOTER_HEIGHT: u16 = 2;
+
+/// Two-line Pi-style footer: project path, branch, and model on the first
+/// row; status and compact session metrics on the second.
 pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
     if a.width == 0 || a.height == 0 {
         return;
     }
-    let full_hint = a.width >= 80;
-    let hint = if full_hint {
-        footer_hint(s)
+    render_info(f, Rect { height: 1, ..a }, s);
+    if a.height >= 2 {
+        render_status(
+            f,
+            Rect {
+                y: a.y + 1,
+                height: 1,
+                ..a
+            },
+            s,
+        );
+    }
+}
+
+fn render_info(f: &mut Frame, a: Rect, s: &TuiState) {
+    let path = compact_home(&s.project);
+    let branch = s
+        .project_branch
+        .as_deref()
+        .map(|branch| format!(" ({branch})"))
+        .unwrap_or_default();
+    let session = session_label(s);
+    let model = format!("{} / {}", s.endpoint, s.model);
+    let show_usage = s.settings.values.show_context_usage && a.width >= 80;
+    let (usage, usage_style) = context_usage(s);
+    let usage_len = if show_usage {
+        usage.chars().count() + 2
     } else {
-        footer_hint_compact(s)
+        0
     };
+    let raw_right = model.chars().count() + usage_len;
+    let right_width = raw_right
+        .min(a.width.saturating_sub(8) as usize)
+        .min(a.width as usize);
+    let columns =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width as u16)]).split(a);
+    let left_width = columns[0].width as usize;
+    let branch = if branch.chars().count() + 4 <= left_width {
+        branch
+    } else {
+        String::new()
+    };
+    // Session name (title or id prefix) follows the branch, prefixed by `•`.
+    let session = if !session.is_empty()
+        && branch.chars().count() + session.chars().count() + 6 <= left_width
+    {
+        format!(" • {session}")
+    } else {
+        String::new()
+    };
+    let path_budget = left_width
+        .saturating_sub(branch.chars().count() + session.chars().count())
+        .max(1);
+    let fitted = fit_path(&path, path_budget);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!(" {fitted}"), Style::default().fg(theme::body())),
+            Span::styled(branch, Style::default().fg(theme::muted())),
+            Span::styled(session, Style::default().fg(theme::muted())),
+        ])),
+        columns[0],
+    );
+    if right_width == 0 {
+        return;
+    }
+    let spans = if model.chars().count() + usage_len <= right_width {
+        let mut spans = vec![Span::styled(model, Style::default().fg(theme::accent()))];
+        if show_usage {
+            spans.push(Span::styled("  ", Style::default().fg(theme::muted())));
+            spans.push(Span::styled(usage, usage_style));
+        }
+        spans
+    } else {
+        vec![Span::styled(
+            truncate_chars(&model, right_width),
+            Style::default().fg(theme::accent()),
+        )]
+    };
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).alignment(Alignment::Right),
+        columns[1],
+    );
+}
+
+fn render_status(f: &mut Frame, a: Rect, s: &TuiState) {
+    let metrics = footer_metrics(s);
+    let metrics_width = (metrics.chars().count() as u16 + 2).min(a.width);
+    let columns =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(metrics_width)]).split(a);
     let (marker, marker_style) = footer_marker(s);
-    let mut status = if let Some(question) = &s.question {
+    let mut status = if s.cancel_armed && s.cancel_tool_armed {
+        "press Esc again to cancel tool".to_string()
+    } else if s.cancel_armed && s.running {
+        "press Esc again to stop turn".to_string()
+    } else if let Some(question) = &s.question {
         format!(
             "question {}/{}",
             question.index + 1,
@@ -55,118 +145,68 @@ pub(crate) fn footer(f: &mut Frame, a: Rect, s: &TuiState) {
         status.push_str(" · ");
         status.push_str(&label);
     }
-    // On narrow terminals leave room for the status text and use a shorter
-    // hint instead of letting the full key reference swallow the footer.
-    let max_hint = if full_hint {
-        a.width
-    } else {
-        a.width.saturating_sub(12).max(8)
-    };
-    let hint_width = (hint.chars().count() as u16).min(a.width).min(max_hint);
-    // The git badge is useful context but the first thing to drop when the
-    // terminal is narrower than a full desktop layout.
-    let git = (a.width >= 100).then(|| git_indicator(s)).flatten();
-    let git_width = git
-        .as_ref()
-        .map(|label| {
-            (label.chars().count() as u16 + 1).min(a.width.saturating_sub(hint_width) / 2 + 4)
-        })
-        .unwrap_or(0);
-    let columns = Layout::horizontal([
-        Constraint::Min(0),
-        Constraint::Length(git_width),
-        Constraint::Length(hint_width),
-    ])
-    .split(a);
+    let room = (columns[0].width as usize).saturating_sub(3).max(1);
+    let display = truncate_chars(&status, room);
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(format!(" {marker} "), marker_style),
-            Span::styled(status.clone(), footer_status_style(&status)),
+            Span::styled(display, footer_status_style(&status)),
         ])),
         columns[0],
     );
-    if let Some(label) = git {
+    if !metrics.is_empty() {
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                format!("{label} "),
-                Style::default().fg(theme::warning()),
+                metrics,
+                Style::default().fg(theme::muted()),
             )))
             .alignment(Alignment::Right),
             columns[1],
         );
     }
-    let hint_style = if s.cancel_armed && s.running {
-        Style::default()
-            .fg(theme::warning())
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(theme::muted())
-    };
-    f.render_widget(
-        Paragraph::new(Line::from(Span::styled(format!("{hint} "), hint_style)))
-            .alignment(Alignment::Right),
-        columns[2],
+}
+
+/// Compact session metrics shown at the right of the footer status row, moved
+/// here from the removed sidebar. Empty until a turn has completed.
+fn footer_metrics(s: &TuiState) -> String {
+    let metrics = &s.session_metrics;
+    if metrics.turns == 0 {
+        return String::new();
+    }
+    format!(
+        "{} turns · {} tools · ↑{} ↓{} · {}",
+        metrics.turns,
+        metrics.tool_calls,
+        format_tokens(metrics.input_tokens),
+        format_tokens(metrics.output_tokens),
+        format_duration(std::time::Duration::from_millis(metrics.elapsed_ms)),
     )
 }
 
-/// Short single-line key hints used below 80 columns so the status message
-/// stays visible.
-fn footer_hint_compact(s: &TuiState) -> &'static str {
-    if s.cancel_armed && s.cancel_tool_armed {
-        "Esc again: cancel tool"
-    } else if s.cancel_armed && s.running {
-        "Esc again: stop turn"
-    } else if let Some(question) = &s.question {
-        if question.editing {
-            "type · enter save · esc back"
-        } else if question.current().multi_select {
-            "↑↓ · space/enter · esc"
-        } else {
-            "↑↓ · enter choose · esc"
-        }
-    } else if s.pending.is_some() {
-        "y allow · a always · n reject"
-    } else if let Some(prompt) = &s.auth_prompt {
-        if matches!(prompt.prompt, AuthPrompt::Select { .. }) {
-            "↑↓ · enter · esc"
-        } else {
-            "enter submit · esc"
-        }
-    } else if s.help_open {
-        "↑↓ scroll · enter/esc"
-    } else if s.permissions_modal.is_some() {
-        "↑↓ · enter · x · c · esc"
-    } else if s.tasks_open {
-        "↑↓ · enter cancel · c clear · esc"
-    } else if s.status_open {
-        "↑↓ scroll · enter/esc"
-    } else if s.transcript_focus {
-        "↑↓ · enter · d · r · esc"
-    } else if s.search_active() && s.input.is_empty() && !s.running {
-        "n/N match · esc clear"
-    } else if s.history_index.is_some() && !s.running {
-        "↑↓ history · enter send"
-    } else if s.settings.open {
-        "↑↓ · enter · s save · esc"
-    } else if s.session_picker_open && s.session_picker_filtering {
-        "type · enter/esc · ^U clear"
-    } else if s.session_picker_open {
-        "↑↓ · / filter · r · d · enter"
-    } else if s.model_picker_open {
-        "↑↓ · enter choose · esc"
-    } else if s.fork_picker_open {
-        "↑↓ · enter fork · esc"
-    } else if s.auth_busy {
-        "waiting for sign-in"
-    } else if s.update_busy {
-        "updating Hilo"
-    } else if s.running {
-        "enter steer · alt+enter queue · esc cancel"
-    } else if !s.prompt_history.is_empty() {
-        "enter send · ↑↓ history"
-    } else {
-        "enter send · / help · ^C quit"
+/// Session name shown in the footer: the trimmed title, or the first 8 chars
+/// of the session id when untitled (matching `SessionMeta::display_name`).
+fn session_label(s: &TuiState) -> String {
+    match s
+        .session_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        Some(title) => title.to_string(),
+        None => s.session_id.chars().take(8).collect(),
     }
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 fn queue_label(s: &TuiState) -> Option<String> {
@@ -180,77 +220,67 @@ fn queue_label(s: &TuiState) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-/// Present repository dirtiness and the count of agent-edited files in the
-/// footer. Purely visual: never sent to the model.
-pub(crate) fn git_indicator(s: &TuiState) -> Option<String> {
-    let status = s.git_status.as_ref()?;
-    if !status.dirty {
-        return None;
-    }
-    let mut label = format!("git dirty · {} file(s)", status.files.len());
-    if !s.agent_files.is_empty() {
-        label.push_str(&format!(" · agent {}", s.agent_files.len()));
-    }
-    label.push_str(" · /git");
-    Some(label)
+/// Replace the home-directory prefix with `~` so long absolute paths stay
+/// readable in the footer.
+pub(crate) fn compact_home(path: &str) -> String {
+    dirs::home_dir()
+        .and_then(|home| {
+            path.strip_prefix(home.to_string_lossy().as_ref())
+                .map(|rest| format!("~{rest}"))
+        })
+        .unwrap_or_else(|| path.to_string())
 }
 
-fn footer_hint(s: &TuiState) -> &'static str {
-    if s.cancel_armed && s.cancel_tool_armed {
-        "press Esc again to cancel tool"
-    } else if s.cancel_armed && s.running {
-        "press Esc again to stop turn"
-    } else if let Some(question) = &s.question {
-        if question.editing {
-            "type answer · enter save · esc back"
-        } else if question.current().multi_select {
-            "↑/↓ move · space toggle · → next · esc dismiss"
-        } else {
-            "↑/↓ move · enter choose · esc dismiss"
-        }
-    } else if s.pending.is_some() {
-        "y allow · a always · n reject"
-    } else if let Some(prompt) = &s.auth_prompt {
-        if matches!(prompt.prompt, AuthPrompt::Select { .. }) {
-            "↑/↓ select · enter confirm · esc cancel"
-        } else {
-            "enter submit · esc cancel"
-        }
-    } else if s.help_open {
-        "↑/↓ scroll · enter/esc close"
-    } else if s.permissions_modal.is_some() {
-        "↑/↓ move · enter toggle/revoke · x revoke · c clear · esc close"
-    } else if s.tasks_open {
-        "↑/↓ select task · enter/x cancel running · c clear finished · esc close"
-    } else if s.status_open {
-        "↑/↓ scroll · enter/esc close"
-    } else if s.transcript_focus {
-        "↑/↓ card · enter expand · d diff · r retry · esc close"
-    } else if s.search_active() && s.input.is_empty() && !s.running {
-        "n/N match · esc clear search · / commands"
-    } else if s.history_index.is_some() && !s.running {
-        "↑/↓ history · esc clear · enter send"
-    } else if s.settings.open {
-        "↑/↓ move · enter edit · ←/→ theme · s save · esc cancel"
-    } else if s.session_picker_open && s.session_picker_filtering {
-        "type filter · enter/esc done · ctrl-u clear"
-    } else if s.session_picker_open {
-        "↑/↓ select · / filter · r rename · d delete · enter open"
-    } else if s.model_picker_open {
-        "↑/↓ select · enter choose · esc close"
-    } else if s.fork_picker_open {
-        "↑/↓ select message · enter fork · esc close"
-    } else if s.auth_busy {
-        "waiting for sign-in"
-    } else if s.update_busy {
-        "updating Hilo from source"
-    } else if s.running {
-        "enter steer · alt+enter queue · esc cancel · pgup/pgdn scroll"
-    } else if !s.prompt_history.is_empty() {
-        "enter send · ↑/↓ history · / commands · ctrl-c quit"
-    } else {
-        "enter send · / commands · ctrl-b sidebar · ctrl-c quit"
+/// Keep the tail of a path, which is more useful than the root when space is
+/// tight: `…/rust_learn/hilo`.
+pub(crate) fn fit_path(path: &str, budget: usize) -> String {
+    let len = path.chars().count();
+    if len <= budget {
+        return path.to_string();
     }
+    if budget <= 1 {
+        return "…".to_string();
+    }
+    let mut tail: Vec<char> = path.chars().rev().take(budget - 1).collect();
+    tail.reverse();
+    let tail: String = tail.into_iter().collect();
+    match tail.split_once('/') {
+        // Start on a path boundary when one is available, otherwise keep the
+        // whole truncated tail.
+        Some((_, rest)) if !rest.is_empty() => format!("…/{rest}"),
+        _ => format!("…{tail}"),
+    }
+}
+
+/// Context-window usage: last request input tokens against the configured
+/// window hint, colored by how full the window is.
+pub(crate) fn context_usage(s: &TuiState) -> (String, Style) {
+    let Some(window) = s.context_window.filter(|window| *window > 0) else {
+        return match s.context_tokens {
+            Some(tokens) => (
+                format!("{} tok", format_tokens(tokens)),
+                Style::default().fg(theme::body()),
+            ),
+            None => ("ctx —".into(), Style::default().fg(theme::muted())),
+        };
+    };
+    let tokens = s.context_tokens.unwrap_or(0);
+    let percent = (tokens as f64 / window as f64) * 100.0;
+    let style = if percent >= 90.0 {
+        Style::default().fg(theme::error())
+    } else if percent >= 70.0 {
+        Style::default().fg(theme::warning())
+    } else {
+        Style::default().fg(theme::assistant())
+    };
+    (
+        format!(
+            "({percent:.1}%){}/{}",
+            format_tokens(tokens),
+            format_tokens(window as u64)
+        ),
+        style,
+    )
 }
 
 fn footer_marker(s: &TuiState) -> (&'static str, Style) {
@@ -288,8 +318,8 @@ fn footer_status_style(status: &str) -> Style {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hilo_core::project::git::{GitFileChange, GitStatus};
     use hilo_core::session::{Session, SessionMeta};
+    use ratatui::{Terminal, backend::TestBackend};
     use std::path::PathBuf;
 
     fn state() -> TuiState {
@@ -300,76 +330,116 @@ mod tests {
         )))
     }
 
-    #[test]
-    fn git_indicator_shows_dirty_state_and_agent_file_count() {
-        let mut s = state();
-        assert!(git_indicator(&s).is_none());
-
-        s.git_status = Some(GitStatus {
-            dirty: true,
-            files: vec![
-                GitFileChange {
-                    status: " M".into(),
-                    path: "src/lib.rs".into(),
-                    original_path: None,
-                },
-                GitFileChange {
-                    status: "??".into(),
-                    path: "new.txt".into(),
-                    original_path: None,
-                },
-            ],
-        });
-        let label = git_indicator(&s).unwrap();
-        assert!(label.contains("git dirty"));
-        assert!(label.contains("2 file(s)"));
-        assert!(label.contains("/git"));
-
-        s.agent_files = vec!["src/lib.rs".into()];
-        let label = git_indicator(&s).unwrap();
-        assert!(label.contains("agent 1"));
-
-        s.git_status = Some(GitStatus::default());
-        assert!(git_indicator(&s).is_none());
+    fn render_footer(s: &TuiState, width: u16) -> String {
+        let backend = TestBackend::new(width, FOOTER_HEIGHT);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| footer(frame, frame.area(), s))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..FOOTER_HEIGHT)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer.cell((x, y)).unwrap().symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]
-    fn footer_prompts_for_a_second_escape_while_a_tool_is_running() {
+    fn footer_shows_path_branch_model_and_metrics_slot() {
+        let mut s = state();
+        s.project = "/workspace/hilo".into();
+        s.project_branch = Some("dev".into());
+        s.status = "ready".into();
+        let text = render_footer(&s, 100);
+        assert!(text.contains("/workspace/hilo (dev)"), "{text}");
+        assert!(text.contains("local / qwen"), "{text}");
+        assert!(!text.contains("Ctrl + P"), "{text}");
+        assert!(text.contains("ready"), "{text}");
+        assert!(!text.contains("enter send"), "{text}");
+    }
+
+    #[test]
+    fn footer_shows_session_name_after_the_branch() {
+        let mut s = state();
+        s.project = "/workspace/hilo".into();
+        s.project_branch = Some("dev".into());
+        s.session_title = Some("fix auth bug".into());
+        s.status = "ready".into();
+        let text = render_footer(&s, 120);
+        assert!(
+            text.contains("/workspace/hilo (dev) \u{2022} fix auth bug"),
+            "{text}"
+        );
+
+        // Untitled sessions fall back to the 8-char id prefix.
+        let mut s = state();
+        s.project_branch = Some("dev".into());
+        s.session_id = "abcdef1234567890".into();
+        let text = render_footer(&s, 120);
+        assert!(text.contains("/repo (dev) \u{2022} abcdef12"), "{text}");
+    }
+
+    #[test]
+    fn narrow_footer_fits_and_keeps_status() {
+        let mut s = state();
+        s.project = "/workspace/hilo".into();
+        s.status = "ready".into();
+        let text = render_footer(&s, 40);
+        assert!(text.contains("ready"), "{text}");
+        assert!(!text.contains("Ctrl + P"), "{text}");
+        for line in text.lines() {
+            assert!(line.chars().count() <= 40, "line overflowed: {line:?}");
+        }
+    }
+
+    #[test]
+    fn running_footer_shows_elapsed_and_live_token_usage() {
+        use hilo_core::provider::TokenUsage;
+
+        let mut s = state();
+        s.running = true;
+        s.turn_started = Some(std::time::Instant::now());
+        s.turn_usage = TokenUsage {
+            input_tokens: Some(1_200),
+            output_tokens: Some(80),
+        };
+        s.status = "working…".into();
+        let text = render_footer(&s, 100);
+        assert!(text.contains("working…"), "{text}");
+        assert!(text.contains("↑1.2k ↓80"), "{text}");
+    }
+
+    #[test]
+    fn footer_shows_session_metrics_once_a_turn_completed() {
+        let mut s = state();
+        s.status = "ready".into();
+        s.session_metrics.turns = 2;
+        s.session_metrics.tool_calls = 3;
+        s.session_metrics.input_tokens = 1_500;
+        s.session_metrics.output_tokens = 110;
+        s.session_metrics.elapsed_ms = 3_500;
+        let text = render_footer(&s, 100);
+        assert!(text.contains("2 turns"), "{text}");
+        assert!(text.contains("3 tools"), "{text}");
+        assert!(text.contains("\u{2191}1.5k"), "{text}");
+        assert!(text.contains("\u{2193}110"), "{text}");
+    }
+
+    #[test]
+    fn cancel_armed_confirmation_replaces_status_text() {
         let mut s = state();
         s.running = true;
         s.start_tool("call_1", "bash", r#"{"command":"sleep 10"}"#);
         s.cancel_armed = true;
         s.cancel_tool_armed = true;
-        assert_eq!(footer_hint(&s), "press Esc again to cancel tool");
+        let text = render_footer(&s, 100);
+        assert!(text.contains("press Esc again to cancel tool"), "{text}");
         s.finish_tool("call_1", "bash", false, "done", None);
-        assert_ne!(footer_hint(&s), "press Esc again to cancel tool");
-    }
-
-    #[test]
-    fn footer_prompts_to_stop_a_streaming_turn() {
-        let mut s = state();
-        s.running = true;
-        s.cancel_armed = true;
-        assert_eq!(footer_hint(&s), "press Esc again to stop turn");
-        s.running = false;
-        assert_ne!(footer_hint(&s), "press Esc again to stop turn");
-    }
-
-    #[test]
-    fn footer_shows_search_navigation_when_matches_are_active() {
-        let mut s = state();
-        s.entries.push(crate::tui::state::TranscriptEntry::new(
-            crate::tui::state::Speaker::User,
-            "find me",
-        ));
-        s.input = "/find me".into();
-        s.handle_key(crossterm::event::KeyEvent::new(
-            crossterm::event::KeyCode::Enter,
-            crossterm::event::KeyModifiers::NONE,
-        ));
-        assert_eq!(footer_hint(&s), "n/N match · esc clear search · / commands");
-        s.running = true;
-        assert_ne!(footer_hint(&s), "n/N match · esc clear search · / commands");
+        let text = render_footer(&s, 100);
+        assert!(!text.contains("cancel tool"), "{text}");
     }
 
     #[test]
@@ -382,93 +452,29 @@ mod tests {
         s.pending_steering.push("redirect".into());
         assert_eq!(queue_label(&s).as_deref(), Some("1 steering · 2 queued"));
     }
-    #[test]
-    fn running_footer_shows_elapsed_and_live_token_usage() {
-        use hilo_core::provider::TokenUsage;
-        use hilo_core::session::{Session, SessionMeta};
-        use ratatui::{Terminal, backend::TestBackend};
-        use std::path::PathBuf;
 
-        let mut s = TuiState::from_session(&Session::new(SessionMeta::new(
-            PathBuf::from("/repo"),
-            "local",
-            "qwen",
-        )));
-        s.running = true;
-        s.turn_started = Some(std::time::Instant::now());
-        s.turn_usage = TokenUsage {
-            input_tokens: Some(1_200),
-            output_tokens: Some(80),
-        };
-        s.status = "working…".into();
-        let backend = TestBackend::new(100, 1);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal
-            .draw(|frame| footer(frame, frame.area(), &s))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let row: String = (0..100)
-            .map(|x| buffer.cell((x, 0)).unwrap().symbol())
-            .collect();
-        assert!(row.contains("working…"));
-        assert!(row.contains("↑1.2k ↓80"));
-        assert!(row.contains("enter steer"));
+    #[test]
+    fn fit_path_keeps_the_tail_on_a_segment_boundary() {
+        assert_eq!(fit_path("/repo", 20), "/repo");
+        assert_eq!(fit_path("/repo", 1), "…");
+        let fitted = fit_path("/Users/me/Projects/rust_learn/hilo", 20);
+        assert!(fitted.starts_with("…/"));
+        assert!(fitted.ends_with("/hilo"));
+        assert!(fitted.chars().count() <= 20);
     }
 
     #[test]
-    fn narrow_footer_uses_compact_hints_and_preserves_status() {
-        use ratatui::{Terminal, backend::TestBackend};
-
+    fn context_usage_scales_tokens_and_percentage() {
         let mut s = state();
-        s.status = "ready".into();
-        let backend = TestBackend::new(40, 1);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal
-            .draw(|frame| footer(frame, frame.area(), &s))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let row: String = (0..40)
-            .map(|x| buffer.cell((x, 0)).unwrap().symbol())
-            .collect();
-        assert!(row.contains("ready"), "{row}");
-        assert!(row.contains("enter send"), "{row}");
-        assert!(!row.contains("ctrl-c quit"), "{row}");
-    }
+        s.context_window = Some(128_000);
+        s.context_tokens = Some(8_200);
+        let (label, style) = context_usage(&s);
+        assert_eq!(label, "(6.4%)8.2k/128k");
+        assert_eq!(style, Style::default().fg(theme::assistant()));
 
-    #[test]
-    fn narrow_footer_hides_git_badge_but_wide_footer_shows_it() {
-        use hilo_core::project::git::{GitFileChange, GitStatus};
-        use ratatui::{Terminal, backend::TestBackend};
-
-        let mut s = state();
-        s.status = "ready".into();
-        s.git_status = Some(GitStatus {
-            dirty: true,
-            files: vec![GitFileChange {
-                status: " M".into(),
-                path: "src/lib.rs".into(),
-                original_path: None,
-            }],
-        });
-        let render = |width: u16, state: &TuiState| -> String {
-            let backend = TestBackend::new(width, 1);
-            let mut terminal = Terminal::new(backend).unwrap();
-            terminal
-                .draw(|frame| footer(frame, frame.area(), state))
-                .unwrap();
-            let buffer = terminal.backend().buffer();
-            (0..width)
-                .map(|x| buffer.cell((x, 0)).unwrap().symbol())
-                .collect()
-        };
-        assert!(!render(80, &s).contains("git dirty"));
-        assert!(render(120, &s).contains("git dirty"));
-    }
-
-    #[test]
-    fn status_modal_has_its_own_footer_hint() {
-        let mut s = state();
-        s.status_open = true;
-        assert_eq!(footer_hint(&s), "↑/↓ scroll · enter/esc close");
+        s.context_tokens = Some(120_000);
+        let (label, style) = context_usage(&s);
+        assert_eq!(label, "(93.8%)120k/128k");
+        assert_eq!(style, Style::default().fg(theme::error()));
     }
 }

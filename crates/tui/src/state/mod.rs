@@ -62,11 +62,11 @@ pub use modals::{GitModal, PermissionsModal};
 pub use settings::{SettingKind, SettingRow, SettingsState};
 pub use types::{
     ComposerSnapshot, ForkEntry, PastedChunk, PendingApproval, PendingAuthPrompt, PendingQuestion,
-    RenameState, Speaker, TranscriptEntry,
+    RenameState, Speaker, ToolPayload, ToolStatus, TranscriptEntry,
 };
 
 use formatting::format_estimated_cost;
-use helpers::{bash_command_from_args, compaction_label, fork_preview, preview};
+use helpers::{bash_command_from_args, compaction_label, fork_preview, preview, tool_payload_for};
 use types::ComposerEditKind;
 
 #[cfg(test)]
@@ -104,7 +104,7 @@ pub struct TuiState {
     pub sessions: Vec<SessionMeta>,
     /// Full-text search excerpts for the saved-session picker, keyed by id.
     pub session_search_snippets: HashMap<String, String>,
-    /// Active saved-session full-text query when opened from `/sessions <q>`.
+    /// Active saved-session full-text query when opened from `/resume <text>`.
     pub session_search_query: Option<String>,
     pub session_picker_open: bool,
     pub session_picker_selected: usize,
@@ -130,6 +130,13 @@ pub struct TuiState {
     /// Open `/status` metrics overlay and its scroll offset.
     pub status_open: bool,
     pub status_scroll: usize,
+    /// Open live `/trace` overlay and its recent records.
+    pub trace_open: bool,
+    pub trace_lines: Vec<hilo_core::trace::TraceRecord>,
+    /// Keep the trace overlay pinned to the newest record while receiving.
+    pub trace_follow: bool,
+    /// Records scrolled up from the bottom of the live trace.
+    pub trace_scroll: usize,
     /// Open `/tasks` modal for background subagent runs.
     pub tasks_open: bool,
     pub tasks: Vec<SubagentTaskSummary>,
@@ -139,9 +146,12 @@ pub struct TuiState {
     pub palette_selected: usize,
     pub palette_dismissed: bool,
     pub show_reasoning: bool,
-    pub sidebar_open: bool,
     pub model_picker_open: bool,
     pub model_picker_selected: usize,
+    /// Endpoint selected in the picker's left column; the model list belongs to
+    /// this endpoint. `None` means the picker is showing the active endpoint.
+    pub model_picker_endpoint: Option<String>,
+    pub model_picker_endpoint_selected: usize,
     pub project_branch: Option<String>,
     pub context_files: Vec<String>,
     /// Project-relative paths offered by `@file` mention completion.
@@ -176,8 +186,8 @@ pub struct TuiState {
     /// Whether the armed cancel targets the running tool (`true`) or the whole
     /// response/turn (`false`). Captured on the first Esc.
     pub cancel_tool_armed: bool,
-    /// Steering messages submitted while a turn is running, delivered after
-    /// the current response and its tool calls finish.
+    /// Steering messages submitted while a turn is running, delivered as soon
+    /// as the agent preempts the active stream or tool.
     pub pending_steering: Vec<String>,
     /// Follow-up prompts typed while a turn is running, sent in order when it ends.
     pub prompt_queue: Vec<String>,
@@ -212,6 +222,21 @@ pub struct TuiState {
     /// Cumulative completed-turn metrics restored from and persisted to the
     /// session metadata.
     pub session_metrics: SessionMetrics,
+    /// Live progress for a foreground `/subagent` run, cleared when it ends.
+    pub subagent: Option<SubagentProgressState>,
+}
+
+/// Live progress shown while a foreground `/subagent` run is active.
+#[derive(Debug, Clone)]
+pub struct SubagentProgressState {
+    pub prompt: String,
+    /// Role badge shown in the card header (for example `explore`).
+    pub role: &'static str,
+    /// Endpoint or `endpoint/model` target, when one was given.
+    pub target: Option<String>,
+    pub tools: usize,
+    pub errors: usize,
+    pub started: Instant,
 }
 #[cfg(test)]
 mod call_tree_tests;
@@ -239,5 +264,7 @@ mod settings_key_routing_tests;
 mod status_modal_tests;
 #[cfg(test)]
 mod theme_settings_tests;
+#[cfg(test)]
+mod trace_modal_tests;
 #[cfg(test)]
 mod update_command_tests;

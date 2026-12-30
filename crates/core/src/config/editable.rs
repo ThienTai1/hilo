@@ -21,6 +21,8 @@ pub struct EditableSettings {
     /// Base URL of the active endpoint; editable to point Ollama at another device.
     pub base_url: String,
     pub thinking: bool,
+    /// Thinking effort (`low`/`high`/`max`) for providers that support one.
+    pub thinking_effort: Option<String>,
     pub tool_mode: ToolMode,
     pub theme: Theme,
     pub custom_theme: Box<CustomTheme>,
@@ -49,6 +51,7 @@ impl Default for EditableSettings {
         Self {
             base_url: "http://localhost:11434".to_string(),
             thinking: false,
+            thinking_effort: None,
             tool_mode: ToolMode::Direct,
             theme: Theme::Dark,
             custom_theme: Box::default(),
@@ -82,6 +85,7 @@ impl EditableSettings {
                 .map(|endpoint| endpoint.base_url.clone())
                 .unwrap_or_else(|| "http://localhost:11434".to_string()),
             thinking: endpoint.map(|endpoint| endpoint.thinking).unwrap_or(false),
+            thinking_effort: endpoint.and_then(|endpoint| endpoint.thinking_effort.clone()),
             tool_mode: config.runtime.tool_mode,
             theme: config.settings.theme,
             custom_theme: Box::new(config.settings.custom_theme.clone()),
@@ -165,6 +169,12 @@ impl EditableSettings {
         endpoint_config.base_url =
             normalize_endpoint_base_url(endpoint_config.provider, &self.base_url);
         endpoint_config.thinking = self.thinking;
+        endpoint_config.thinking_effort = self
+            .thinking_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
 
         config.validate()
     }

@@ -16,5 +16,6 @@ alternatives, consequences, and status.
 | [0009](./0009-provider-auth.md) | Pi-style provider authentication and subscription adapters | Accepted |
 | [0010](./0010-interactive-questions.md) | Structured interactive questions through the UI boundary | Accepted |
 | [0011](./0011-remote-ollama-endpoints.md) | Remote Ollama endpoints on other devices over configured URLs | Accepted |
+| [0012](./0012-gpui-desktop-client.md) | GPUI desktop client grouped into feature crates under `crates/gui` | Accepted |
 
 Candidate future ADRs: compaction strategy, skills/extensions, sandbox.

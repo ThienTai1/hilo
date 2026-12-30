@@ -106,7 +106,13 @@ pub enum GuiEvent {
         window: Option<usize>,
     },
     /// Desktop permissions, window list, and optional accessibility snapshot.
-    DesktopLoaded(Box<crate::desktop::DesktopSnapshot>),
+    DesktopLoaded(Box<hilo_settings::model::DesktopSnapshot>),
+    /// MCP catalog returned by an async connection probe.
+    McpLoaded(std::result::Result<Vec<hilo_core::mcp::McpToolSummary>, String>),
+    /// Self-update progress line.
+    UpdateProgress(String),
+    /// Self-update completion (success message or error text).
+    UpdateFinished(std::result::Result<String, String>),
 }
 
 /// `AgentUi` implementation that forwards presentation to the GUI over a

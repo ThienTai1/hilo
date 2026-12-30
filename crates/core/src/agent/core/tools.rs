@@ -31,7 +31,7 @@ impl Agent {
                 call.name,
                 self.tools.names().join(", ")
             ));
-            trace_tool_outcome(&call.name, &outcome, Instant::now());
+            trace_tool_outcome(call, &scope, &outcome, Instant::now());
             ui.on_tool_result(call, &outcome, scope.clone());
             return Ok(outcome);
         }
@@ -48,7 +48,9 @@ impl Agent {
                 "tool.start",
                 json!({
                     "tool": call.name,
+                    "call": call.id,
                     "risk": risk,
+                    "parent": scope.parent_id,
                     "depth": scope.depth,
                     "arguments": trace::preview(&call.arguments.to_string()),
                 }),
@@ -106,7 +108,7 @@ impl Agent {
                             "permission denied by user for tool '{}'",
                             call.name
                         ));
-                        trace_tool_outcome(&call.name, &outcome, tool_started);
+                        trace_tool_outcome(call, &scope, &outcome, tool_started);
                         ui.on_tool_result(call, &outcome, scope.clone());
                         return Ok(outcome);
                     }
@@ -115,7 +117,7 @@ impl Agent {
             Decision::Deny => {
                 let outcome =
                     ToolOutcome::error(format!("permission policy denied tool '{}'", call.name));
-                trace_tool_outcome(&call.name, &outcome, tool_started);
+                trace_tool_outcome(call, &scope, &outcome, tool_started);
                 ui.on_tool_result(call, &outcome, scope.clone());
                 return Ok(outcome);
             }
@@ -135,7 +137,10 @@ impl Agent {
             Some(tool) => {
                 if let Some(question) = tool.question(&call.arguments) {
                     match question {
-                        Ok(request) => self.ask_user(&request, ui, cancellation).await?,
+                        Ok(request) => {
+                            self.ask_user(&request, ui, cancellation, tool_generation)
+                                .await?
+                        }
                         Err(message) => {
                             ToolOutcome::error(format!("invalid ask_user arguments: {message}"))
                         }
@@ -171,7 +176,7 @@ impl Agent {
             }
         };
 
-        trace_tool_outcome(&call.name, &outcome, tool_started);
+        trace_tool_outcome(call, &scope, &outcome, tool_started);
         ui.on_tool_result(call, &outcome, scope.clone());
         Ok(outcome)
     }
@@ -184,12 +189,17 @@ impl Agent {
         request: &QuestionRequest,
         ui: &mut U,
         cancellation: &Cancellation,
+        tool_generation: u64,
     ) -> Result<ToolOutcome> {
         let seconds = self.runtime.approval_timeout_secs;
         let response = tokio::select! {
             _ = cancellation.cancelled() => {
                 ui.on_question_closed(&request.id);
                 return Err(HiloError::Cancelled);
+            }
+            _ = cancellation.tool_cancelled(tool_generation) => {
+                ui.on_question_closed(&request.id);
+                return Ok(ToolOutcome::error(TOOL_CANCELLED_RESULT));
             }
             result = tokio::time::timeout(
                 Duration::from_secs(seconds),

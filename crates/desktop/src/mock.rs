@@ -3,7 +3,9 @@
 use async_trait::async_trait;
 
 use crate::error::{DesktopError, Result};
-use crate::types::{DesktopBackend, Observation, ObserveOptions, Permissions, WindowInfo};
+use crate::types::{
+    DesktopBackend, Observation, ObserveOptions, PermissionRequest, Permissions, WindowInfo,
+};
 
 /// Configurable mock backend. Missing windows/observations/screenshots return
 /// the same recoverable errors as the real backend.
@@ -49,6 +51,14 @@ impl MockDesktop {
 impl DesktopBackend for MockDesktop {
     async fn permissions(&self) -> Result<Permissions> {
         Ok(self.permissions)
+    }
+
+    async fn request_permissions(&self) -> Result<PermissionRequest> {
+        Ok(PermissionRequest {
+            permissions: self.permissions,
+            accessibility_prompted: !self.permissions.accessibility,
+            screen_recording_prompted: !self.permissions.screen_recording,
+        })
     }
 
     async fn list_windows(&self) -> Result<Vec<WindowInfo>> {

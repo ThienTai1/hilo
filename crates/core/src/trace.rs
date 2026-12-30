@@ -1,21 +1,33 @@
-//! Opt-in diagnostic trace log.
+//! Opt-in diagnostic trace log and live trace bus.
 //!
-//! Events are appended as JSON Lines to a single file. Tracing is disabled by
-//! default and only records metadata (counts, token usage, finish reasons,
+//! Events are appended as JSON Lines to a single file when file tracing is
+//! enabled, and are also broadcast in memory to active subscribers (for example
+//! the TUI `/trace` overlay) without persisting anything. Tracing is disabled
+//! by default and only records metadata (counts, token usage, finish reasons,
 //! durations) plus short, capped previews of text. API keys, authorization
 //! headers, and full tool payloads are never written.
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
+    future::Future,
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
+use tokio::sync::broadcast;
 
 use crate::error::{HiloError, Result};
+
+/// Preview budget used when only live subscribers are active (no trace file).
+const DEFAULT_PREVIEW_CHARS: usize = 160;
+/// Number of live records buffered for slow subscribers before they lag.
+const LIVE_BUFFER: usize = 2048;
 
 struct Sink {
     path: PathBuf,
@@ -24,6 +36,117 @@ struct Sink {
 }
 
 static SINK: OnceLock<Option<Sink>> = OnceLock::new();
+static LIVE_TX: OnceLock<broadcast::Sender<TraceRecord>> = OnceLock::new();
+static LIVE_SUBSCRIBERS: AtomicUsize = AtomicUsize::new(0);
+
+tokio::task_local! {
+    static CONTEXT: TraceContext;
+}
+
+/// Correlation fields attached to events recorded inside a scoped async task.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TraceContext {
+    pub session: Option<String>,
+    pub turn: Option<String>,
+}
+
+impl TraceContext {
+    pub fn new(session: impl Into<String>, turn: impl Into<String>) -> Self {
+        Self {
+            session: Some(session.into()),
+            turn: Some(turn.into()),
+        }
+    }
+
+    pub fn for_session(session: impl Into<String>) -> Self {
+        Self {
+            session: Some(session.into()),
+            turn: None,
+        }
+    }
+}
+
+/// Run `future` with trace correlation fields applied to every event it emits.
+pub async fn scope<F: Future>(context: TraceContext, future: F) -> F::Output {
+    CONTEXT.scope(context, future).await
+}
+
+/// One decoded trace record, delivered to live subscribers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraceRecord {
+    /// Canonical JSON line as written to the trace file.
+    pub line: String,
+    pub ts: String,
+    pub level: String,
+    pub event: String,
+    /// Event fields excluding `ts`, `level`, and `event`.
+    pub fields: Map<String, Value>,
+}
+
+impl TraceRecord {
+    /// Render this record as a compact, single-line human-readable entry.
+    pub fn formatted(&self) -> String {
+        format_line(&self.line)
+    }
+}
+
+/// A live trace subscription. Dropping it releases the in-memory trace bus
+/// when no trace file is enabled.
+pub struct TraceSubscription {
+    rx: broadcast::Receiver<TraceRecord>,
+}
+
+impl TraceSubscription {
+    /// Wait for the next live trace record. Lagged records are skipped so the
+    /// subscriber resumes at the newest available event.
+    pub async fn recv(&mut self) -> Option<TraceRecord> {
+        loop {
+            match self.rx.recv().await {
+                Ok(record) => return Some(record),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    }
+
+    /// Return the next buffered record without waiting.
+    pub fn try_recv(&mut self) -> Option<TraceRecord> {
+        loop {
+            match self.rx.try_recv() {
+                Ok(record) => return Some(record),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(
+                    broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed,
+                ) => return None,
+            }
+        }
+    }
+}
+
+impl Drop for TraceSubscription {
+    fn drop(&mut self) {
+        LIVE_SUBSCRIBERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn live_sender() -> &'static broadcast::Sender<TraceRecord> {
+    LIVE_TX.get_or_init(|| broadcast::channel(LIVE_BUFFER).0)
+}
+
+/// Subscribe to trace events in real time. While at least one subscription is
+/// active, trace events are emitted in memory even when no trace file is
+/// configured. Events are never persisted unless `init` enabled a file sink.
+pub fn subscribe() -> TraceSubscription {
+    LIVE_SUBSCRIBERS.fetch_add(1, Ordering::AcqRel);
+    TraceSubscription {
+        rx: live_sender().subscribe(),
+    }
+}
+
+/// Number of live trace subscriptions currently active.
+pub fn subscriber_count() -> usize {
+    LIVE_SUBSCRIBERS.load(Ordering::Acquire)
+}
 
 /// Expand a leading `~/` in a user-supplied trace path.
 pub fn resolve_path(path: PathBuf) -> PathBuf {
@@ -76,12 +199,18 @@ pub fn init(path: &Path, preview_chars: usize) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Whether tracing was enabled for this process.
+/// Whether tracing is enabled for this process. True when a trace file sink is
+/// configured or at least one live subscriber is listening.
 pub fn enabled() -> bool {
+    SINK.get().is_some_and(Option::is_some) || subscriber_count() > 0
+}
+
+/// Whether events are currently being persisted to a trace file.
+pub fn file_enabled() -> bool {
     SINK.get().is_some_and(Option::is_some)
 }
 
-/// Path of the active trace file, if tracing is enabled.
+/// Path of the active trace file, if file tracing is enabled.
 pub fn path() -> Option<PathBuf> {
     SINK.get()
         .and_then(|sink| sink.as_ref())
@@ -90,9 +219,16 @@ pub fn path() -> Option<PathBuf> {
 
 /// Maximum characters included in a preview when tracing is enabled.
 pub fn preview_chars() -> usize {
-    SINK.get()
-        .and_then(|sink| sink.as_ref())
-        .map_or(0, |sink| sink.preview_chars)
+    SINK.get().and_then(|sink| sink.as_ref()).map_or_else(
+        || {
+            if subscriber_count() > 0 {
+                DEFAULT_PREVIEW_CHARS
+            } else {
+                0
+            }
+        },
+        |sink| sink.preview_chars,
+    )
 }
 
 /// Record an informational event.
@@ -111,26 +247,88 @@ pub fn error(event: &str, fields: Value) {
 }
 
 fn record(level: &str, event: &str, fields: Value) {
-    let Some(sink) = SINK.get().and_then(Option::as_ref) else {
+    if !enabled() {
         return;
-    };
+    }
     let mut record = match fields {
         Value::Object(map) => map,
         _ => Map::new(),
     };
+    inject_context(&mut record);
     for value in record.values_mut() {
         sanitize_value(value);
     }
-    record.insert(
-        "ts".to_string(),
-        json!(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
-    );
+    let ts = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    record.insert("ts".to_string(), json!(ts));
     record.insert("level".to_string(), json!(level));
     record.insert("event".to_string(), json!(event));
-    let line = Value::Object(record).to_string();
-    if let Ok(mut file) = sink.file.lock() {
+    let value = Value::Object(record);
+    let line = value.to_string();
+
+    if let Some(sink) = SINK.get().and_then(Option::as_ref)
+        && let Ok(mut file) = sink.file.lock()
+    {
         let _ = writeln!(file, "{line}");
     }
+
+    if subscriber_count() > 0 {
+        let record = TraceRecord {
+            line: line.clone(),
+            ts,
+            level: level.to_string(),
+            event: event.to_string(),
+            fields: trace_fields(&value),
+        };
+        // Sending fails when there are no subscribers, which is harmless.
+        let _ = live_sender().send(record);
+    }
+}
+
+fn inject_context(record: &mut Map<String, Value>) {
+    let _ = CONTEXT.try_with(|context| {
+        if let Some(session) = &context.session {
+            record
+                .entry("session".to_string())
+                .or_insert_with(|| json!(session));
+        }
+        if let Some(turn) = &context.turn {
+            record
+                .entry("turn".to_string())
+                .or_insert_with(|| json!(turn));
+        }
+    });
+}
+
+fn trace_fields(value: &Value) -> Map<String, Value> {
+    let mut fields = match value {
+        Value::Object(map) => map.clone(),
+        _ => Map::new(),
+    };
+    fields.remove("ts");
+    fields.remove("level");
+    fields.remove("event");
+    fields
+}
+
+/// Parse one JSONL trace line into a [`TraceRecord`].
+pub fn parse_line(line: &str) -> Option<TraceRecord> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    let Value::Object(map) = &value else {
+        return None;
+    };
+    let text = |key: &str| {
+        map.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    Some(TraceRecord {
+        line: line.to_string(),
+        ts: text("ts"),
+        level: text("level"),
+        event: text("event"),
+        fields: trace_fields(&value),
+    })
 }
 
 /// Redact common credential shapes before text is written to a trace.
@@ -239,6 +437,153 @@ pub fn tail_lines(path: &Path, last: usize) -> Result<Vec<String>> {
     Ok(lines[start..].to_vec())
 }
 
+/// Incrementally reads complete new lines appended to a JSONL trace file.
+/// Handles partial writes, truncation, and file rotation.
+#[derive(Debug)]
+pub struct TraceFollower {
+    path: PathBuf,
+    offset: u64,
+    pending: Vec<u8>,
+    #[cfg(unix)]
+    identity: Option<(u64, u64)>,
+}
+
+impl TraceFollower {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            offset: 0,
+            pending: Vec::new(),
+            #[cfg(unix)]
+            identity: None,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// Move to an explicit byte offset and discard any partial line buffer.
+    pub fn seek(&mut self, offset: u64) {
+        self.offset = offset;
+        self.pending.clear();
+    }
+
+    /// Move to the current end of the trace file so only new records are read.
+    pub fn seek_to_end(&mut self) -> Result<()> {
+        match fs::metadata(&self.path) {
+            Ok(metadata) => {
+                self.offset = metadata.len();
+                self.pending.clear();
+                #[cfg(unix)]
+                {
+                    self.identity = Some(metadata_identity(&metadata));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.offset = 0;
+                self.pending.clear();
+                #[cfg(unix)]
+                {
+                    self.identity = None;
+                }
+            }
+            Err(error) => {
+                return Err(HiloError::Config(format!(
+                    "cannot read trace file '{}': {error}",
+                    self.path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Read complete lines appended since the last poll. Incomplete trailing
+    /// data stays buffered until its newline arrives.
+    pub fn poll(&mut self) -> Result<Vec<String>> {
+        let metadata = match fs::metadata(&self.path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.offset = 0;
+                self.pending.clear();
+                #[cfg(unix)]
+                {
+                    self.identity = None;
+                }
+                return Ok(Vec::new());
+            }
+            Err(error) => {
+                return Err(HiloError::Config(format!(
+                    "cannot read trace file '{}': {error}",
+                    self.path.display()
+                )));
+            }
+        };
+        #[cfg(unix)]
+        {
+            let identity = metadata_identity(&metadata);
+            if self.offset > 0 && self.identity.is_some_and(|old| old != identity) {
+                self.offset = 0;
+                self.pending.clear();
+            }
+            self.identity = Some(identity);
+        }
+        if metadata.len() < self.offset {
+            self.offset = 0;
+            self.pending.clear();
+        }
+        if metadata.len() == self.offset {
+            return Ok(Vec::new());
+        }
+
+        let mut file = File::open(&self.path).map_err(|error| {
+            HiloError::Config(format!(
+                "cannot read trace file '{}': {error}",
+                self.path.display()
+            ))
+        })?;
+        file.seek(SeekFrom::Start(self.offset)).map_err(|error| {
+            HiloError::Config(format!(
+                "cannot seek trace file '{}': {error}",
+                self.path.display()
+            ))
+        })?;
+        let mut chunk = Vec::new();
+        file.read_to_end(&mut chunk).map_err(|error| {
+            HiloError::Config(format!(
+                "cannot read trace file '{}': {error}",
+                self.path.display()
+            ))
+        })?;
+        self.offset = self.offset.saturating_add(chunk.len() as u64);
+        self.pending.extend_from_slice(&chunk);
+
+        let mut lines = Vec::new();
+        while let Some(index) = self.pending.iter().position(|byte| *byte == b'\n') {
+            let mut line: Vec<u8> = self.pending.drain(..=index).collect();
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+                continue;
+            }
+            lines.push(String::from_utf8_lossy(&line).into_owned());
+        }
+        Ok(lines)
+    }
+}
+
+#[cfg(unix)]
+fn metadata_identity(metadata: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
+}
+
 /// Render one JSONL record as a compact, single-line human-readable entry.
 pub fn format_line(line: &str) -> String {
     let Ok(Value::Object(record)) = serde_json::from_str::<Value>(line) else {
@@ -338,5 +683,68 @@ mod tests {
         std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
         assert_eq!(tail_lines(&path, 2).unwrap(), vec!["two", "three"]);
         assert_eq!(tail_lines(&path, 0).unwrap(), vec!["one", "two", "three"]);
+    }
+
+    #[test]
+    fn follower_reads_appended_lines_and_buffers_partial_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.jsonl");
+        fs::write(&path, "one\n").unwrap();
+        let mut follower = TraceFollower::new(&path);
+        assert_eq!(follower.poll().unwrap(), vec!["one"]);
+
+        // Partial write: no newline yet, so nothing is returned.
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"two\nthr").unwrap();
+        assert_eq!(follower.poll().unwrap(), vec!["two"]);
+
+        file.write_all(b"ee\n").unwrap();
+        assert_eq!(follower.poll().unwrap(), vec!["three"]);
+        assert!(follower.poll().unwrap().is_empty());
+    }
+
+    #[test]
+    fn follower_handles_truncation_and_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.jsonl");
+        fs::write(&path, "one\ntwo\n").unwrap();
+        let mut follower = TraceFollower::new(&path);
+        assert_eq!(follower.poll().unwrap(), vec!["one", "two"]);
+
+        // Truncate/rewrite to a shorter file.
+        fs::write(&path, "new\n").unwrap();
+        assert_eq!(follower.poll().unwrap(), vec!["new"]);
+
+        // Rotate to a new inode that is longer than the previous offset.
+        fs::rename(&path, dir.path().join("trace.jsonl.1")).unwrap();
+        fs::write(&path, "rotated-one\nrotated-two\n").unwrap();
+        assert_eq!(follower.poll().unwrap(), vec!["rotated-one", "rotated-two"]);
+    }
+
+    #[test]
+    fn follower_can_start_at_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.jsonl");
+        fs::write(&path, "old\n").unwrap();
+        let mut follower = TraceFollower::new(&path);
+        follower.seek_to_end().unwrap();
+        assert!(follower.poll().unwrap().is_empty());
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"new\n").unwrap();
+        assert_eq!(follower.poll().unwrap(), vec!["new"]);
+    }
+
+    #[test]
+    fn parse_line_extracts_metadata_and_fields() {
+        let record = parse_line(
+            r#"{"ts":"2026-12-25T12:34:56.789Z","level":"warn","event":"tool.end","tool":"bash","elapsed_ms":12}"#,
+        )
+        .unwrap();
+        assert_eq!(record.level, "warn");
+        assert_eq!(record.event, "tool.end");
+        assert_eq!(record.fields["tool"], "bash");
+        assert_eq!(record.fields["elapsed_ms"], 12);
+        assert!(!record.fields.contains_key("event"));
+        assert!(record.formatted().contains("tool.end"));
     }
 }

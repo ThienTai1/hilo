@@ -171,7 +171,7 @@ fn final_response(text: &str) -> ChatResponse {
 }
 
 #[tokio::test]
-async fn steering_waits_for_every_tool_call_before_reaching_the_model() {
+async fn steering_interrupts_the_active_stream_and_reaches_the_model_immediately() {
     let (dir, store, mut session) = setup();
     let steering = Steering::new();
     let provider = Arc::new(
@@ -201,7 +201,10 @@ async fn steering_waits_for_every_tool_call_before_reaching_the_model() {
         .unwrap();
 
     assert_eq!(outcome.text, "stopped both and checked c");
-    assert_eq!(outcome.tool_calls, 2, "the full tool batch completed");
+    assert_eq!(
+        outcome.tool_calls, 0,
+        "the interrupted request's tool calls never ran"
+    );
     assert_eq!(ui.steered, vec!["actually check c instead".to_string()]);
 
     let requests = provider.requests.lock().unwrap();
@@ -213,23 +216,9 @@ async fn steering_waits_for_every_tool_call_before_reaching_the_model() {
         .map(|message| message.content.as_str())
         .collect();
     assert_eq!(user_messages, vec!["start", "actually check c instead"]);
-    let tool_messages: Vec<&str> = messages
-        .iter()
-        .filter(|message| message.role == Role::Tool)
-        .filter_map(|message| message.tool_call_id.as_deref())
-        .collect();
-    assert_eq!(tool_messages, vec!["call_1", "call_2"]);
-    let steering_position = messages
-        .iter()
-        .position(|message| message.role == Role::User && message.content.contains("actually"))
-        .unwrap();
-    let last_tool_position = messages
-        .iter()
-        .rposition(|message| message.role == Role::Tool)
-        .unwrap();
     assert!(
-        steering_position > last_tool_position,
-        "steering must follow all tool results"
+        messages.iter().all(|message| message.role != Role::Tool),
+        "no partial tool batch is persisted when the stream is interrupted"
     );
 
     let users: Vec<&str> = session
@@ -244,7 +233,7 @@ async fn steering_waits_for_every_tool_call_before_reaching_the_model() {
 }
 
 #[tokio::test]
-async fn steering_during_a_final_response_keeps_the_same_turn_running() {
+async fn steering_before_any_stream_output_keeps_the_turn_running() {
     let (dir, store, mut session) = setup();
     let steering = Steering::new();
     let provider = Arc::new(
@@ -289,10 +278,112 @@ async fn steering_during_a_final_response_keeps_the_same_turn_running() {
             _ => Role::Tool,
         })
         .collect();
+    assert_eq!(roles, vec![Role::User, Role::User, Role::Assistant]);
+}
+
+struct SteeringToolUi {
+    steering: Steering,
+    pushed: bool,
+    steered: Vec<String>,
+}
+
+#[async_trait]
+impl AgentUi for SteeringToolUi {
+    fn on_text(&mut self, _text: &str) {}
+
+    fn on_steering(&mut self, text: &str) {
+        self.steered.push(text.to_string());
+    }
+
+    fn on_tool_start(&mut self, _call: &ToolCall, _scope: ToolScope) {
+        if !self.pushed {
+            self.pushed = true;
+            self.steering.push("actually check c instead");
+        }
+    }
+
+    fn on_tool_result(&mut self, _call: &ToolCall, _outcome: &ToolOutcome, _scope: ToolScope) {}
+
+    async fn approve(&mut self, _request: &ApprovalRequest) -> ApprovalDecision {
+        ApprovalDecision::Reject
+    }
+}
+
+#[tokio::test]
+async fn steering_during_tools_cancels_remaining_calls_and_preserves_pairs() {
+    let (dir, store, mut session) = setup();
+    let steering = Steering::new();
+    let provider = Arc::new(SteeringProvider::new(vec![
+        tool_response(vec![
+            read_call("call_1", "missing-a.txt"),
+            read_call("call_2", "missing-b.txt"),
+        ]),
+        final_response("checked c instead"),
+    ]));
+    let agent = agent(provider.clone(), dir.path());
+    let mut ui = SteeringToolUi {
+        steering: steering.clone(),
+        pushed: false,
+        steered: Vec::new(),
+    };
+
+    let outcome = agent
+        .run_turn_with_steering(
+            &store,
+            &mut session,
+            "start",
+            None,
+            &mut ui,
+            &Cancellation::new(),
+            &steering,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.text, "checked c instead");
+    assert_eq!(outcome.tool_calls, 2);
+    assert_eq!(ui.steered, vec!["actually check c instead".to_string()]);
+
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let messages = &requests[1].messages;
+    let tool_messages: Vec<&str> = messages
+        .iter()
+        .filter(|message| message.role == Role::Tool)
+        .filter_map(|message| message.tool_call_id.as_deref())
+        .collect();
     assert_eq!(
-        roles,
-        vec![Role::User, Role::Assistant, Role::User, Role::Assistant]
+        tool_messages,
+        vec!["call_1", "call_2"],
+        "every assistant tool call keeps a matching result"
     );
+    let steering_position = messages
+        .iter()
+        .position(|message| message.role == Role::User && message.content.contains("actually"))
+        .unwrap();
+    let last_tool_position = messages
+        .iter()
+        .rposition(|message| message.role == Role::Tool)
+        .unwrap();
+    assert!(
+        steering_position > last_tool_position,
+        "the new user message follows the cancelled tool batch"
+    );
+
+    let cancelled = session
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            EntryKind::ToolResult {
+                tool_call_id,
+                content,
+                ..
+            } if tool_call_id == "call_2" => Some(content.as_str()),
+            _ => None,
+        })
+        .next()
+        .expect("cancelled tool result persisted");
+    assert!(cancelled.contains("cancel"));
 }
 
 #[tokio::test]

@@ -86,17 +86,22 @@ the read-only macOS `desktop_use` tool. It is separate from browser
 | Action | Arguments | Behaviour | Risk |
 |--------|-----------|-----------|------|
 | `permissions` | none | Check Accessibility and Screen Recording access without prompting | Read-only |
+| `request_permissions` | none | Prompt macOS for only the missing permissions; report manual Settings steps for previously denied access | External (asks) |
 | `list_windows` | optional `app` | List on-screen windows with IDs, PIDs, app names, titles, and bounds | Read-only |
 | `observe` | `window_id`, optional `max_elements` (default 120, max 300), `max_chars` (default 8000, max 30000) | Read visible static text and interactive accessibility elements with labels, values, bounds, focus/enabled state, and supported actions; secure fields are redacted | External (asks) |
 | `screenshot` | `window_id`, optional repository-relative `path` | Capture a window as PNG to the private Hilo data directory by default, or to an explicit repository path | External (asks) |
 
 Automatic screenshots live under `<data_dir>/desktop/screenshots/` (mode
-`0700`, files `0600`, newest 50 kept), outside the repository. Grant missing
-Accessibility or Screen Recording permission to the terminal/app running Hilo
-in System Settings > Privacy & Security. Observed window text may contain
-sensitive or prompt-injection content and is returned to the model as
-untrusted data. Active desktop input (click, type, key, scroll) is not
-implemented yet.
+`0700`, files `0600`, newest 50 kept), outside the repository. Use
+`request_permissions` to trigger macOS prompts for missing permissions; grant
+previously denied Accessibility or Screen Recording access manually in System
+Settings > Privacy & Security. Screen Recording changes may require restarting
+the terminal/app running Hilo. The GPUI `/desktop` panel and
+`hilo desktop permissions [--request] [--open-settings]` expose the same
+permission check, prompt, and System Settings deep-link flow outside the agent
+tool. Observed window text may contain sensitive or prompt-injection content
+and is returned to the model as untrusted data. Active desktop input (click,
+type, key, scroll) is not implemented yet.
 
 `ask_user` is read-only and handled by the agent through `AgentUi::ask_user`
 instead of doing I/O inside the tool. The TUI renders a modal with arrows/Enter,

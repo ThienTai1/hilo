@@ -48,6 +48,9 @@ pub(crate) struct CompatOptions {
     /// Send Qwen/OpenAI-compatible thinking toggles (`enable_thinking` and
     /// `chat_template_kwargs.enable_thinking`) to non-official endpoints.
     pub thinking_control: bool,
+    /// Send DeepSeek's thinking toggle (`thinking: {type: enabled|disabled}`)
+    /// and optional `reasoning_effort` level instead of the Qwen-style fields.
+    pub deepseek_thinking: bool,
 }
 
 impl Default for CompatOptions {
@@ -60,6 +63,7 @@ impl Default for CompatOptions {
             dynamic_headers: DynamicHeaders::None,
             default_base_url: None,
             thinking_control: false,
+            deepseek_thinking: false,
         }
     }
 }
@@ -73,6 +77,9 @@ pub struct OpenAiProvider {
     timeout: Duration,
     thinking: bool,
     thinking_control: bool,
+    deepseek_thinking: bool,
+    /// Validated `low`/`high`/`max` effort, when the endpoint set one.
+    thinking_effort: Option<&'static str>,
     client: reqwest::Client,
     kind: &'static str,
     headers: Vec<(&'static str, String)>,
@@ -111,6 +118,8 @@ impl OpenAiProvider {
             timeout,
             thinking: endpoint.thinking,
             thinking_control: options.thinking_control && !official_openai,
+            deepseek_thinking: options.deepseek_thinking,
+            thinking_effort: endpoint.thinking_effort()?,
             client,
             kind: options.kind,
             headers: options.headers,
@@ -172,7 +181,11 @@ impl OpenAiProvider {
     }
 
     fn body(&self, request: &ChatRequest, stream: bool) -> Value {
-        let messages: Vec<Value> = request.messages.iter().map(message_to_openai).collect();
+        let messages: Vec<Value> = if self.deepseek_thinking {
+            request.messages.iter().map(message_to_deepseek).collect()
+        } else {
+            request.messages.iter().map(message_to_openai).collect()
+        };
         let max_tokens = request.max_tokens.unwrap_or(self.max_tokens);
         let mut body = json!({
             "model": self.model,
@@ -190,7 +203,16 @@ impl OpenAiProvider {
         // Optional fields are opt-in: some OpenAI-compatible servers reject
         // unknown request fields. Qwen-style servers accept these toggles;
         // official OpenAI endpoints are excluded when building the provider.
-        if self.thinking_control {
+        if self.deepseek_thinking {
+            // DeepSeek: `thinking: {type: enabled|disabled}` toggles reasoning
+            // and `reasoning_effort` selects the level (low/high/max).
+            body["thinking"] = json!({
+                "type": if self.thinking { "enabled" } else { "disabled" },
+            });
+            if let Some(effort) = self.thinking_effort {
+                body["reasoning_effort"] = json!(effort);
+            }
+        } else if self.thinking_control {
             body["enable_thinking"] = json!(self.thinking);
             body["chat_template_kwargs"] = json!({
                 "enable_thinking": self.thinking,
@@ -713,6 +735,18 @@ fn message_to_openai(message: &Message) -> Value {
     }
 }
 
+/// Same as [`message_to_openai`], but also replays the assistant message's
+/// `reasoning` as `reasoning_content`. DeepSeek requires this on every
+/// assistant turn when `tools` is present, otherwise it returns HTTP 400.
+/// Other providers never receive the field.
+fn message_to_deepseek(message: &Message) -> Value {
+    let mut value = message_to_openai(message);
+    if message.role == Role::Assistant && !message.reasoning.is_empty() {
+        value["reasoning_content"] = json!(message.reasoning);
+    }
+    value
+}
+
 fn tool_to_openai(definition: &super::types::ToolDefinition) -> Value {
     json!({
         "type": "function",
@@ -815,6 +849,7 @@ mod tests {
             timeout_secs: 5,
             max_tokens: 4096,
             thinking: false,
+            thinking_effort: None,
             context_window: None,
             input_cost_per_million: None,
             output_cost_per_million: None,
@@ -841,5 +876,89 @@ mod tests {
             json!(8192),
             "a per-request budget wins over the endpoint default"
         );
+    }
+}
+
+#[cfg(test)]
+mod deepseek_tests {
+    use super::*;
+    use crate::config::{EndpointConfig, ProviderKind};
+
+    fn provider(thinking: bool, effort: Option<&str>) -> OpenAiProvider {
+        let endpoint = EndpointConfig {
+            name: "deepseek".to_string(),
+            provider: ProviderKind::DeepSeek,
+            base_url: "https://api.deepseek.com/v1".to_string(),
+            model: "deepseek-flash".to_string(),
+            api_key_env: None,
+            timeout_secs: 30,
+            max_tokens: 8192,
+            thinking,
+            thinking_effort: effort.map(str::to_string),
+            context_window: None,
+            input_cost_per_million: None,
+            output_cost_per_million: None,
+        };
+        OpenAiProvider::with_options_and_auth(
+            &endpoint,
+            CompatOptions {
+                kind: "deepseek",
+                stream_usage: true,
+                deepseek_thinking: true,
+                require_api_key: true,
+                ..CompatOptions::default()
+            },
+            AuthManager::from_env(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn deepseek_body_sends_thinking_toggle_and_effort() {
+        let request = ChatRequest {
+            messages: vec![Message::user("hi")],
+            ..ChatRequest::default()
+        };
+        let body = provider(true, Some("max")).body(&request, false);
+        assert_eq!(body["thinking"]["type"], json!("enabled"));
+        assert_eq!(body["reasoning_effort"], json!("max"));
+        assert!(body.get("enable_thinking").is_none());
+
+        let off = provider(false, None).body(&request, false);
+        assert_eq!(off["thinking"]["type"], json!("disabled"));
+        assert!(off.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn deepseek_replays_reasoning_content_on_assistant_turns() {
+        let request = ChatRequest {
+            messages: vec![
+                Message::user("hi"),
+                Message::assistant_with_tools("", Vec::new()).with_reasoning("because"),
+                Message::user("again"),
+            ],
+            ..ChatRequest::default()
+        };
+        let body = provider(true, None).body(&request, false);
+        assert_eq!(body["messages"][1]["reasoning_content"], json!("because"));
+
+        // Other providers never receive the non-standard field.
+        let qwen = OpenAiProvider::new(&EndpointConfig {
+            name: "qwen".to_string(),
+            provider: ProviderKind::OpenAi,
+            base_url: "http://localhost:8000/v1".to_string(),
+            model: "qwen".to_string(),
+            api_key_env: None,
+            timeout_secs: 30,
+            max_tokens: 4096,
+            thinking: false,
+            thinking_effort: None,
+            context_window: None,
+            input_cost_per_million: None,
+            output_cost_per_million: None,
+        })
+        .unwrap();
+        let body = qwen.body(&request, false);
+        assert!(body["messages"][1].get("reasoning_content").is_none());
     }
 }

@@ -74,8 +74,7 @@ Both interfaces are clients of `App` and `AgentUi`:
   dark/light/high-contrast presets or a custom theme that inherits a preset and
   overrides individual tokens from `[settings.custom_theme]`.
 - Slash commands are presentation commands handled by the TUI state: `/help`,
-  `/model`, `/login`, `/logout`, `/settings`, `/clear`, `/reasoning`, and
-  `/quit`. `/model <name>` switches the session metadata to another configured
+  `/model`, `/login`, `/logout`, `/settings`, `/clear`, and `/quit`. `/model <name>` switches the session metadata to another configured
   endpoint through `App`; `/model` fetches the active endpoint's model list via
   `Provider::list_models` and opens a picker that updates only the session model;
   `/login` and `/logout` run auth through `App`'s shared `AuthManager` with
@@ -90,7 +89,8 @@ Both interfaces are clients of `App` and `AgentUi`:
   `AgentUi` carries a `ToolScope` (parent call id and depth) so Code Mode host
   calls appear as an indented call tree beneath their `execute` card.
   `edit`/`write` results include a bounded unified diff: the approval prompt
-  previews it, and the tool card expands automatically once the call finishes.
+  previews it, and the collapsed tool card shows it once expanded. `bash` cards
+  keep the command on their header row and show the command result on expand.
 - `Ctrl+C` aborts the whole turn with cooperative cancellation. The agent
   observes it during streaming, approval, question prompts, and tool
   execution, persists cancelled tool results so history stays valid, and
@@ -105,7 +105,7 @@ Both interfaces are clients of `App` and `AgentUi`:
 - Reasoner output is hidden by default and can be opened with `Ctrl+T`.
 - Terminal restoration is guaranteed by a `Drop`-based session, including the
   keyboard-enhancement flag used for `Shift+Enter` and bracketed paste.
-  Rendering is responsive: the sidebar hides below 100 columns, the header and
+  Rendering is responsive: the header and
   footer compact on narrow widths, the composer caps its height on short
   terminals to preserve transcript rows, and screens below 40×10 show a resize
   prompt.

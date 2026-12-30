@@ -3,21 +3,27 @@
 //! Pure logic, unit-tested without GPUI. The view applies the returned
 //! actions after draining the channel.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use tokio::sync::oneshot;
 
 use super::channel::GuiEvent;
 use super::transcript::Transcript;
-use crate::desktop::DesktopSnapshot;
+use crate::commands::ResourceTab;
+use crate::rename_dialog::ForkEntry;
 use hilo_core::agent::CompactionOutcome;
 use hilo_core::app::EndpointSummary;
 use hilo_core::config::EditableSettings;
 use hilo_core::interaction::{QuestionRequest, QuestionResponse};
+use hilo_core::mcp::McpToolSummary;
 use hilo_core::permission::ApprovalDecision;
 use hilo_core::project::git::GitStatus;
 use hilo_core::session::{Session, SessionMeta, SessionMetrics};
+use hilo_core::subagent::SubagentTaskSummary;
 use hilo_core::tools::Risk;
+use hilo_search::filters;
+use hilo_settings::model::DesktopSnapshot;
+use hilo_shared::composer::Composer;
 
 /// View-level state the reducer updates alongside the transcript.
 #[derive(Debug, Default)]
@@ -40,7 +46,8 @@ pub struct ChatState {
     /// Oneshot responder for the active question modal.
     pub question_responder: Option<oneshot::Sender<Option<QuestionResponse>>>,
     /// Steering messages submitted while a turn was running and not yet
-    /// delivered by the agent.
+    /// delivered by the agent. The agent preempts current work to deliver them
+    /// immediately.
     pub pending_steering: Vec<String>,
     /// Follow-up prompts waiting for the current turn to finish.
     pub queued_followups: VecDeque<String>,
@@ -48,6 +55,8 @@ pub struct ChatState {
     pub status: Option<String>,
     /// Active project directory, shown in the header and sidebar.
     pub project: String,
+    /// Current git branch, when the project is inside a repository.
+    pub project_branch: Option<String>,
     /// Active session endpoint and model labels.
     pub endpoint: String,
     pub model: String,
@@ -86,11 +95,54 @@ pub struct ChatState {
     pub prompt_history: Vec<String>,
     pub history_index: Option<usize>,
     pub history_draft: String,
-    /// Query used by the transcript Find panel.
-    pub find_query: String,
+    /// Live query used by the transcript Find panel.
+    pub find_input: Composer,
     /// Loaded project resources summary for the Status panel.
     pub resource_sources: usize,
     pub skill_names: Vec<String>,
+    pub skills: Vec<(String, String)>,
+    /// Project-relative files offered by `@file` completion.
+    pub project_files: Vec<String>,
+    /// Session picker filter/selection state.
+    pub session_filter: Composer,
+    pub session_filtering: bool,
+    pub session_selected: usize,
+    pub session_delete_confirm: Option<String>,
+    pub session_snippets: HashMap<String, String>,
+    pub session_search_query: Option<String>,
+    /// Inline rename dialog target: `None` renames the active session,
+    /// `Some(id)` renames a saved session from the picker.
+    pub rename_target: Option<String>,
+    pub rename_input: Composer,
+    /// Model picker filter/selection state.
+    pub models_filter: Composer,
+    pub models_filtering: bool,
+    pub model_selected: usize,
+    /// Keyboard selection inside the Permissions panel.
+    pub permission_selected: usize,
+    pub permission_status: Option<String>,
+    /// Fork picker rows and selection.
+    pub fork_entries: Vec<ForkEntry>,
+    pub fork_selected: usize,
+    /// Background subagent task snapshots.
+    pub tasks: Vec<SubagentTaskSummary>,
+    pub tasks_selected: usize,
+    /// MCP catalog and resource panel state.
+    pub mcp_items: Vec<McpToolSummary>,
+    pub mcp_loading: bool,
+    pub mcp_error: Option<String>,
+    pub mcp_selected: usize,
+    pub resource_tab: ResourceTab,
+    pub resource_filter: Composer,
+    pub resource_filtering: bool,
+    /// Editable settings draft for the Settings panel.
+    pub settings_draft: Option<EditableSettings>,
+    pub settings_selected: usize,
+    pub settings_editing: Option<Composer>,
+    pub settings_status: Option<String>,
+    /// Self-update progress for `/update`.
+    pub update_busy: bool,
+    pub update_progress: Option<String>,
 }
 
 /// Modal surface shown above the chat view.
@@ -106,6 +158,11 @@ pub enum Panel {
     Status,
     Desktop,
     Find,
+    Rename,
+    Fork,
+    Tasks,
+    Resources,
+    Settings,
 }
 
 /// Side effects the view must perform after applying an event.
@@ -132,10 +189,70 @@ impl ChatState {
 
     pub fn open_panel(&mut self, panel: Panel) {
         self.panel = panel;
+        self.session_delete_confirm = None;
+        self.session_filtering = false;
+        self.models_filtering = false;
+        self.resource_filtering = false;
+        if panel != Panel::Settings {
+            self.settings_editing = None;
+            self.settings_status = None;
+        }
+        self.clamp_selections();
     }
 
     pub fn close_panel(&mut self) {
         self.panel = Panel::None;
+        self.session_delete_confirm = None;
+        self.session_filtering = false;
+        self.models_filtering = false;
+        self.resource_filtering = false;
+        self.settings_editing = None;
+        self.settings_status = None;
+        self.settings_draft = None;
+    }
+
+    /// Saved sessions matching the current picker filter, preserving order.
+    pub fn filtered_sessions(&self) -> Vec<SessionMeta> {
+        filters::filter_sessions(&self.sessions, self.session_filter.text())
+    }
+
+    /// Models reported by the active endpoint matching the picker filter.
+    pub fn filtered_models(&self) -> Vec<String> {
+        filters::filter_models(&self.models, self.models_filter.text())
+    }
+
+    /// MCP tools matching the resources filter.
+    pub fn filtered_mcp(&self) -> Vec<McpToolSummary> {
+        filters::filter_mcp(&self.mcp_items, self.resource_filter.text())
+    }
+
+    /// Skills matching the resources filter.
+    pub fn filtered_skills(&self) -> Vec<(String, String)> {
+        filters::filter_skills(&self.skills, self.resource_filter.text())
+    }
+
+    /// Number of rows in the Permissions panel: four policy toggles plus
+    /// session grants and persistent rules.
+    pub fn permission_row_count(&self) -> usize {
+        4 + self.permission_grants.len() + self.persistent_rules.len()
+    }
+
+    pub fn clamp_selections(&mut self) {
+        let sessions = self.filtered_sessions().len();
+        self.session_selected = self.session_selected.min(sessions.saturating_sub(1));
+        let models = self.filtered_models().len();
+        self.model_selected = self.model_selected.min(models.saturating_sub(1));
+        let permissions = self.permission_row_count();
+        self.permission_selected = self.permission_selected.min(permissions.saturating_sub(1));
+        self.tasks_selected = self.tasks_selected.min(self.tasks.len().saturating_sub(1));
+        let resources = match self.resource_tab {
+            ResourceTab::Mcp => self.filtered_mcp().len(),
+            ResourceTab::Skills => self.filtered_skills().len(),
+        };
+        self.mcp_selected = self.mcp_selected.min(resources.saturating_sub(1));
+        self.fork_selected = self
+            .fork_selected
+            .min(self.fork_entries.len().saturating_sub(1));
     }
 
     pub fn toggle_panel(&mut self, panel: Panel) {
@@ -197,11 +314,12 @@ impl ChatState {
         self.prompt_history.get(index + 1).cloned()
     }
 
-    /// Track one steering message queued for the active turn.
+    /// Track one steering message sent to the active turn. The agent preempts
+    /// the in-flight stream or tool and delivers the message immediately.
     pub fn queue_steering(&mut self, text: String) {
         self.pending_steering.push(text);
         self.status = Some(format!(
-            "steering message queued ({} pending) · delivered after the current step",
+            "sending now · interrupting current step ({} pending)",
             self.pending_steering.len()
         ));
     }
@@ -256,9 +374,10 @@ impl ChatState {
                 {
                     self.pending_steering.remove(position);
                 }
+                self.transcript.finalize_streaming();
                 self.transcript
                     .push(super::transcript::Entry::User { text });
-                self.status = Some("steered · working…".into());
+                self.status = Some("sent · working…".into());
                 Action::ScrollToEnd
             }
             GuiEvent::AttemptDiscarded => {
@@ -382,6 +501,48 @@ impl ChatState {
                     Action::None
                 }
             }
+            GuiEvent::McpLoaded(result) => {
+                self.mcp_loading = false;
+                match result {
+                    Ok(items) => {
+                        self.mcp_items = items;
+                        self.mcp_error = None;
+                    }
+                    Err(error) => {
+                        self.mcp_items.clear();
+                        self.mcp_error = Some(error);
+                    }
+                }
+                let count = match self.resource_tab {
+                    ResourceTab::Mcp => self.filtered_mcp().len(),
+                    ResourceTab::Skills => self.filtered_skills().len(),
+                };
+                self.mcp_selected = self.mcp_selected.min(count.saturating_sub(1));
+                Action::None
+            }
+            GuiEvent::UpdateProgress(line) => {
+                self.update_progress = Some(line.clone());
+                self.status = Some(line);
+                Action::None
+            }
+            GuiEvent::UpdateFinished(result) => {
+                self.update_busy = false;
+                self.update_progress = None;
+                match result {
+                    Ok(message) => {
+                        self.status = Some(message.clone());
+                        self.transcript
+                            .push(super::transcript::Entry::Notice { text: message });
+                    }
+                    Err(error) => {
+                        let message = format!("update failed: {error}");
+                        self.status = Some(message.clone());
+                        self.transcript
+                            .push(super::transcript::Entry::Notice { text: message });
+                    }
+                }
+                Action::None
+            }
             GuiEvent::Finished { session, result } => {
                 self.running = false;
                 self.session = Some(*session);
@@ -489,6 +650,8 @@ fn compaction_notice(outcome: &CompactionOutcome) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rename_dialog::ForkEntry;
+    use hilo_core::session::EntryKind;
 
     fn approval_event() -> GuiEvent {
         let (respond, _rx) = oneshot::channel();
@@ -702,7 +865,7 @@ mod tests {
         let action = state.apply(GuiEvent::SteeringDelivered("focus on tests".into()));
         assert_eq!(action, Action::ScrollToEnd);
         assert!(state.pending_steering.is_empty());
-        assert_eq!(state.status.as_deref(), Some("steered · working…"));
+        assert_eq!(state.status.as_deref(), Some("sent · working…"));
         assert_eq!(
             state.transcript.entries().last(),
             Some(&super::super::transcript::Entry::User {
@@ -828,7 +991,7 @@ mod tests {
     fn desktop_snapshot_replaces_loading_state() {
         let mut state = ChatState::new();
         state.desktop.loading = true;
-        let snapshot = crate::desktop::DesktopSnapshot {
+        let snapshot = hilo_settings::model::DesktopSnapshot {
             loading: true,
             error: Some("permission required".into()),
             ..Default::default()
@@ -853,6 +1016,107 @@ mod tests {
         });
         assert!(!state.running);
         assert!(!state.compacting);
+    }
+
+    #[test]
+    fn session_filter_matches_title_id_and_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first =
+            hilo_core::session::SessionMeta::new(dir.path().to_path_buf(), "local", "qwen3");
+        first.id = "aaaa1111".into();
+        first.title = Some("Fix parser".into());
+        let mut second =
+            hilo_core::session::SessionMeta::new(dir.path().to_path_buf(), "cloud", "gpt");
+        second.id = "bbbb2222".into();
+        let mut state = ChatState::new();
+        state.sessions = vec![first, second];
+        state.session_filter.set_text("cloud".into());
+        let matches = state.filtered_sessions();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].id, "bbbb2222");
+        state.session_filter.set_text("parser".into());
+        assert_eq!(state.filtered_sessions()[0].id, "aaaa1111");
+        state.session_filter.clear();
+        assert_eq!(state.filtered_sessions().len(), 2);
+    }
+
+    #[test]
+    fn model_filter_matches_substring() {
+        let mut state = ChatState::new();
+        state.models = vec!["qwen3:8b".into(), "llama3:70b".into()];
+        assert_eq!(state.filtered_models().len(), 2);
+        state.models_filter.set_text("llama".into());
+        assert_eq!(state.filtered_models(), vec!["llama3:70b".to_string()]);
+    }
+
+    #[test]
+    fn permission_row_count_includes_policy_and_rules() {
+        let mut state = ChatState::new();
+        assert_eq!(state.permission_row_count(), 4);
+        state.permission_grants.push(("bash".into(), Risk::Shell));
+        state.persistent_rules.push(("read".into(), Risk::ReadOnly));
+        assert_eq!(state.permission_row_count(), 6);
+        state.permission_selected = 99;
+        state.clamp_selections();
+        assert_eq!(state.permission_selected, 5);
+    }
+
+    #[test]
+    fn fork_entries_keep_entry_indices_and_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = hilo_core::session::SessionStore::new(dir.path());
+        let mut session = store
+            .create(dir.path().to_path_buf(), "local", "qwen")
+            .unwrap();
+        session.entries.push(hilo_core::session::SessionEntry::new(
+            None,
+            EntryKind::User {
+                content: "hello\nworld".into(),
+            },
+        ));
+        session.entries.push(hilo_core::session::SessionEntry::new(
+            None,
+            EntryKind::Assistant {
+                content: String::new(),
+                tool_calls: vec![],
+            },
+        ));
+        let entries = ForkEntry::from_session(&session);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].entry_index, 0);
+        assert_eq!(entries[0].role, "user");
+        assert_eq!(entries[0].preview, "hello world");
+    }
+
+    #[test]
+    fn opening_a_panel_clears_transient_picker_state() {
+        let mut state = ChatState::new();
+        state.session_delete_confirm = Some("abc".into());
+        state.session_filtering = true;
+        state.models_filtering = true;
+        state.resource_filtering = true;
+        state.settings_editing = Some(Composer::default());
+        state.settings_status = Some("editing".into());
+        state.open_panel(Panel::Settings);
+        assert_eq!(state.panel, Panel::Settings);
+        assert!(state.session_delete_confirm.is_none());
+        assert!(!state.session_filtering);
+        assert!(!state.models_filtering);
+        assert!(!state.resource_filtering);
+        assert!(state.settings_editing.is_some());
+        state.open_panel(Panel::Sessions);
+        assert!(state.settings_editing.is_none());
+        assert!(state.settings_status.is_none());
+    }
+
+    #[test]
+    fn mcp_loaded_event_clamps_selection_and_reports_errors() {
+        let mut state = ChatState::new();
+        state.mcp_selected = 5;
+        state.apply(GuiEvent::McpLoaded(Ok(vec![])));
+        assert_eq!(state.mcp_selected, 0);
+        state.apply(GuiEvent::McpLoaded(Err("offline".into())));
+        assert_eq!(state.mcp_error.as_deref(), Some("offline"));
     }
 
     fn turn_outcome() -> hilo_core::agent::TurnOutcome {

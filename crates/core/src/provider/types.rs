@@ -42,6 +42,11 @@ pub struct Message {
     pub tool_call_id: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
+    /// Provider-side reasoning attached to an assistant message. Empty for
+    /// every other role and never shown in the transcript; the DeepSeek
+    /// adapter replays it as `reasoning_content` when tools are present.
+    #[serde(default)]
+    pub reasoning: String,
 }
 
 impl Message {
@@ -64,7 +69,15 @@ impl Message {
             tool_calls,
             tool_call_id: None,
             tool_name: None,
+            reasoning: String::new(),
         }
+    }
+
+    /// Attach provider-side reasoning to an assistant message (DeepSeek
+    /// requires `reasoning_content` back when `tools` is present).
+    pub fn with_reasoning(mut self, reasoning: impl Into<String>) -> Self {
+        self.reasoning = reasoning.into();
+        self
     }
 
     pub fn tool(
@@ -78,6 +91,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             tool_name: Some(tool_name.into()),
+            reasoning: String::new(),
         }
     }
 
@@ -88,6 +102,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: None,
             tool_name: None,
+            reasoning: String::new(),
         }
     }
 }

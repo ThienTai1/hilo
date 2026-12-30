@@ -11,6 +11,9 @@ pub(super) struct StreamedResponse {
     pub(super) tool_calls: Vec<ToolCall>,
     pub(super) usage: TokenUsage,
     pub(super) finish_reason: Option<String>,
+    /// The stream was cut short because a new user message arrived. Partial
+    /// text/reasoning is kept and the turn immediately resends to the model.
+    pub(super) interrupted: bool,
 }
 
 pub(super) fn usage_total(usage: &TokenUsage) -> Option<u64> {
@@ -22,12 +25,20 @@ pub(super) fn usage_total(usage: &TokenUsage) -> Option<u64> {
     })
 }
 
-pub(super) fn trace_tool_outcome(name: &str, outcome: &ToolOutcome, started: Instant) {
+pub(super) fn trace_tool_outcome(
+    call: &ToolCall,
+    scope: &ToolScope,
+    outcome: &ToolOutcome,
+    started: Instant,
+) {
     if !trace::enabled() {
         return;
     }
     let fields = json!({
-        "tool": name,
+        "tool": call.name,
+        "call": call.id,
+        "parent": scope.parent_id,
+        "depth": scope.depth,
         "is_error": outcome.is_error,
         "elapsed_ms": started.elapsed().as_millis() as u64,
         "output": trace::preview(&outcome.content),

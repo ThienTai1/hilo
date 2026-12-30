@@ -4,8 +4,9 @@
 //! arguments, classifies risk, saves screenshots, and formats observations;
 //! all macOS Accessibility/CoreGraphics logic lives in `hilo-desktop`.
 //!
-//! This first MVP is read-only: `permissions`, `list_windows`, `observe`, and
-//! `screenshot`. There are no click/type/key/scroll actions yet.
+//! This first MVP is read-only: `permissions`, `request_permissions`,
+//! `list_windows`, `observe`, and `screenshot`. There are no
+//! click/type/key/scroll actions yet.
 
 use std::{
     fs,
@@ -21,12 +22,12 @@ use serde_json::{Value, json};
 
 use hilo_desktop::{
     DEFAULT_MAX_CHARS, DEFAULT_MAX_ELEMENTS, DesktopBackend, Element, MAX_CHARS, MAX_ELEMENTS,
-    Observation, ObserveOptions, Permissions, WindowInfo,
+    Observation, ObserveOptions, PermissionRequest, Permissions, WindowInfo,
 };
 
 use super::types::{Risk, Tool, ToolContext, ToolOutcome};
 
-const DESKTOP_ACTIONS: &str = "permissions, list_windows, observe, screenshot";
+const DESKTOP_ACTIONS: &str = "permissions, request_permissions, list_windows, observe, screenshot";
 const PRIVATE_SCREENSHOT_SUBDIR: &str = "desktop/screenshots";
 const MAX_AUTO_SCREENSHOTS: usize = 50;
 static SCREENSHOT_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -56,13 +57,16 @@ impl Tool for DesktopUseTool {
 
     fn description(&self) -> &str {
         "Observe native desktop windows through the macOS Accessibility API (read-only MVP). \
-         Start with action=\"permissions\" to check required macOS permissions, then \
-         action=\"list_windows\" to get on-screen window IDs, app names, titles, PIDs, and \
-         screen-point bounds. Use action=\"observe\" with window_id to read visible static text \
-         and interactive elements (roles, labels, values, bounds, supported actions) without \
-         clicking or typing. Use action=\"screenshot\" with window_id to save a PNG under the \
-         private Hilo data directory (or a repository-relative path). Missing permissions or \
-         unresponsive apps return recoverable errors. This MVP cannot click, type, or scroll."
+         Start with action=\"permissions\" to check required macOS permissions; if a permission \
+         is missing, use action=\"request_permissions\" to trigger the macOS permission prompt \
+         for only the missing permissions (previously denied apps must be enabled manually in \
+         System Settings). Then action=\"list_windows\" to get on-screen window IDs, app names, \
+         titles, PIDs, and screen-point bounds. Use action=\"observe\" with window_id to read \
+         visible static text and interactive elements (roles, labels, values, bounds, supported \
+         actions) without clicking or typing. Use action=\"screenshot\" with window_id to save a \
+         PNG under the private Hilo data directory (or a repository-relative path). Missing \
+         permissions or unresponsive apps return recoverable errors. This MVP cannot click, \
+         type, or scroll."
     }
 
     fn parameters(&self) -> Value {
@@ -71,7 +75,7 @@ impl Tool for DesktopUseTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["permissions", "list_windows", "observe", "screenshot"],
+                    "enum": ["permissions", "request_permissions", "list_windows", "observe", "screenshot"],
                     "description": "Desktop operation to perform"
                 },
                 "app": {
@@ -117,6 +121,11 @@ impl Tool for DesktopUseTool {
             "permissions" => {
                 "check desktop Accessibility and Screen Recording permissions".to_string()
             }
+            "request_permissions" => {
+                "trigger macOS permission prompts for missing Accessibility and Screen \
+                 Recording access (may open System Settings)"
+                    .to_string()
+            }
             "list_windows" => match app_filter(args) {
                 Ok(Some(app)) => format!("list on-screen desktop windows for app matching '{app}'"),
                 _ => "list on-screen desktop windows".to_string(),
@@ -154,6 +163,10 @@ impl Tool for DesktopUseTool {
         match action.as_str() {
             "permissions" => match self.backend.permissions().await {
                 Ok(permissions) => ToolOutcome::ok(format_permissions(permissions)),
+                Err(error) => ToolOutcome::error(format!("desktop_use: {error}")),
+            },
+            "request_permissions" => match self.backend.request_permissions().await {
+                Ok(request) => ToolOutcome::ok(format_permission_request(request)),
                 Err(error) => ToolOutcome::error(format!("desktop_use: {error}")),
             },
             "list_windows" => {
@@ -417,6 +430,47 @@ fn format_permissions(permissions: Permissions) -> String {
             output.push_str("\n- Screen Recording: required for window screenshots.");
         }
     }
+    output
+}
+
+fn format_permission_request(request: PermissionRequest) -> String {
+    let mut output = format_permissions(request.permissions);
+    if !request.accessibility_prompted && !request.screen_recording_prompted {
+        output.push_str(
+            "\nAll required desktop permissions are already granted; no prompts were shown.",
+        );
+        return output;
+    }
+
+    output.push_str("\nRequested macOS permission prompts for:");
+    if request.accessibility_prompted {
+        output.push_str(
+            "\n- Accessibility: prompt requested. Enable the terminal or app running Hilo in \
+             System Settings > Privacy & Security > Accessibility, then retry \
+             action=\"permissions\".",
+        );
+    }
+    if request.screen_recording_prompted {
+        output.push_str(
+            "\n- Screen Recording: prompt requested. Enable the terminal or app running Hilo in \
+             System Settings > Privacy & Security > Screen Recording, then retry \
+             action=\"permissions\". macOS may require restarting Hilo/terminal before \
+             screenshots work.",
+        );
+    }
+    if !request.permissions.accessibility && !request.accessibility_prompted {
+        output.push_str(
+            "\n- Accessibility was previously denied and cannot be re-prompted; enable it in \
+             System Settings > Privacy & Security > Accessibility.",
+        );
+    }
+    if !request.permissions.screen_recording && !request.screen_recording_prompted {
+        output.push_str(
+            "\n- Screen Recording was previously denied and cannot be re-prompted; enable it in \
+             System Settings > Privacy & Security > Screen Recording.",
+        );
+    }
+    output.push_str("\nIf no prompt appeared, grant the missing permissions manually in System Settings > Privacy & Security.");
     output
 }
 

@@ -107,7 +107,13 @@ async fn trace_records_turn_stream_and_redacts_previews() {
     let raw = std::fs::read_to_string(&trace_path).unwrap();
     assert!(!raw.contains("sk-secret123456"), "api key leaked: {raw}");
     assert!(!raw.contains("hidden-token"), "bearer token leaked: {raw}");
-    for event in ["turn.start", "assistant.response", "turn.end"] {
+    for event in [
+        "turn.start",
+        "provider.request",
+        "assistant.first_token",
+        "assistant.response",
+        "turn.end",
+    ] {
         assert!(
             raw.contains(&format!("\"event\":\"{event}\"")),
             "missing {event}: {raw}"
@@ -115,6 +121,7 @@ async fn trace_records_turn_stream_and_redacts_previews() {
     }
     assert!(raw.contains("\"finish_reason\":\"length\""));
     assert!(raw.contains("\"output_tokens\":34"));
+    assert!(raw.contains("\"turn\":\"t-"));
     assert!(raw.contains("[REDACTED]"));
 }
 

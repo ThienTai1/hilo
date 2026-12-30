@@ -5,10 +5,22 @@ use serde_json::json;
 
 use super::*;
 
+fn interrupted_response() -> StreamedResponse {
+    StreamedResponse {
+        text: String::new(),
+        reasoning: String::new(),
+        tool_calls: Vec::new(),
+        usage: TokenUsage::default(),
+        finish_reason: None,
+        interrupted: true,
+    }
+}
+
 impl Agent {
     /// Stream one model response, forwarding text and reasoning to the UI.
     /// Transient provider failures, invalid finish reasons, and empty streams
     /// are retried a bounded number of times with exponential backoff.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn stream_response<U: AgentUi>(
         &self,
         request: ChatRequest,
@@ -16,6 +28,7 @@ impl Agent {
         cancellation: &Cancellation,
         session_id: &str,
         request_index: usize,
+        steering: &Steering,
     ) -> Result<StreamedResponse> {
         let mut retry_count = 0usize;
         loop {
@@ -30,9 +43,11 @@ impl Agent {
                     session_id,
                     request_index,
                     retry_count + 1,
+                    steering,
                 )
                 .await;
             let error = match attempt_result {
+                Ok(response) if response.interrupted => return Ok(response),
                 Ok(response) => match validate_streamed_response(&response) {
                     Ok(()) => return Ok(response),
                     Err(error) => {
@@ -111,10 +126,17 @@ impl Agent {
                     }),
                 );
             }
-            self.wait_before_retry(retry_count, cancellation).await?;
+            tokio::select! {
+                _ = steering.wait_nonempty() => {
+                    return Ok(interrupted_response());
+                }
+                _ = cancellation.cancelled() => return Err(HiloError::Cancelled),
+                result = self.wait_before_retry(retry_count, cancellation) => result?,
+            }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn stream_response_attempt<U: AgentUi>(
         &self,
         request: &ChatRequest,
@@ -123,9 +145,39 @@ impl Agent {
         session_id: &str,
         request_index: usize,
         attempt: usize,
+        steering: &Steering,
     ) -> Result<StreamedResponse> {
         let started = Instant::now();
-        let mut stream = match self.provider.stream_chat(request.clone()).await {
+        if trace::enabled() {
+            trace::event(
+                "provider.request",
+                json!({
+                    "request": request_index,
+                    "attempt": attempt,
+                    "endpoint": self.provider.name(),
+                    "provider": self.provider.kind(),
+                    "model": self.provider.model(),
+                    "messages": request.messages.len(),
+                    "tools": request.tools.len(),
+                }),
+            );
+        }
+        // Opening the HTTP stream can block while a remote endpoint loads a
+        // model or before it flushes response headers. Race that wait against
+        // cancellation and new user messages so either interrupts promptly.
+        let stream_result = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(HiloError::Cancelled),
+            _ = steering.wait_nonempty() => return Ok(interrupted_response()),
+            result = self.provider.stream_chat(request.clone()) => result,
+        };
+        if cancellation.is_cancelled() {
+            return Err(HiloError::Cancelled);
+        }
+        if !steering.is_empty() {
+            return Ok(interrupted_response());
+        }
+        let mut stream = match stream_result {
             Ok(stream) => stream,
             Err(error) => {
                 if trace::enabled() {
@@ -148,10 +200,24 @@ impl Agent {
         let mut tool_calls = Vec::new();
         let mut usage = TokenUsage::default();
         let mut finish_reason = None;
+        let mut interrupted = false;
+        let mut first_token_ms: Option<u64> = None;
+        let mut last_progress = Instant::now();
         let mut cancel_rx = cancellation.subscribe();
+        // A cancellation that landed while `stream_chat` was starting is
+        // already marked as seen by `subscribe`, so check the current value
+        // instead of relying only on the next change notification.
+        if *cancel_rx.borrow() {
+            return Err(HiloError::Cancelled);
+        }
 
         loop {
             let next = tokio::select! {
+                biased;
+                _ = steering.wait_nonempty() => {
+                    interrupted = true;
+                    break;
+                }
                 changed = cancel_rx.changed() => {
                     let _ = changed;
                     if *cancel_rx.borrow() {
@@ -168,22 +234,87 @@ impl Agent {
 
             match event? {
                 StreamEvent::Reasoning(delta) => {
+                    if first_token_ms.is_none() && !delta.is_empty() {
+                        let elapsed_ms = started.elapsed().as_millis() as u64;
+                        first_token_ms = Some(elapsed_ms);
+                        if trace::enabled() {
+                            trace::event(
+                                "assistant.first_token",
+                                json!({
+                                    "request": request_index,
+                                    "attempt": attempt,
+                                    "kind": "reasoning",
+                                    "elapsed_ms": elapsed_ms,
+                                }),
+                            );
+                        }
+                    }
                     reasoning.push_str(&delta);
                     ui.on_reasoning(&delta);
                 }
                 StreamEvent::Text(delta) => {
+                    if first_token_ms.is_none() && !delta.is_empty() {
+                        let elapsed_ms = started.elapsed().as_millis() as u64;
+                        first_token_ms = Some(elapsed_ms);
+                        if trace::enabled() {
+                            trace::event(
+                                "assistant.first_token",
+                                json!({
+                                    "request": request_index,
+                                    "attempt": attempt,
+                                    "kind": "text",
+                                    "elapsed_ms": elapsed_ms,
+                                }),
+                            );
+                        }
+                    }
                     text.push_str(&delta);
                     ui.on_text(&delta);
                 }
-                StreamEvent::ToolCall(call) => tool_calls.push(call),
+                StreamEvent::ToolCall(call) => {
+                    if trace::enabled() {
+                        trace::event(
+                            "assistant.tool_call",
+                            json!({
+                                "request": request_index,
+                                "attempt": attempt,
+                                "call": call.id,
+                                "tool": call.name,
+                                "arguments": trace::preview(&call.arguments.to_string()),
+                            }),
+                        );
+                    }
+                    tool_calls.push(call);
+                }
                 StreamEvent::Usage(token_usage) => usage = token_usage,
                 StreamEvent::Done {
                     finish_reason: reason,
                 } => finish_reason = reason,
             }
+            if trace::enabled()
+                && first_token_ms.is_some()
+                && last_progress.elapsed() >= Duration::from_secs(1)
+            {
+                last_progress = Instant::now();
+                trace::event(
+                    "assistant.stream",
+                    json!({
+                        "request": request_index,
+                        "attempt": attempt,
+                        "elapsed_ms": started.elapsed().as_millis() as u64,
+                        "text_chars": text.chars().count(),
+                        "reasoning_chars": reasoning.chars().count(),
+                    }),
+                );
+            }
         }
 
-        if reasoning_duplicates_text(&reasoning, &text) {
+        if interrupted {
+            // Never persist an incomplete tool-call batch; partial visible text
+            // and reasoning are kept so the interrupted answer still appears in
+            // the conversation before the user's new message.
+            tool_calls.clear();
+        } else if reasoning_duplicates_text(&reasoning, &text) {
             reasoning.clear();
             ui.on_reasoning_discarded();
         }
@@ -193,6 +324,7 @@ impl Agent {
             tool_calls,
             usage,
             finish_reason,
+            interrupted,
         };
         if trace::enabled() {
             trace::event(
@@ -202,6 +334,7 @@ impl Agent {
                     "request": request_index,
                     "attempt": attempt,
                     "elapsed_ms": started.elapsed().as_millis() as u64,
+                    "first_token_ms": first_token_ms,
                     "finish_reason": response.finish_reason,
                     "text": trace::preview(&response.text),
                     "reasoning": trace::preview(&response.reasoning),

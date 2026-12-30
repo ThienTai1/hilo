@@ -174,3 +174,64 @@ impl TuiState {
         }
     }
 }
+
+impl TuiState {
+    pub(super) const TRACE_LINE_CAP: usize = 2000;
+
+    /// Append a live trace record, keeping only the newest lines in memory.
+    pub fn push_trace_record(&mut self, record: hilo_core::trace::TraceRecord) {
+        if self.trace_lines.len() >= Self::TRACE_LINE_CAP {
+            let excess = self.trace_lines.len() + 1 - Self::TRACE_LINE_CAP;
+            self.trace_lines.drain(..excess);
+            if self.trace_scroll > 0 {
+                self.trace_scroll = self.trace_scroll.saturating_sub(excess);
+            }
+        }
+        self.trace_lines.push(record);
+        if self.trace_follow {
+            self.trace_scroll = 0;
+        }
+    }
+
+    pub(super) fn trace_key(&mut self, k: KeyEvent) -> Action {
+        let max_scroll = self.trace_lines.len().saturating_sub(1);
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
+                self.trace_open = false;
+                self.trace_follow = true;
+                self.trace_scroll = 0;
+            }
+            KeyCode::Up => {
+                self.trace_follow = false;
+                self.trace_scroll = (self.trace_scroll + 1).min(max_scroll);
+            }
+            KeyCode::Down => {
+                self.trace_scroll = self.trace_scroll.saturating_sub(1);
+                if self.trace_scroll == 0 {
+                    self.trace_follow = true;
+                }
+            }
+            KeyCode::PageUp => {
+                self.trace_follow = false;
+                self.trace_scroll = (self.trace_scroll + 10).min(max_scroll);
+            }
+            KeyCode::PageDown => {
+                self.trace_scroll = self.trace_scroll.saturating_sub(10);
+                if self.trace_scroll == 0 {
+                    self.trace_follow = true;
+                }
+            }
+            KeyCode::End | KeyCode::Char('f') | KeyCode::Char('F') => {
+                self.trace_follow = true;
+                self.trace_scroll = 0;
+            }
+            KeyCode::Char('c') | KeyCode::Char('C') => {
+                self.trace_lines.clear();
+                self.trace_scroll = 0;
+                self.trace_follow = true;
+            }
+            _ => {}
+        }
+        Action::None
+    }
+}

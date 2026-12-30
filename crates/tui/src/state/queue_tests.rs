@@ -28,7 +28,8 @@ fn enter_steers_the_running_turn() {
     assert!(s.input.is_empty());
     assert_eq!(s.pending_steering, vec!["first redirect".to_string()]);
     assert!(s.prompt_queue.is_empty());
-    assert!(s.status.contains("delivered after the current step"));
+    assert!(s.status.contains("sending now"));
+    assert!(s.status.contains("interrupting current step"));
     assert_eq!(s.prompt_history, vec!["first redirect".to_string()]);
 
     s.input = "second redirect".into();
@@ -70,20 +71,21 @@ fn alt_enter_still_inserts_a_newline_when_idle() {
 }
 
 #[test]
-fn slash_commands_are_not_steered_or_queued_while_running() {
+fn slash_commands_dispatch_immediately_while_running() {
     let mut s = state();
     s.running = true;
     s.input = "/compact".into();
-    assert!(matches!(press(&mut s, KeyCode::Enter), Action::None));
+    assert!(matches!(press(&mut s, KeyCode::Enter), Action::Compact(_)));
     assert!(s.pending_steering.is_empty());
     assert!(s.prompt_queue.is_empty());
-    assert_eq!(s.input, "/compact");
-    assert!(s.status.contains("wait for the current turn"));
+    assert!(s.input.is_empty());
 
+    s.input = "/help".into();
     assert!(matches!(press_alt_enter(&mut s), Action::None));
+    assert!(s.help_open);
     assert!(s.pending_steering.is_empty());
     assert!(s.prompt_queue.is_empty());
-    assert_eq!(s.input, "/compact");
+    assert!(s.input.is_empty());
 }
 
 #[test]
@@ -132,7 +134,7 @@ fn delivered_steering_becomes_a_user_entry() {
             .iter()
             .any(|entry| entry.speaker == Speaker::User && entry.text == "focus on tests")
     );
-    assert!(s.status.contains("steered"));
+    assert!(s.status.contains("sent"));
 }
 
 #[test]

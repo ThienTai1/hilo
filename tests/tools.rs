@@ -1041,7 +1041,7 @@ fn desktop_use_is_opt_in_and_classifies_actions() {
     for action in ["permissions", "list_windows"] {
         assert_eq!(tool.risk(&json!({ "action": action })), Risk::ReadOnly);
     }
-    for action in ["observe", "screenshot"] {
+    for action in ["request_permissions", "observe", "screenshot"] {
         assert_eq!(tool.risk(&json!({ "action": action })), Risk::External);
     }
     let names = default_registry().names();
@@ -1104,6 +1104,60 @@ async fn desktop_use_reports_permissions_and_filters_windows() {
         missing
             .content
             .contains("No on-screen desktop windows found")
+    );
+}
+
+#[tokio::test]
+async fn desktop_use_requests_only_missing_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+
+    let missing = MockDesktop::new().with_permissions(Permissions {
+        accessibility: false,
+        screen_recording: true,
+    });
+    let tool = DesktopUseTool::new(Arc::new(missing), dir.path().join("private"));
+    let outcome = tool
+        .execute(&ctx, json!({ "action": "request_permissions" }))
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.content);
+    assert!(outcome.content.contains("Accessibility: NOT granted"));
+    assert!(outcome.content.contains("Screen Recording: granted"));
+    assert!(
+        outcome
+            .content
+            .contains("Requested macOS permission prompts for:")
+    );
+    assert!(
+        outcome
+            .content
+            .contains("- Accessibility: prompt requested.")
+    );
+    assert!(
+        !outcome
+            .content
+            .contains("- Screen Recording: prompt requested.")
+    );
+    assert!(outcome.content.contains("If no prompt appeared"));
+
+    let granted = MockDesktop::new().with_permissions(Permissions {
+        accessibility: true,
+        screen_recording: true,
+    });
+    let tool = DesktopUseTool::new(Arc::new(granted), dir.path().join("private"));
+    let outcome = tool
+        .execute(&ctx, json!({ "action": "request_permissions" }))
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.content);
+    assert!(
+        outcome.content.contains(
+            "All required desktop permissions are already granted; no prompts were shown."
+        )
+    );
+    assert!(
+        !outcome
+            .content
+            .contains("Requested macOS permission prompts")
     );
 }
 
@@ -1217,6 +1271,11 @@ async fn desktop_use_rejects_invalid_arguments_and_backend_errors() {
         tool.approval_preview(&ctx, &json!({ "action": "permissions" }))
             .unwrap()
             .contains("Accessibility and Screen Recording")
+    );
+    assert!(
+        tool.approval_preview(&ctx, &json!({ "action": "request_permissions" }))
+            .unwrap()
+            .contains("trigger macOS permission prompts for missing")
     );
     assert!(
         tool.approval_preview(&ctx, &json!({ "action": "list_windows", "app": "Safari" }))

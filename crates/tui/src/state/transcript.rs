@@ -75,8 +75,7 @@ impl TuiState {
             .rev()
             .find(|entry| entry.tool_call_id.as_deref() == Some(id))
         {
-            entry.tool_running = true;
-            entry.tool_pending_approval = false;
+            entry.tool_status = Some(ToolStatus::Running);
             entry.tool_started_at = Some(Instant::now());
             entry.tool_parent_id = scope.parent_id;
             entry.tool_depth = scope.depth;
@@ -84,7 +83,7 @@ impl TuiState {
             return;
         }
         let mut e = TranscriptEntry::new(Speaker::Tool, format!("{n}  {a}"));
-        e.tool_running = true;
+        e.tool_status = Some(ToolStatus::Running);
         e.tool_started_at = Some(Instant::now());
         e.tool_call_id = Some(id.to_string());
         e.tool_command = bash_command_from_args(n, a);
@@ -106,14 +105,14 @@ impl TuiState {
             .rev()
             .find(|entry| entry.tool_call_id.as_deref() == Some(id))
         {
-            entry.tool_pending_approval = true;
+            entry.tool_status = Some(ToolStatus::PendingApproval);
             entry.tool_parent_id = scope.parent_id;
             entry.tool_depth = scope.depth;
             entry.touch();
             return;
         }
         let mut entry = TranscriptEntry::new(Speaker::Tool, format!("{n}  {a}"));
-        entry.tool_pending_approval = true;
+        entry.tool_status = Some(ToolStatus::PendingApproval);
         entry.tool_call_id = Some(id.to_string());
         entry.tool_command = bash_command_from_args(n, a);
         entry.tool_parent_id = scope.parent_id;
@@ -166,22 +165,21 @@ impl TuiState {
         }
         let cancelled =
             err && (p == "cancelled" || p.trim_start().starts_with("tool call cancelled by user"));
-        let has_detail = ui_detail.is_some();
         if let Some(e) = self
             .entries
             .iter_mut()
             .rev()
             .find(|e| e.tool_call_id.as_deref() == Some(id))
         {
-            e.tool_running = false;
-            e.tool_pending_approval = false;
             e.tool_elapsed = e.tool_started_at.take().map(|started| started.elapsed());
-            e.tool_cancelled = cancelled;
-            e.tool_error = err && !cancelled;
-            e.ui_detail = ui_detail;
-            if has_detail {
-                e.expanded = true;
-            }
+            e.tool_status = Some(if cancelled {
+                ToolStatus::Cancelled
+            } else if err {
+                ToolStatus::Failed
+            } else {
+                ToolStatus::Done
+            });
+            e.tool_payload = tool_payload_for(n, ui_detail, p);
             if !p.is_empty() {
                 e.text.push('\n');
                 e.text.push_str(p);
@@ -189,10 +187,14 @@ impl TuiState {
             e.touch();
         } else {
             let mut e = TranscriptEntry::new(Speaker::Tool, format!("{n}\n{p}"));
-            e.tool_cancelled = cancelled;
-            e.tool_error = err && !cancelled;
-            e.ui_detail = ui_detail;
-            e.expanded = has_detail;
+            e.tool_status = Some(if cancelled {
+                ToolStatus::Cancelled
+            } else if err {
+                ToolStatus::Failed
+            } else {
+                ToolStatus::Done
+            });
+            e.tool_payload = tool_payload_for(n, ui_detail, p);
             e.tool_call_id = Some(id.to_string());
             e.tool_parent_id = scope.parent_id;
             e.tool_depth = scope.depth;
@@ -274,6 +276,7 @@ impl TuiState {
     pub fn finish(&mut self, r: hilo_core::Result<TurnOutcome>) {
         self.flush_stream();
         self.running = false;
+        self.subagent = None;
         self.cancel_armed = false;
         self.cancel_tool_armed = false;
         self.pending = None;

@@ -1,0 +1,24 @@
+[package]
+name = "hilo-app"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Hilo GPUI desktop application shell and tabs"
+
+[lib]
+name = "hilo_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hilo-app"
+path = "src/main.rs"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+hilo-core = { path = "../../core" }
+hilo-desktop = { path = "../../desktop" }
+hilo-settings = { path = "../settings" }
+hilo-shared = { path = "../shared" }
+hilo-workspace = { path = "../workspace" }
+tokio = { version = "1", features = ["full"] }

@@ -40,6 +40,8 @@ pub enum UiEvent {
     AuthFinished(Result<LoginOutcome>),
     LogoutFinished(Result<(String, bool)>),
     UpdateProgress(String),
+    /// Live activity from a foreground `/subagent` run.
+    SubagentProgress(hilo_core::tools::types::SubagentActivity),
     UpdateFinished(Result<hilo_core::update::UpdateOutcome>),
     CompactionStarted,
     AutoCompactionFinished(CompactionOutcome),
@@ -178,11 +180,13 @@ impl AgentUi for ChannelUi {
     }
 
     fn on_tool_result(&mut self, call: &ToolCall, outcome: &ToolOutcome, scope: ToolScope) {
+        // Send the full result: the tool card is the presentation layer and
+        // decides how much to show (collapsed preview vs. expanded output).
         self.send(UiEvent::ToolResult {
             id: call.id.clone(),
             name: call.name.clone(),
             is_error: outcome.is_error,
-            preview: preview(&outcome.content),
+            preview: outcome.content.clone(),
             ui_detail: outcome.ui_detail.clone(),
             scope,
         });
@@ -313,19 +317,6 @@ fn compact(text: &str, max: usize) -> String {
     }
 }
 
-fn preview(text: &str) -> String {
-    let mut lines = text.lines().take(2);
-    let first = lines.next().unwrap_or_default();
-    let mut preview = compact(first, 160);
-    if let Some(second) = lines.next()
-        && !second.trim().is_empty()
-    {
-        preview.push('\n');
-        preview.push_str(&compact(second, 160));
-    }
-    preview
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,10 +325,5 @@ mod tests {
     fn compact_truncates_on_char_boundaries() {
         assert_eq!(compact("hello", 10), "hello");
         assert_eq!(compact("hello", 3), "hel…");
-    }
-
-    #[test]
-    fn preview_keeps_two_lines() {
-        assert_eq!(preview("one\ntwo\nthree"), "one\ntwo");
     }
 }

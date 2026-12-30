@@ -21,7 +21,6 @@ pub enum BindingAction {
     ToggleReasoning,
     Refresh,
     Interrupt,
-    ToggleSidebar,
 }
 
 impl BindingAction {
@@ -33,7 +32,6 @@ impl BindingAction {
             BindingAction::ToggleReasoning => &bindings.toggle_reasoning,
             BindingAction::Refresh => &bindings.refresh,
             BindingAction::Interrupt => &bindings.interrupt,
-            BindingAction::ToggleSidebar => &bindings.toggle_sidebar,
         }
     }
 }
@@ -51,14 +49,13 @@ pub fn matches(key: KeyEvent, chord: &KeyChord) -> bool {
 
 /// Return the configured action bound to this key event, if any.
 pub fn action_for_key(key: KeyEvent, bindings: &KeyBindingsConfig) -> Option<BindingAction> {
-    const ACTIONS: [BindingAction; 7] = [
+    const ACTIONS: [BindingAction; 6] = [
         BindingAction::Interrupt,
         BindingAction::Refresh,
         BindingAction::Search,
         BindingAction::CopyLatest,
         BindingAction::CopyCodeBlock,
         BindingAction::ToggleReasoning,
-        BindingAction::ToggleSidebar,
     ];
     ACTIONS
         .into_iter()
@@ -178,10 +175,6 @@ mod tests {
             action_for_key(key(KeyCode::Char('t'), KeyModifiers::CONTROL), &bindings),
             Some(BindingAction::ToggleReasoning)
         );
-        assert_eq!(
-            action_for_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL), &bindings),
-            Some(BindingAction::ToggleSidebar)
-        );
     }
 
     #[test]
@@ -204,7 +197,7 @@ mod tests {
     fn shifted_bindings_require_shift_and_function_keys_work() {
         let bindings = KeyBindingsConfig {
             copy_code_block: KeyChord::parse("ctrl+shift+c").unwrap(),
-            toggle_sidebar: KeyChord::parse("f2").unwrap(),
+            search: KeyChord::parse("f2").unwrap(),
             ..Default::default()
         };
         assert_eq!(
@@ -227,7 +220,7 @@ mod tests {
         );
         assert_eq!(
             action_for_key(key(KeyCode::F(2), KeyModifiers::NONE), &bindings),
-            Some(BindingAction::ToggleSidebar)
+            Some(BindingAction::Search)
         );
     }
 }

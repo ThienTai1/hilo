@@ -16,7 +16,7 @@ pub enum SpecialKey {
     End,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Composer {
     text: String,
     /// Cursor position in bytes, always on a char boundary.
@@ -51,6 +51,44 @@ impl Composer {
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
+    }
+
+    /// Remove up to `chars` characters immediately before the cursor and
+    /// insert `replacement` there. Used for inline slash-command and
+    /// `@file` completion without disturbing text after the cursor.
+    pub fn replace_before_cursor(&mut self, chars: usize, replacement: &str) {
+        let mut start = self.cursor;
+        for _ in 0..chars {
+            if start == 0 {
+                break;
+            }
+            start = prev_boundary(&self.text, start);
+        }
+        self.text.replace_range(start..self.cursor, replacement);
+        self.cursor = start + replacement.len();
+    }
+
+    /// Delete one word before the cursor (Ctrl/Alt-Backspace).
+    pub fn delete_word_before_cursor(&mut self) {
+        let mut start = self.cursor;
+        while start > 0 {
+            let prev = prev_boundary(&self.text, start);
+            if !self.text[prev..start].chars().all(char::is_whitespace) {
+                break;
+            }
+            start = prev;
+        }
+        while start > 0 {
+            let prev = prev_boundary(&self.text, start);
+            if self.text[prev..start].chars().all(char::is_whitespace) {
+                break;
+            }
+            start = prev;
+        }
+        if start != self.cursor {
+            self.text.replace_range(start..self.cursor, "");
+            self.cursor = start;
+        }
     }
 
     /// Apply a special key. Returns true when the key was consumed.
@@ -139,6 +177,27 @@ mod tests {
     fn enter_reports_submission() {
         let mut composer = Composer::default();
         assert!(composer.press(SpecialKey::Enter));
+    }
+
+    #[test]
+    fn replaces_text_before_cursor_and_keeps_suffix() {
+        let mut composer = Composer::default();
+        composer.insert_str("check @docs/gu later");
+        composer.press(SpecialKey::Home);
+        for _ in 0..14 {
+            composer.press(SpecialKey::Right);
+        }
+        composer.replace_before_cursor(8, "@docs/guide.md ");
+        assert_eq!(composer.text(), "check @docs/guide.md  later");
+        assert_eq!(composer.cursor(), "check @docs/guide.md ".len());
+    }
+
+    #[test]
+    fn deletes_word_before_cursor() {
+        let mut composer = Composer::default();
+        composer.insert_str("one two  ");
+        composer.delete_word_before_cursor();
+        assert_eq!(composer.text(), "one ");
     }
 
     #[test]

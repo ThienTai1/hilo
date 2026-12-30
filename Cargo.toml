@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/core", "crates/desktop", "crates/program", "crates/tui", "crates/gpui", "crates/mcp", "crates/web-v2"]
+members = [".", "crates/core", "crates/desktop", "crates/program", "crates/tui", "crates/mcp", "crates/web-v2", "crates/gui/app", "crates/gui/workspace", "crates/gui/search", "crates/gui/settings", "crates/gui/shared"]
 resolver = "3"
 
 [package]
@@ -35,10 +35,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 hilo-core = { path = "crates/core" }
-hilo-gui = { path = "crates/gpui" }
+hilo-desktop = { path = "crates/desktop" }
+hilo-app = { path = "crates/gui/app" }
 hilo-tui = { path = "crates/tui" }
 
 [dev-dependencies]
 tempfile = "3"
-hilo-desktop = { path = "crates/desktop" }
 hilo-web-v2 = { path = "crates/web-v2" }

@@ -13,17 +13,56 @@ pub enum Speaker {
     /// Full-width rule marking an automatic or manual compaction boundary.
     Divider,
 }
+/// Lifecycle of a tool card. Replaces the four independent status booleans so
+/// the states cannot conflict and the renderer can match exhaustively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolStatus {
+    PendingApproval,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl ToolStatus {
+    /// The tool is still in flight (approval prompt or execution).
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::PendingApproval | Self::Running)
+    }
+
+    /// The tool finished without being cancelled or failing.
+    pub fn is_success(self) -> bool {
+        matches!(self, Self::Done)
+    }
+
+    /// The tool finished with a failure (but not a cancellation).
+    pub fn is_failure(self) -> bool {
+        matches!(self, Self::Failed)
+    }
+
+    /// The tool can be retried from its saved bash command.
+    pub fn is_retryable(self) -> bool {
+        matches!(self, Self::Failed | Self::Cancelled)
+    }
+}
+
+/// Presentation payload for a finished tool: command/read output or a diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolPayload {
+    Text { detail: String },
+    Diff { path: Option<String>, body: String },
+}
+
 #[derive(Debug, Clone)]
 pub struct TranscriptEntry {
     pub speaker: Speaker,
     pub text: String,
-    pub tool_running: bool,
-    pub tool_error: bool,
     pub expanded: bool,
-    pub ui_detail: Option<String>,
+    /// Typed result payload; `None` until a result arrives.
+    pub tool_payload: Option<ToolPayload>,
     pub tool_call_id: Option<String>,
-    pub tool_pending_approval: bool,
-    pub tool_cancelled: bool,
+    /// Lifecycle; ignored for non-tool entries.
+    pub tool_status: Option<ToolStatus>,
     /// Original bash command for retrying a failed/cancelled tool card.
     pub tool_command: Option<String>,
     pub tool_started_at: Option<Instant>,
@@ -41,13 +80,10 @@ impl TranscriptEntry {
         Self {
             speaker: s,
             text: t.into(),
-            tool_running: false,
-            tool_error: false,
             expanded: false,
-            ui_detail: None,
+            tool_payload: None,
             tool_call_id: None,
-            tool_pending_approval: false,
-            tool_cancelled: false,
+            tool_status: None,
             tool_command: None,
             tool_started_at: None,
             tool_elapsed: None,
@@ -59,6 +95,44 @@ impl TranscriptEntry {
 
     pub(crate) fn touch(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Status of a tool card; non-tool entries have no status.
+    pub fn tool_status(&self) -> ToolStatus {
+        self.tool_status.unwrap_or(ToolStatus::Done)
+    }
+
+    /// The unified diff for `edit`/`write` cards, when one was captured.
+    pub fn diff_detail(&self) -> Option<&str> {
+        match self.tool_payload.as_ref() {
+            Some(ToolPayload::Diff { body, .. }) => Some(body.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Path for a diff payload, if it carries one.
+    pub fn diff_path(&self) -> Option<&str> {
+        match self.tool_payload.as_ref() {
+            Some(ToolPayload::Diff { path, .. }) => path.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Human-readable result lines shown when the card is expanded.
+    pub fn detail_lines(&self) -> Vec<&str> {
+        match self.tool_payload.as_ref() {
+            Some(ToolPayload::Text { detail }) => detail.lines().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Take the result line from the entry text (the content after the first
+    /// newline) for entries created without a typed payload.
+    pub fn raw_detail(&self) -> &str {
+        self.text
+            .split_once('\n')
+            .map(|(_, detail)| detail)
+            .unwrap_or("")
     }
 }
 /// One forkable point in the persisted session, shown in the message picker.

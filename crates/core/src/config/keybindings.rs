@@ -153,8 +153,6 @@ pub struct KeyBindingsConfig {
     pub refresh: KeyChord,
     #[serde(default = "default_key_interrupt")]
     pub interrupt: KeyChord,
-    #[serde(default = "default_key_toggle_sidebar")]
-    pub toggle_sidebar: KeyChord,
 }
 
 impl Default for KeyBindingsConfig {
@@ -166,13 +164,12 @@ impl Default for KeyBindingsConfig {
             toggle_reasoning: default_key_toggle_reasoning(),
             refresh: default_key_refresh(),
             interrupt: default_key_interrupt(),
-            toggle_sidebar: default_key_toggle_sidebar(),
         }
     }
 }
 
 impl KeyBindingsConfig {
-    pub fn entries(&self) -> [(&'static str, &KeyChord); 7] {
+    pub fn entries(&self) -> [(&'static str, &KeyChord); 6] {
         [
             ("search", &self.search),
             ("copy_latest", &self.copy_latest),
@@ -180,7 +177,6 @@ impl KeyBindingsConfig {
             ("toggle_reasoning", &self.toggle_reasoning),
             ("refresh", &self.refresh),
             ("interrupt", &self.interrupt),
-            ("toggle_sidebar", &self.toggle_sidebar),
         ]
     }
 
@@ -220,8 +216,4 @@ fn default_key_refresh() -> KeyChord {
 
 fn default_key_interrupt() -> KeyChord {
     KeyChord::parse("ctrl+c").expect("valid default key binding")
-}
-
-fn default_key_toggle_sidebar() -> KeyChord {
-    KeyChord::parse("ctrl+b").expect("valid default key binding")
 }

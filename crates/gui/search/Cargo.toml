@@ -1,0 +1,11 @@
+[package]
+name = "hilo-search"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Search, filters, and composer completion for the Hilo GUI"
+
+[dependencies]
+gpui = "0.3.0"
+hilo-core = { path = "../../core" }
+hilo-shared = { path = "../shared" }

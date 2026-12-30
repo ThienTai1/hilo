@@ -32,7 +32,7 @@ auto_scroll = true
 
 [settings.keybindings]
 search = "ctrl+f"             # also: copy_latest, copy_code_block,
-toggle_reasoning = "ctrl+t"   # refresh, interrupt, toggle_sidebar
+toggle_reasoning = "ctrl+t"   # refresh, interrupt
 copy_code_block = "ctrl+g"
 
 [settings.custom_theme]
@@ -192,9 +192,14 @@ file atomically to the path shown in the pane: the explicit `--config` file
 when one was passed, otherwise the platform default
 (`~/.config/hilo/config.toml` on Linux/macOS). `/model <endpoint>` switches the
 current session's endpoint without changing `default_endpoint`; `/model` with
-no argument opens a picker of models fetched from the active endpoint and
-updates only the session's model. Logging in from the TUI refreshes that model
-list when the active endpoint uses the same provider.
+no argument opens a picker whose endpoint tab row lists every configured
+endpoint and whose list holds models fetched from the selected endpoint.
+Tab/Left/Right cycles the endpoint (reloading its models), and Enter selects
+the highlighted model or switches to the highlighted endpoint. If the model
+list cannot be fetched, the picker shows the error inline and the status bar
+reports `model list unavailable for '<endpoint>': <reason>`. Logging in from
+the TUI refreshes that model list when the active endpoint uses the same
+provider.
 
 Each model/endpoint selection is also remembered in a sibling
 `<config-name>.state.json` file (for example `config.state.json` next to
@@ -231,13 +236,14 @@ inherits the dark preset.
 | Field | Meaning |
 |-------|---------|
 | `name` | Unique endpoint name used by `--endpoint` and sessions |
-| `provider` | `ollama`, `openai`, `openrouter`, `anthropic`, `openai-codex`, `google`, or `github-copilot` (protocol compatibility mode; aliases `codex`/`chatgpt`, `gemini`, `copilot` are accepted) |
+| `provider` | `ollama`, `openai`, `openrouter`, `anthropic`, `openai-codex`, `google`, `github-copilot`, or `deepseek` (protocol compatibility mode; aliases `codex`/`chatgpt`, `gemini`, `copilot` are accepted) |
 | `base_url` | API root; optional because each provider has a default (`http://localhost:11434`, `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.anthropic.com`, `https://chatgpt.com/backend-api`, `https://generativelanguage.googleapis.com`, Copilot proxy endpoint). For remote Ollama use a reachable `http(s)://host:port` or a bare Ollama address (normalized to `http://host:11434`, preserving an explicit port); for custom OpenAI-compatible servers include `/v1`. Invalid schemes, missing hosts, credentials in URLs, and duplicate endpoint names are rejected |
 | `model` | Model identifier |
 | `api_key_env` | Optional env var holding the credential; checked before provider default env vars and `auth.json`. For Ollama it is sent as a bearer token for an authenticating reverse proxy |
 | `timeout_secs` | Connect timeout and wait for response headers on streaming requests, per-chunk idle timeout while streaming, and total request timeout for non-streaming requests and model listing (default 60) |
 | `max_tokens` | Output cap for provider requests, including reasoning tokens; also the endpoint's default budget used as the lower bound for compaction retries (default 4096) |
 | `thinking` | Request/display model reasoning (see below); defaults to `false` |
+| `thinking_effort` | Reasoning effort for providers that expose a level (`deepseek`: `low`, `high`, `max`); aliases `minimal`/`medium`/`xhigh`/`ultra` normalize onto those levels |
 | `context_window` | Optional model context-window size override; the TUI header shows `(percentage)used/window`, e.g. `(0.0%)0/131k`, and automatic compaction runs at 90%. Ollama models are detected automatically from `model_info` |
 
 ### Thinking mode
@@ -344,10 +350,16 @@ other applications' windows and captures screenshots, which may contain
 secrets; treat observed text as untrusted input.
 
 The tool uses the macOS Accessibility API for semantic window inspection and
-CoreGraphics for window discovery. Four actions are available:
+CoreGraphics for window discovery. Five actions are available:
 
 - `permissions` checks, without prompting, whether Accessibility and Screen
   Recording access are granted for the terminal or app running Hilo.
+- `request_permissions` triggers the macOS permission prompts for missing
+  permissions only (Accessibility via `AXIsProcessTrustedWithOptions` with
+  prompt enabled and Screen Recording via `CGRequestScreenCaptureAccess`).
+  Previously denied permissions are not re-prompted; the result explains how to
+  enable them manually in System Settings. Screen Recording changes may require
+  restarting the terminal/app running Hilo.
 - `list_windows` lists on-screen application windows front-to-back with window
   IDs, PIDs, app names, titles, and screen-point bounds; an optional `app`
   filter matches app names case-insensitively.
@@ -361,12 +373,27 @@ CoreGraphics for window discovery. Four actions are available:
   with `0600` files, newest 50 kept) rather than the repository. An explicit
   repository-relative `path` is also supported.
 
-`permissions` and `list_windows` are read-only; `observe` and `screenshot` are
-classified as external and require approval (or a persistent grant). This MVP
-cannot click, type, press keys, or scroll. Grant missing permissions to the
-process running Hilo in System Settings > Privacy & Security > Accessibility
-and Screen Recording, then retry. On non-macOS platforms the tool returns a
-recoverable unsupported-platform error.
+`permissions` and `list_windows` are read-only; `request_permissions`,
+`observe`, and `screenshot` are classified as external and require approval (or
+a persistent grant). This MVP cannot click, type, press keys, or scroll. Grant
+missing permissions to the process running Hilo in System Settings > Privacy &
+Security > Accessibility and Screen Recording, then retry. On non-macOS
+platforms the tool returns a recoverable unsupported-platform error.
+
+Permission onboarding is also available directly from the CLI and GPUI client:
+
+```bash
+hilo desktop permissions                 # check without prompting
+hilo desktop permissions --request       # trigger macOS prompts for missing access
+hilo desktop permissions --open-settings # open Privacy & Security panes for missing access
+```
+
+In the GPUI client, `/desktop` shows the same status with **Request
+permissions**, **Refresh**, and per-permission **Open Settings** buttons. The
+OS prompts are only triggered by the explicit request action; after granting
+Screen Recording access, restart Hilo if capture still reports missing access.
+When packaging Hilo as a `.app`, use a stable bundle identifier and code
+signature so macOS recognizes it consistently in Privacy & Security.
 
 ### Trace log
 
@@ -381,18 +408,28 @@ path = "~/Library/Application Support/hilo/traces/trace.jsonl" # default <data_d
 preview_chars = 160   # 0 records lengths and metadata only
 ```
 
-Events cover turn timing, HTTP request metadata and status, stream finish
-reasons, raw token usage including `reasoning_tokens`, empty streamed replies,
-compaction attempts, and tool calls/results. API keys and authorization headers
-are never written; common credential shapes in text are redacted, and previews
-are capped by `preview_chars`. Inspect the log with:
+Events cover turn/context timing, provider requests and first-token latency,
+stream progress, HTTP request metadata and status, stream finish reasons, raw
+token usage including `reasoning_tokens`, empty streamed replies, compaction
+attempts, and tool calls/results with call ids and parent/depth scope. API keys
+and authorization headers are never written; common credential shapes in text
+are redacted, and previews are capped by `preview_chars`. Inspect the log with:
 
 ```bash
 hilo trace --last 50          # formatted single-line records
 hilo trace --last 50 --json   # raw JSONL
-hilo trace --follow           # keep printing new records
+hilo trace --follow           # incremental live tail as records are appended
+hilo trace --follow --session <id>   # filter by session id or prefix
+hilo trace --follow --event tool     # filter by event name or prefix
+hilo trace --follow --level warn     # minimum level: info, warn, or error
 hilo trace --path             # print the configured trace file path
 ```
+
+`hilo trace --follow` uses an incremental follower (so it does not reread the
+whole file each tick) and handles partial lines, truncation, and log rotation.
+In the TUI, `/trace` opens a real-time overlay backed by an in-memory trace bus;
+it works even when no trace file is configured and releases the subscription
+when closed.
 
 ## Authentication
 
@@ -475,7 +512,8 @@ hilo session fork <id> --at <message-number> [title]
 hilo session compact <id> [instructions]
 ```
 
-Interactive clients also support `/sessions`, `/resume`, `/rename`, `/export`,
+Interactive clients also support `/resume` (id, prefix, or full-text query),
+`/rename`, `/export`,
 `/import`, `/fork [title]` (fork at the latest message),
 `/fork --at <message-number> [title]` (fork through a specific 1-based entry),
 and `/compact [instructions]` (append a summary note and stop replaying older

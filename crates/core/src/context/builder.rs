@@ -75,16 +75,29 @@ impl ContextBuilder {
             .iter()
             .rposition(|entry| matches!(entry.kind, EntryKind::Note { .. }))
             .unwrap_or(0);
+        // Reasoning stays out of assistant *content* (it is presentation-only
+        // and must not read as a committed answer), but DeepSeek requires the
+        // previous turn's `reasoning_content` back when `tools` is present. We
+        // carry it on the following assistant message's `reasoning` field and
+        // only the DeepSeek adapter emits it.
+        let mut pending_reasoning: Option<String> = None;
         for entry in &session.entries[start..] {
             match &entry.kind {
-                EntryKind::User { content } => messages.push(Message::user(content.clone())),
+                EntryKind::User { content } => {
+                    pending_reasoning = None;
+                    messages.push(Message::user(content.clone()));
+                }
                 EntryKind::Assistant {
                     content,
                     tool_calls,
-                } => messages.push(Message::assistant_with_tools(
-                    content.clone(),
-                    tool_calls.clone(),
-                )),
+                } => {
+                    let mut message =
+                        Message::assistant_with_tools(content.clone(), tool_calls.clone());
+                    if let Some(reasoning) = pending_reasoning.take() {
+                        message = message.with_reasoning(reasoning);
+                    }
+                    messages.push(message);
+                }
                 EntryKind::ToolResult {
                     tool_call_id,
                     tool_name,
@@ -95,10 +108,11 @@ impl ContextBuilder {
                     tool_name.clone(),
                     content.clone(),
                 )),
-                // Reasoning is presentation-only history: never replay it as
-                // assistant content, or the model may treat private thoughts as
-                // committed answers.
-                EntryKind::Reasoning { .. } => {}
+                // Never replayed as assistant content; the DeepSeek adapter may
+                // emit it as `reasoning_content`.
+                EntryKind::Reasoning { content } => {
+                    pending_reasoning = Some(content.clone());
+                }
                 EntryKind::Note { content } => messages.push(Message::system(format!(
                     "Compacted session summary:\n{content}"
                 ))),

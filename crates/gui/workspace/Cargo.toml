@@ -1,0 +1,20 @@
+[package]
+name = "hilo-workspace"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Session workspace view for the Hilo GUI"
+
+[dependencies]
+async-trait = "0.1"
+gpui = "0.3.0"
+hilo-core = { path = "../../core" }
+hilo-desktop = { path = "../../desktop" }
+hilo-search = { path = "../search" }
+hilo-settings = { path = "../settings" }
+hilo-shared = { path = "../shared" }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+tempfile = "3"

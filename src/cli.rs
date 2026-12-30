@@ -25,7 +25,7 @@ mod chat;
 mod commands;
 mod ui;
 
-pub use args::{AuthCommand, Cli, Command, SessionCommand};
+pub use args::{AuthCommand, Cli, Command, DesktopCommand, SessionCommand};
 pub use commands::run;
 
 #[cfg(test)]

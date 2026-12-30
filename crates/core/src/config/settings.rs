@@ -17,7 +17,7 @@ pub struct SettingsConfig {
     #[serde(default)]
     pub custom_theme: CustomTheme,
     /// Start sessions with the reasoning view visible. Runtime toggling via
-    /// Ctrl+T or `/reasoning` does not rewrite the file.
+    /// Ctrl+T does not rewrite the file.
     #[serde(default)]
     pub show_reasoning: bool,
     /// Show the context-window usage next to endpoint/model in the TUI header.

@@ -285,6 +285,35 @@ impl Provider for SlowProvider {
     }
 }
 
+/// Hangs before returning a stream, like an endpoint still loading a model or
+/// waiting to flush response headers.
+struct PendingRequestProvider;
+
+#[async_trait]
+impl Provider for PendingRequestProvider {
+    fn name(&self) -> &str {
+        "pending"
+    }
+
+    fn model(&self) -> &str {
+        "pending-model"
+    }
+
+    fn kind(&self) -> &'static str {
+        "mock"
+    }
+
+    async fn chat(&self, _request: ChatRequest) -> hilo::Result<ChatResponse> {
+        pending::<()>().await;
+        unreachable!()
+    }
+
+    async fn stream_chat(&self, _request: ChatRequest) -> hilo::Result<ProviderStream> {
+        pending::<()>().await;
+        unreachable!()
+    }
+}
+
 struct TestUi {
     text: String,
     reasoning: String,
@@ -978,6 +1007,35 @@ async fn cancellation_during_streaming_returns_cancelled() {
         1,
         "only the user entry was persisted"
     );
+}
+
+#[tokio::test]
+async fn cancellation_while_provider_request_is_pending_returns_cancelled() {
+    let (dir, store, mut session) = setup();
+    let agent = build_agent(
+        Arc::new(PendingRequestProvider),
+        dir.path(),
+        RuntimeConfig::default(),
+    );
+    let mut ui = TestUi::default();
+    let cancellation = Cancellation::new();
+    let cancel = cancellation.clone();
+
+    let handle = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        cancel.cancel();
+    });
+
+    let error = tokio::time::timeout(
+        Duration::from_secs(2),
+        agent.run_turn_with_cancel(&store, &mut session, "wait", None, &mut ui, &cancellation),
+    )
+    .await
+    .expect("cancellation must interrupt a pending provider request")
+    .unwrap_err();
+    handle.await.unwrap();
+
+    assert!(matches!(error, HiloError::Cancelled));
 }
 
 #[tokio::test]

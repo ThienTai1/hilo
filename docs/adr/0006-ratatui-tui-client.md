@@ -24,7 +24,7 @@ Add a full-screen Ratatui/crossterm client behind `--tui`.
 - Cancellation is cooperative via a shared `watch` signal, not task abortion.
   The agent returns `HiloError::Cancelled` and persists cancelled tool results.
 - The TUI replays persisted session entries when resuming.
-- Slash commands (`/help`, `/model`, `/settings`, `/clear`, `/reasoning`,
+- Slash commands (`/help`, `/model`, `/settings`, `/clear`,
   `/quit`) are presentation commands. `/model` updates session metadata to
   another configured endpoint; `/settings` edits runtime and permission values
   and asks `App` to validate and write the TOML config atomically. Model and

@@ -179,6 +179,22 @@ max_tokens = 4096
 # max_tokens = 4096
 # thinking = true
 
+# DeepSeek: OpenAI-compatible API with its own credential slot.
+# base_url defaults to https://api.deepseek.com/v1 when omitted.
+# Run `hilo auth login deepseek` or set DEEPSEEK_API_KEY.
+# DeepSeek thinking mode is enabled by default; set `thinking = false` to
+# disable, and `thinking_effort` to choose low/high/max (default is high).
+# [[endpoints]]
+# name = "deepseek"
+# provider = "deepseek"
+# model = "deepseek-chat"
+# thinking = true
+# thinking_effort = "high"
+# timeout_secs = 120
+# max_tokens = 8192
+# context_window = 131072
+# thinking = false
+
 # Anthropic Messages API (API key or Claude Pro/Max OAuth via `hilo auth login anthropic`).
 # [[endpoints]]
 # name = "claude"
@@ -246,7 +262,8 @@ max_tokens = 4096
 # Opt-in read-only macOS desktop observation tool: `desktop_use`.
 # Disabled by default because it reads other applications' windows and can
 # capture screenshots, which may contain secrets. Requires Accessibility and
-# Screen Recording permission for the terminal/app running Hilo. Also
-# configurable with HILO_DESKTOP_ENABLED=true.
+# Screen Recording permission for the terminal/app running Hilo; the tool's
+# `request_permissions` action can trigger the macOS prompts. Also configurable
+# with HILO_DESKTOP_ENABLED=true.
 # [desktop]
 # enabled = false

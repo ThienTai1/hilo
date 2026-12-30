@@ -97,13 +97,10 @@ pub enum SlashCommand {
     Server(Option<String>),
     Settings,
     Clear,
-    Sidebar,
     Quit,
-    Reasoning,
     Login(Option<String>),
     Logout(Option<String>),
     New,
-    Sessions(Option<String>),
     Resume(Option<String>),
     Rename(Option<String>),
     Export(Option<String>),
@@ -122,6 +119,7 @@ pub enum SlashCommand {
     Git,
     Permissions,
     Status,
+    Trace,
     Unknown(String),
 }
 
@@ -145,13 +143,10 @@ impl SlashCommand {
             "server" | "ollama" => Self::Server(argument),
             "settings" | "config" if argument.is_none() => Self::Settings,
             "clear" if argument.is_none() => Self::Clear,
-            "sidebar" if argument.is_none() => Self::Sidebar,
             "quit" if argument.is_none() => Self::Quit,
-            "reasoning" | "think" if argument.is_none() => Self::Reasoning,
             "login" => Self::Login(argument),
             "logout" => Self::Logout(argument),
             "new" if argument.is_none() => Self::New,
-            "sessions" => Self::Sessions(argument),
             "resume" => Self::Resume(argument),
             "rename" => Self::Rename(argument),
             "export" => Self::Export(argument),
@@ -170,6 +165,7 @@ impl SlashCommand {
             "git" if argument.is_none() => Self::Git,
             "permissions" | "perms" if argument.is_none() => Self::Permissions,
             "status" | "metrics" if argument.is_none() => Self::Status,
+            "trace" if argument.is_none() => Self::Trace,
             _ => Self::Unknown(input.to_string()),
         })
     }
@@ -301,10 +297,6 @@ mod tests {
         );
         assert_eq!(SlashCommand::parse("/clear"), Some(SlashCommand::Clear));
         assert_eq!(SlashCommand::parse("/quit"), Some(SlashCommand::Quit));
-        assert_eq!(
-            SlashCommand::parse("/reasoning"),
-            Some(SlashCommand::Reasoning)
-        );
         assert_eq!(
             SlashCommand::parse("/login claude"),
             Some(SlashCommand::Login(Some("claude".into())))

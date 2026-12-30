@@ -19,6 +19,7 @@ use hilo_core::{
     session::Session,
 };
 use std::{
+    collections::VecDeque,
     io,
     path::{Path, PathBuf},
     sync::{

@@ -74,8 +74,7 @@ impl TuiState {
                     .rev()
                     .find(|entry| entry.tool_call_id.as_deref() == Some(&id))
                 {
-                    entry.tool_cancelled = true;
-                    entry.tool_error = false;
+                    entry.tool_status = Some(ToolStatus::Cancelled);
                     entry.touch();
                 }
             }
@@ -115,7 +114,28 @@ impl TuiState {
                     self.pending = None;
                 }
             }
+            UiEvent::SubagentProgress(activity) => self.subagent_activity(activity),
             UiEvent::Finished { .. } => {}
+        }
+    }
+}
+
+impl TuiState {
+    /// Fold one subagent activity event into the live progress block.
+    pub fn subagent_activity(&mut self, activity: hilo_core::tools::types::SubagentActivity) {
+        use hilo_core::tools::types::SubagentActivity;
+        let Some(state) = self.subagent.as_mut() else {
+            return;
+        };
+        match activity {
+            SubagentActivity::Step(_) => {}
+            SubagentActivity::ToolFinished { ok, .. } => {
+                state.tools += 1;
+                if !ok {
+                    state.errors += 1;
+                }
+            }
+            SubagentActivity::Text(_) => {}
         }
     }
 }

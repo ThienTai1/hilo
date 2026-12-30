@@ -51,10 +51,12 @@ impl Agent {
 
     /// Run one user turn with cooperative cancellation and mid-turn steering.
     ///
-    /// A steering message is injected as a user entry after the current
-    /// assistant response and all of its tool calls finish, before the next
-    /// model request. Messages that arrive when the model would otherwise stop
-    /// keep the same turn running so the model can respond to them.
+    /// A steering message preempts the active model stream or tool as soon as
+    /// it arrives. The interrupted work is finalized (with cancelled results
+    /// for any unfinished tool calls so history stays valid), the user message
+    /// is appended, and the next model request is sent immediately. Messages
+    /// that arrive when the model would otherwise stop keep the same turn
+    /// running so the model can respond to them.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_turn_with_steering<U: AgentUi>(
         &self,
@@ -68,11 +70,14 @@ impl Agent {
     ) -> Result<TurnOutcome> {
         let started = Instant::now();
         let session_id = session.meta.id.clone();
+        let turn_suffix = uuid::Uuid::new_v4().simple().to_string();
+        let turn_id = format!("t-{}", &turn_suffix[..8]);
         if trace::enabled() {
             trace::event(
                 "turn.start",
                 json!({
                     "session": session_id,
+                    "turn": turn_id,
                     "endpoint": self.provider.name(),
                     "provider": self.provider.kind(),
                     "model": self.provider.model(),
@@ -82,8 +87,9 @@ impl Agent {
                 }),
             );
         }
-        let result = self
-            .run_turn_inner(
+        let result = trace::scope(
+            trace::TraceContext::new(&session_id, &turn_id),
+            self.run_turn_inner(
                 store,
                 session,
                 input,
@@ -91,8 +97,9 @@ impl Agent {
                 ui,
                 cancellation,
                 steering,
-            )
-            .await;
+            ),
+        )
+        .await;
         if trace::enabled() {
             let elapsed_ms = started.elapsed().as_millis() as u64;
             match &result {
@@ -100,6 +107,7 @@ impl Agent {
                     "turn.end",
                     json!({
                         "session": session_id,
+                        "turn": turn_id,
                         "outcome": "ok",
                         "text_chars": outcome.text.chars().count(),
                         "empty": outcome.text.trim().is_empty(),
@@ -113,6 +121,7 @@ impl Agent {
                     "turn.error",
                     json!({
                         "session": session_id,
+                        "turn": turn_id,
                         "outcome": "error",
                         "error": error.to_string(),
                         "elapsed_ms": elapsed_ms,
@@ -185,9 +194,8 @@ impl Agent {
                 }
             }
 
-            // A steering message waits for the previous assistant response and
-            // every tool call from it. Inject one message per request, matching
-            // Pi's default one-at-a-time steering mode.
+            // Any user messages that arrived while the previous request or
+            // tool ran are appended now and included in the next request.
             self.inject_steering(store, session, ui, steering)?;
 
             let messages = self
@@ -201,8 +209,42 @@ impl Agent {
             };
 
             request_index += 1;
+            if trace::enabled() {
+                let context_chars: usize = request
+                    .messages
+                    .iter()
+                    .map(|message| {
+                        message.content.chars().count()
+                            + message.reasoning.chars().count()
+                            + message
+                                .tool_calls
+                                .iter()
+                                .map(|call| {
+                                    call.name.chars().count()
+                                        + call.arguments.to_string().chars().count()
+                                })
+                                .sum::<usize>()
+                    })
+                    .sum();
+                trace::event(
+                    "context.assembled",
+                    json!({
+                        "request": request_index,
+                        "messages": request.messages.len(),
+                        "tools": request.tools.len(),
+                        "chars": context_chars,
+                    }),
+                );
+            }
             let response = self
-                .stream_response(request, ui, cancellation, &session.meta.id, request_index)
+                .stream_response(
+                    request,
+                    ui,
+                    cancellation,
+                    &session.meta.id,
+                    request_index,
+                    steering,
+                )
                 .await?;
             ui.on_response_accepted();
             ui.on_usage(&response.usage);
@@ -237,13 +279,25 @@ impl Agent {
                     },
                 )?;
             }
-            store.append(
-                session,
-                EntryKind::Assistant {
-                    content: response.text.clone(),
-                    tool_calls: response.tool_calls.clone(),
-                },
-            )?;
+            if !(response.interrupted
+                && response.text.trim().is_empty()
+                && response.tool_calls.is_empty())
+            {
+                store.append(
+                    session,
+                    EntryKind::Assistant {
+                        content: response.text.clone(),
+                        tool_calls: response.tool_calls.clone(),
+                    },
+                )?;
+            }
+
+            if response.interrupted {
+                // A new user message cut the stream short. The loop's next
+                // iteration appends it and immediately resends to the model.
+                last_context_tokens = response_tokens;
+                continue;
+            }
 
             if response.tool_calls.is_empty() {
                 let mut compacted = false;
@@ -274,17 +328,39 @@ impl Agent {
             last_context_tokens = response_tokens;
 
             let calls = response.tool_calls;
+            let mut preempted = false;
             for (index, call) in calls.iter().enumerate() {
                 total_tool_calls += 1;
                 if cancellation.is_cancelled() {
                     self.persist_cancelled_calls(store, session, ui, &calls[index..])?;
                     return Err(HiloError::Cancelled);
                 }
+                if !steering.is_empty() {
+                    // A new user message arrived before this call started:
+                    // cancel the rest of the batch so the conversation stays
+                    // valid and immediately resend with the user message.
+                    self.persist_cancelled_calls(store, session, ui, &calls[index..])?;
+                    preempted = true;
+                    break;
+                }
 
-                match self
-                    .execute_call(call, ui, cancellation, ToolScope::root())
-                    .await
-                {
+                let mut interrupted_by_steering = false;
+                let result = {
+                    let call_future = self.execute_call(call, ui, cancellation, ToolScope::root());
+                    tokio::pin!(call_future);
+                    tokio::select! {
+                        biased;
+                        // Poll the tool first so it captures its cancellation
+                        // generation before a steering arrival cancels it.
+                        result = &mut call_future => result,
+                        _ = steering.wait_nonempty() => {
+                            interrupted_by_steering = true;
+                            cancellation.cancel_tool();
+                            call_future.await
+                        }
+                    }
+                };
+                match result {
                     Ok(outcome) => {
                         store.append(
                             session,
@@ -302,12 +378,20 @@ impl Agent {
                     }
                     Err(error) => return Err(error),
                 }
+                if interrupted_by_steering {
+                    self.persist_cancelled_calls(store, session, ui, &calls[index + 1..])?;
+                    preempted = true;
+                    break;
+                }
+            }
+            if preempted {
+                continue;
             }
         }
     }
 
-    /// Append one steering message to the session and notify the UI. Called
-    /// only at request boundaries so tool call/result pairs stay intact.
+    /// Append every pending steering message to the session and notify the UI.
+    /// Called only at request boundaries so tool call/result pairs stay intact.
     fn inject_steering<U: AgentUi>(
         &self,
         store: &SessionStore,
@@ -315,25 +399,24 @@ impl Agent {
         ui: &mut U,
         steering: &Steering,
     ) -> Result<()> {
-        let Some(message) = steering.pop() else {
-            return Ok(());
-        };
-        if trace::enabled() {
-            trace::event(
-                "turn.steer",
-                json!({
-                    "session": session.meta.id,
-                    "prompt": trace::preview(&message),
-                }),
-            );
+        for message in steering.drain() {
+            if trace::enabled() {
+                trace::event(
+                    "turn.steer",
+                    json!({
+                        "session": session.meta.id,
+                        "prompt": trace::preview(&message),
+                    }),
+                );
+            }
+            store.append(
+                session,
+                EntryKind::User {
+                    content: message.clone(),
+                },
+            )?;
+            ui.on_steering(&message);
         }
-        store.append(
-            session,
-            EntryKind::User {
-                content: message.clone(),
-            },
-        )?;
-        ui.on_steering(&message);
         Ok(())
     }
 

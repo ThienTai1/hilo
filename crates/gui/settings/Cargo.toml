@@ -1,0 +1,12 @@
+[package]
+name = "hilo-settings"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Settings, models, permissions, accounts, and desktop observation for the Hilo GUI"
+
+[dependencies]
+gpui = "0.3.0"
+hilo-core = { path = "../../core" }
+hilo-desktop = { path = "../../desktop" }
+hilo-shared = { path = "../shared" }

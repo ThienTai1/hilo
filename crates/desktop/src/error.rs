@@ -32,6 +32,9 @@ pub enum DesktopError {
     #[error("window screenshot failed: {0}")]
     Screenshot(String),
 
+    #[error("failed to open System Settings: {0}")]
+    Settings(String),
+
     #[error("desktop operation timed out after {0}s")]
     Timeout(u64),
 

@@ -34,6 +34,7 @@ impl TuiState {
             && !self.mcp_open
             && !self.help_open
             && !self.status_open
+            && !self.trace_open
             && !self.session_picker_open
             && !self.model_picker_open
             && !self.fork_picker_open

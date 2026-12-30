@@ -26,8 +26,7 @@ fn cancelled_bash_result_is_marked_cancelled_not_failed() {
         None,
     );
     let entry = &s.entries[0];
-    assert!(entry.tool_cancelled);
-    assert!(!entry.tool_error);
+    assert_eq!(entry.tool_status(), ToolStatus::Cancelled);
     assert_eq!(entry.tool_command.as_deref(), Some("sleep 10"));
 }
 
@@ -93,7 +92,7 @@ fn resumed_session_restores_bash_commands_for_retry() {
         .find(|entry| entry.speaker == Speaker::Tool)
         .unwrap();
     assert_eq!(entry.tool_command.as_deref(), Some("make test"));
-    assert!(entry.tool_cancelled);
+    assert_eq!(entry.tool_status(), ToolStatus::Cancelled);
     s.transcript_focus = true;
     s.focused_entry = s
         .entries

@@ -15,6 +15,8 @@ Hilo talks to models through a provider-independent contract
 - `github-copilot` — GitHub Copilot catalog/token wrapper that routes Claude
   models to the Anthropic Messages adapter and other models to the
   OpenAI-compatible adapter
+- `deepseek` — DeepSeek's OpenAI-compatible `/chat/completions` and `/models`
+  API with its own `deepseek` credential slot
 
 All support streaming text, streamed tool calls, usage reporting, and
 error propagation. All normalise model reasoning into `StreamEvent::Reasoning`
@@ -52,6 +54,7 @@ Provider IDs and aliases:
 | `google` | `gemini` | Gemini API key, Google AI Ultra OAuth |
 | `github-copilot` | `copilot` | API token, GitHub device OAuth |
 | `openrouter` | — | API key, OpenRouter OAuth |
+| `deepseek` | — | API key |
 
 The same login/logout commands are available inside the interactive CLI
 (`/login [provider]`, `/logout [provider]`) and the TUI (`/login [provider]`,

@@ -339,6 +339,13 @@ fn settings_modal_toggles_and_cycles_display_options() {
     press(&mut state, KeyCode::Down);
     assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
     assert!(state.settings.values.thinking);
+    // The thinking-effort choice row sits directly after the thinking toggle.
+    press(&mut state, KeyCode::Down);
+    assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
+    assert_eq!(
+        state.settings.values.thinking_effort.as_deref(),
+        Some("low")
+    );
     press(&mut state, KeyCode::Down);
     assert!(matches!(press(&mut state, KeyCode::Enter), Action::None));
     assert_eq!(
@@ -599,4 +606,66 @@ fn numeric_setting_edit_validates_before_committing() {
     press(&mut state, KeyCode::Enter);
     assert!(state.settings.editing.is_none());
     assert_eq!(state.settings.values.max_tool_iterations, 7);
+}
+
+#[test]
+fn picker_cycles_endpoints_and_reloads_their_models() {
+    let mut state = state();
+    state.input = "/model".into();
+    press(&mut state, KeyCode::Enter);
+    assert!(state.model_picker_open);
+    assert_eq!(state.model_picker_endpoint_name(), "local");
+
+    // Tab advances to the next configured endpoint and asks for its models.
+    assert!(matches!(press(&mut state, KeyCode::Tab), Action::LoadModels(name) if name == "cloud"));
+    assert_eq!(state.model_picker_endpoint_name(), "cloud");
+    assert!(state.models_loading);
+    assert!(state.models.is_empty());
+
+    // Wrapping forward from the last endpoint returns to the first.
+    assert!(matches!(press(&mut state, KeyCode::Tab), Action::LoadModels(name) if name == "local"));
+    assert_eq!(state.model_picker_endpoint_name(), "local");
+
+    // Left goes backwards as well.
+    assert!(
+        matches!(press(&mut state, KeyCode::Left), Action::LoadModels(name) if name == "cloud")
+    );
+}
+
+#[test]
+fn picker_enter_on_another_endpoint_switches_endpoint() {
+    let mut state = state();
+    state.input = "/model".into();
+    press(&mut state, KeyCode::Enter);
+    press(&mut state, KeyCode::Tab);
+    state.models = vec!["gpt-4o-mini".into()];
+    assert!(
+        matches!(press(&mut state, KeyCode::Enter), Action::SwitchModel(name) if name == "cloud")
+    );
+    assert!(!state.model_picker_open);
+}
+
+#[test]
+fn picker_enter_on_active_endpoint_selects_its_model() {
+    let mut state = state();
+    state.input = "/model".into();
+    press(&mut state, KeyCode::Enter);
+    assert!(
+        matches!(press(&mut state, KeyCode::Enter), Action::SelectModel(name) if name == "qwen2.5")
+    );
+    assert!(!state.model_picker_open);
+}
+
+#[test]
+fn model_list_failure_is_reported_as_a_status_notice() {
+    let mut state = state();
+    state.open_model_picker();
+    let error = hilo_core::HiloError::Provider("missing API key".into());
+    state.apply_event(UiEvent::Models(Err(error)));
+    assert!(state.models_error.is_some());
+    assert!(
+        state.status.contains("model list unavailable") && state.status.contains("missing API key"),
+        "status should surface the failure: {}",
+        state.status
+    );
 }

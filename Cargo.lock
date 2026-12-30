@@ -2848,9 +2848,9 @@ dependencies = [
  "dirs",
  "dotenvy",
  "futures-util",
+ "hilo-app",
  "hilo-core",
  "hilo-desktop",
- "hilo-gui",
  "hilo-tui",
  "hilo-web-v2",
  "p256",
@@ -2868,6 +2868,20 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "hilo-app"
+version = "0.2.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "hilo-core",
+ "hilo-desktop",
+ "hilo-settings",
+ "hilo-shared",
+ "hilo-workspace",
+ "tokio",
 ]
 
 [[package]]
@@ -2912,20 +2926,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hilo-gui"
-version = "0.2.0"
-dependencies = [
- "async-trait",
- "gpui",
- "gpui_platform",
- "hilo-core",
- "hilo-desktop",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "hilo-mcp"
 version = "0.1.0"
 dependencies = [
@@ -2945,6 +2945,32 @@ dependencies = [
  "rquickjs",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "hilo-search"
+version = "0.2.0"
+dependencies = [
+ "gpui",
+ "hilo-core",
+ "hilo-shared",
+]
+
+[[package]]
+name = "hilo-settings"
+version = "0.2.0"
+dependencies = [
+ "gpui",
+ "hilo-core",
+ "hilo-desktop",
+ "hilo-shared",
+]
+
+[[package]]
+name = "hilo-shared"
+version = "0.2.0"
+dependencies = [
+ "gpui",
 ]
 
 [[package]]
@@ -2976,6 +3002,22 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "url",
+]
+
+[[package]]
+name = "hilo-workspace"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "gpui",
+ "hilo-core",
+ "hilo-desktop",
+ "hilo-search",
+ "hilo-settings",
+ "hilo-shared",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -159,6 +159,20 @@ impl TuiState {
                     self.cancel_tool_armed = false;
                     return Action::None;
                 }
+                "trace" => {
+                    if argument.is_some() {
+                        self.status = "usage: /trace".into();
+                        return Action::None;
+                    }
+                    self.trace_open = true;
+                    self.trace_follow = true;
+                    self.trace_scroll = 0;
+                    self.trace_lines.clear();
+                    self.palette_dismissed = true;
+                    self.cancel_armed = false;
+                    self.cancel_tool_armed = false;
+                    return Action::None;
+                }
                 "settings" | "config" => {
                     self.settings.open = true;
                     return Action::None;
@@ -175,20 +189,10 @@ impl TuiState {
                     self.transcript_cache.borrow_mut().invalidate();
                     return Action::None;
                 }
-                "reasoning" | "think" => {
-                    self.toggle_reasoning();
-                    return Action::None;
-                }
                 "login" => return Action::Login(argument),
                 "logout" => return Action::Logout(argument),
                 "quit" => return Action::Quit,
                 "new" => return Action::NewSession,
-                "sessions" => {
-                    return match argument {
-                        Some(query) => Action::SearchSessions(query),
-                        None => Action::OpenSessions,
-                    };
-                }
                 "resume" => {
                     return match argument {
                         Some(id) => Action::ResumeSession(id),
@@ -241,7 +245,7 @@ impl TuiState {
                     } else if let Some(index) = self
                         .entries
                         .iter()
-                        .rposition(|entry| entry.ui_detail.is_some())
+                        .rposition(|entry| entry.diff_detail().is_some())
                     {
                         index
                     } else {
@@ -251,7 +255,7 @@ impl TuiState {
                     if self
                         .entries
                         .get(entry)
-                        .is_some_and(|item| item.ui_detail.is_some())
+                        .is_some_and(|item| item.diff_detail().is_some())
                     {
                         self.diff_entry = Some(entry);
                         self.diff_scroll = 0;
@@ -373,27 +377,13 @@ impl TuiState {
                     if let Some(name) = argument {
                         return Action::SwitchModel(name);
                     }
-                    self.model_picker_selected = self
-                        .endpoints
-                        .iter()
-                        .position(|endpoint| endpoint.name == self.endpoint)
-                        .unwrap_or(0);
-                    self.model_picker_open = true;
-                    self.models_loading = true;
-                    self.models_error = None;
-                    return Action::LoadModels(self.endpoint.clone());
+                    self.open_model_picker();
+                    return Action::LoadModels(self.model_picker_endpoint_name());
                 }
                 "server" | "ollama" => {
                     let Some(arg) = argument else {
-                        self.model_picker_selected = self
-                            .endpoints
-                            .iter()
-                            .position(|endpoint| endpoint.name == self.endpoint)
-                            .unwrap_or(0);
-                        self.model_picker_open = true;
-                        self.models_loading = true;
-                        self.models_error = None;
-                        return Action::LoadModels(self.endpoint.clone());
+                        self.open_model_picker();
+                        return Action::LoadModels(self.model_picker_endpoint_name());
                     };
                     let mut parts = arg.split_whitespace();
                     match (parts.next(), parts.next(), parts.next()) {
@@ -456,12 +446,19 @@ impl TuiState {
                                 "usage: /subagent [--bg] [@endpoint[/model]] <prompt>".to_string();
                             return Action::None;
                         }
-                        let (endpoint, model) = match target.split_once('/') {
-                            Some((endpoint, model)) if !endpoint.is_empty() => (
+                        // Accept both `@endpoint/model` and `@endpoint:model`.
+                        // The colon form is natural for Ollama tags such as
+                        // `@ollama:qwen2.5:latest`.
+                        let split = target
+                            .split_once('/')
+                            .or_else(|| target.split_once(':'))
+                            .filter(|(endpoint, _)| !endpoint.is_empty());
+                        let (endpoint, model) = match split {
+                            Some((endpoint, model)) => (
                                 Some(endpoint.to_string()),
                                 (!model.is_empty()).then(|| model.to_string()),
                             ),
-                            _ => (Some(target.to_string()), None),
+                            None => (Some(target.to_string()), None),
                         };
                         (endpoint, model, prompt.to_string())
                     } else {
@@ -494,14 +491,6 @@ impl TuiState {
                 _ => {}
             }
         }
-        self.record_prompt_history(&prompt);
-        self.push_user(prompt.clone());
-        self.running = true;
-        self.status = "working…".into();
-        self.turn_usage = TokenUsage::default();
-        self.turn_started = Some(Instant::now());
-        self.turn_elapsed = None;
-        self.turn_tool_calls = 0;
-        Action::Submit(prompt)
+        self.submit_prompt(prompt)
     }
 }

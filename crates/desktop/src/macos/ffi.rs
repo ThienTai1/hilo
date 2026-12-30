@@ -11,6 +11,7 @@ use std::ffi::c_void;
 
 use core_foundation::array::CFArrayRef;
 use core_foundation::base::{Boolean, CFTypeRef};
+use core_foundation::dictionary::CFDictionaryRef;
 use core_foundation::string::CFStringRef;
 
 pub type Pid = i32;
@@ -26,6 +27,8 @@ pub const K_AX_VALUE_CG_SIZE_TYPE: AXValueType = 2;
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     pub fn AXIsProcessTrusted() -> Boolean;
+    pub fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> Boolean;
+    pub static kAXTrustedCheckOptionPrompt: CFStringRef;
     pub fn AXUIElementCreateApplication(pid: Pid) -> AXUIElementRef;
     pub fn AXUIElementSetMessagingTimeout(
         element: AXUIElementRef,
@@ -47,4 +50,5 @@ unsafe extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     pub fn CGPreflightScreenCaptureAccess() -> bool;
+    pub fn CGRequestScreenCaptureAccess() -> bool;
 }
